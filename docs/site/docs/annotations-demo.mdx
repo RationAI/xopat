@@ -1,0 +1,52 @@
+---
+title: Annotations
+sidebar_label: Annotations
+---
+
+import DemoFrame from '@site/src/components/DemoFrame';
+import {annotationsConfig} from '@site/src/data/featureShowcases';
+
+# Annotations
+
+Outline regions directly on the slide, sort them into classes, measure areas and
+lengths, and export the result for another tool. Typical uses are marking tumour
+regions for a model's training set, checking a model's output against a
+pathologist's outline, or measuring a region during a review.
+
+<DemoFrame config={annotationsConfig} deployment="viewer" height="640px" scale={0.75} />
+
+## Try it
+
+The demo opens with a short guided tutorial (you can re-run it from the
+graduation-cap icon at the top right of the viewer). In short:
+
+1. Pick an **annotation class** — *Tumor* or *Stroma* — in the toolbar on the
+   left; it sets the colour and the name of what you draw.
+2. Click the **draw tool** in the toolbar and pick a shape (*Rectangle* is the
+   easiest), then drag over the slide to draw it. With the default navigate tool,
+   dragging only moves the slide.
+3. Click the **speech bubble** on the label above your shape to add a note to the
+   annotation. The toolbar's **Undo** reverts the last change.
+4. Turn on **Show measurements** in the annotation settings to see each
+   annotation's area or length.
+5. Open **Plugins → Annotations** and click **Download annotations** to save
+   them as a file (native, GeoJSON, ASAP XML or QuPath).
+
+Nothing is saved on the demo: there is no storage behind it, so the drawings
+disappear when the tab is closed. Export them first if you want to keep them.
+
+## What to set
+
+The annotation tools are a plugin (`gui_annotations`). A deployment ships it in
+its env; a session can then simply open a slide:
+
+```json
+"plugins": {
+  "gui_annotations": {"enabled": true, "permaLoad": true}
+}
+```
+
+Supported exchange formats are the native format, GeoJSON (including the QuPath
+flavour) and ASAP XML. Where the annotations go when the user saves — a server
+of your own, GitHub, MLflow — is decided by the deployment's IO configuration,
+not by the session; see the [IO pipeline](./generated/developer-guides/io-pipeline).

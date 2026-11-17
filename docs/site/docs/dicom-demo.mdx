@@ -1,0 +1,41 @@
+---
+title: DICOM (Imaging Data Commons)
+sidebar_label: DICOM
+---
+
+import DemoFrame from '@site/src/components/DemoFrame';
+import {dicomConfig} from '@site/src/data/featureShowcases';
+
+# DICOM from the Imaging Data Commons
+
+xOpat reads whole-slide images straight from a **DICOMweb** server — here the
+public [NCI Imaging Data Commons](https://imaging.datacommons.cancer.gov/), with
+no image server of our own and no credentials. A session points at a study
+rather than a file, and the viewer finds the slide and the objects derived from
+it: below, a nuclei **segmentation** and a float **parametric map** (an
+aggressiveness score) open as overlays on the H&amp;E slide.
+
+<DemoFrame config={dicomConfig} deployment="dicom" height="640px" scale={0.75} />
+
+## What to set
+
+A background references the study through the `dicom` protocol; `derived: "auto"`
+also adds the study's segmentations and parametric maps as layers:
+
+```json
+"background": [{
+  "dataReference": {
+    "protocol": "dicom",
+    "dataID": {
+      "studyUID": "2.25.80243218818500960592170645250812550533",
+      "expand": "case",
+      "derived": "auto"
+    }
+  }
+}]
+```
+
+Which DICOMweb server is used is not up to the session. The deployment enables
+the `dicom` plugin with its `serviceUrl`, plus `dicom-browser` to browse studies
+— ready-made in `env/parts/data/dicomweb-idc.json` (`npm run up -- dicom-idc`),
+or `env/parts/data/dicomweb-google.json` for a Google Healthcare store.

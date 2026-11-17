@@ -31,7 +31,6 @@ export const MANIFEST = [
   {src: 'docs/web/quick_start.md', dest: 'generated/getting-started/quick-start.md', title: 'Quick Start'},
   {src: 'docs/web/glossary.md', dest: 'generated/getting-started/glossary.md', title: 'Glossary'},
 
-  {src: 'docs/web/showcases.md', dest: 'generated/showcases/overview.md', title: 'Showcases', label: 'Overview'},
 
   {src: 'docs/web/deployment.md', dest: 'generated/deployment/overview.md', title: 'Deployment Overview', label: 'Overview'},
   {src: 'docs/web/image_server_deployment.md', dest: 'generated/deployment/image-server.md', title: 'Image Server Deployment'},
