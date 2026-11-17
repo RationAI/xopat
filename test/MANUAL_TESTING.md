@@ -83,6 +83,25 @@ Verify:
 - In the network panel, `/__rpc/` and `/proxy/` requests carry
   `X-XOPAT-Deployment`.
 
+### `showcases` — the docs demo instance, one deployment per showcase
+
+```bash
+npm run up:dev -- showcases
+cd docs/site && DEMO_URL=http://localhost:9000 npm start
+```
+
+Reads the public demo wsi-service (override with `DEMO_WSI_URL`) and defines
+`viewer` (default), `visualization`, `scripting` and `dicom`
+(`env/parts/demo/showcases.json`).
+
+Verify:
+- Every live demo on the Showcases pages boots in the deployment its embed
+  picks (`?deployment=` in the iframe URL; `APPLICATION_CONTEXT.env.deployment.id`
+  inside the iframe).
+- `visualization` ships no annotation, chat or recorder plugin; `viewer` ships
+  annotations and slide info; `dicom` opens the IDC study.
+- `/dev_setup` answers without `--dev`.
+
 ### `dicom-idc` — public DICOMweb, no credentials
 
 ```bash

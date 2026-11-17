@@ -30,6 +30,17 @@
       "layers": ["base/core", "data/synthetic-dzi", "auth/none", "chat/off", "demo/multi-deployment"]
     },
 
+    "showcases": {
+      /**
+       * Local twin of the hosted demo instance behind the docs Showcases: the
+       * public demo wsi-service, one named deployment per showcase (viewer,
+       * visualization, scripting, dicom). Point the docs at it with
+       * `DEMO_URL=http://localhost:9000 npm start` in docs/site.
+       */
+      "description": "Docs showcases: public demo data, one named deployment per showcase",
+      "layers": ["base/core", "auth/none", "chat/off", "demo/showcases"]
+    },
+
     "synthetic": {
       /**
        * The only deployment with NO external dependency at all — no image

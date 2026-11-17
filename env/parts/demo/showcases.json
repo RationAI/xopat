@@ -1,0 +1,136 @@
+{
+  "$meta": {
+    "description": "The docs showcases: public demo data, one named deployment per showcase",
+    "clientKey": "localhost"
+    /* Not a `data` dimension fragment on purpose: it is a whole demo instance
+       (data source + deployments), composed over `base/core`. See the
+       `showcases` preset and env/README.md → "Multiple deployments in one env". */
+  },
+  /**
+   * Local twin of the hosted demo instance (`xopatV3`). Every live demo on the
+   * docs site opens one of these deployments (`?deployment=<id>`, set by the
+   * page's DemoFrame / DemoCards), so a demo only gets the plugins it shows
+   * and cannot be disturbed by another demo's plugins.
+   *
+   *     npm run up -- showcases
+   *     cd docs/site && DEMO_URL=http://localhost:9000 npm start
+   *
+   * The deployments are spelled out inline rather than through `$layers`:
+   * `$layers` only exists in the composer, and the hosted instance receives
+   * its env verbatim, so this block is what gets copied there.
+   *
+   * Base rules:
+   *  - `pluginSelectionMode: "whitelist"` — a plugin ships only where a
+   *    deployment sets `enabled: true`. A deployment can add to the base but
+   *    cannot remove from it, which is why the base enables (almost) nothing.
+   *  - Data come from the public demo wsi-service (CORS `*`), the same files
+   *    the hosted demos read. Override with DEMO_WSI_URL.
+   *  - `exposeSchemeRoutes` serves `/dev_setup` (Developer Setup page) outside
+   *    dev mode. It is process-wide, not per deployment.
+   */
+  "core": {
+    "client": {
+      "localhost": {
+        "pluginSelectionMode": "whitelist",
+        "supportsPost": true,
+        "slide_protocols": {
+          "wsi_service": {
+            "url": "`/v3/slides/info?slide_id=${data}`",
+            "baseURL": "<% DEMO_WSI_URL:-https://rationai-vis.ics.muni.cz/wsi-service %>"
+          }
+        },
+        "default_background_protocol": "wsi_service",
+        "default_visualization_protocol": "wsi_service"
+      }
+    },
+    "server": {
+      "exposeSchemeRoutes": true,
+      /* The docs embed every demo in an iframe. Allow exactly the docs origin
+         (cross-site cookies follow automatically); the hosted instance names
+         the published docs origin here. */
+      "security": {
+        "frameAncestors": "<% DEMO_FRAME_ANCESTORS:-http://localhost:3000 %>"
+      }
+    }
+  },
+  "plugins": {
+    /* Tutorials are inert unless a session carries one, and most demos do. */
+    "extra-tutorials": { "enabled": true },
+    /* base/core ships slide-info everywhere; only the full viewer shows it. */
+    "slide-info": { "enabled": false, "permaLoad": false }
+  },
+  "modules": {
+    "rationai-wsi-tile-source": { "enabled": true, "permaLoad": true },
+    /* Decodes the raw TIFF tiles the wsi-service returns for a multi-channel
+       request (`options: {format: "tiff", channels: "all"}`, e.g. ac.tiff);
+       without a decoder those layers fail with "Conversion rawTiff … cannot be
+       done". `webtiff` keeps every channel (packed textures); the deprecated
+       `geotiff` routed these tiles into an RGBA bitmap and painted channel 3 over
+       the whole slide (UPSTREAM.md). Only the tile converter is needed here, not
+       the `tiff` slide protocol, and the two decoders must not run together. */
+    "webtiff": { "enabled": true, "permaLoad": true, "registerSlideProtocol": false },
+    "geotiff": { "enabled": false, "permaLoad": false }
+  },
+
+  /* Plain links and notebooks (`display(server, config)`) name no deployment,
+     so the default must stay the full general-purpose viewer. */
+  "defaultDeployment": "viewer",
+  "deployments": {
+    "viewer": {
+      "$meta": { "description": "Full viewer: Live Demo, Annotations, any link without a deployment" },
+      "plugins": {
+        "gui_annotations": { "enabled": true, "permaLoad": true },
+        "slide-info": { "enabled": true, "permaLoad": true }
+      }
+    },
+    "visualization": {
+      "$meta": { "description": "Shaders and layers only: Summer School, Visualization, Developer Setup examples" }
+    },
+    "scripting": {
+      "$meta": { "description": "AI assistant page: BYOK chat driving the viewer through scripting (annotations to draw into)" },
+      "core": {
+        "server": {
+          "secure": {
+            "plugins": {
+              "chat-openai-compatible": {
+                "providerDefaults": {
+                  "label": "Cerit Provider (bring your own key)",
+                  "baseUrl": "https://llm.ai.e-infra.cz/v1",
+                  "requiresLogin": false
+                }
+              }
+            }
+          }
+        }
+      },
+      "plugins": {
+        "chat-openai-compatible": { "enabled": true, "permaLoad": true, "authMode": "none", "authContext": null },
+        "gui_annotations": { "enabled": true, "permaLoad": true }
+      },
+      "modules": {
+        "vercel-ai-chat-sdk": { "enabled": true }
+      }
+    },
+    "dicom": {
+      "$meta": { "description": "DICOMweb from the public NCI Imaging Data Commons" },
+      "plugins": {
+        "dicom": {
+          "enabled": true,
+          "permaLoad": true,
+          "serviceUrl": "https://proxy.imaging.datacommons.cancer.gov/current/viewer-only-no-downloads-see-tinyurl-dot-com-slash-3j3d9jyp/dicomWeb",
+          "supportsPatients": false
+        },
+        "dicom-browser": {
+          "enabled": true,
+          "permaLoad": true,
+          "renderDerivedObjects": true,
+          "patientUID": null,
+          "studyUID": "2.25.80243218818500960592170645250812550533"
+        }
+      },
+      "modules": {
+        "rationai-wsi-tile-source": { "enabled": false, "permaLoad": false }
+      }
+    }
+  }
+}
