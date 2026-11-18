@@ -1,5 +1,5 @@
 const { Dropdown } = globalThis.UI;
-const { div, span, p, label, input, select, option, textarea, button } = globalThis.van.tags;
+const { div, span, p, label, input, textarea, button } = globalThis.van.tags;
 
 /**
  * Put `content` into `fw` at a fixed width, with the height following the
@@ -16,9 +16,9 @@ function setFittedBody(fw, content, width) {
     root.style.maxHeight = 'calc(100vh - 80px)';
 }
 
-const STRING_SELECT_OPTIONS = {
-    script: ['stardist'],
-};
+// Inputs that are part of the app, not choices for the user: hidden and sent with the value from the
+// app's config (job_defaults). Shown only when the app has no value for them, e.g. the generic QScript app.
+const CONFIG_ONLY_INPUTS = ['script'];
 
 addPlugin('analyze-dev', class extends XOpatPlugin {
     constructor(id, params) {
@@ -497,9 +497,11 @@ addPlugin('analyze-dev', class extends XOpatPlugin {
         try {
             const resp = await window.EmpaiaStandaloneJobs?.getApps?.();
             const all = Array.isArray(resp?.items) ? resp.items : [];
+            const hiddenApps = new Set((this.getOption('hiddenApps') || []).map(String));
             items = all.filter(app => {
                 const desc = (app?.store_description || '').toUpperCase();
-                return !desc.includes('NO-OP') && !desc.includes('NO_OP');
+                if (desc.includes('NO-OP') || desc.includes('NO_OP')) return false;
+                return !hiddenApps.has(String(app?.id || app?.app_id));
             });
         } catch (e) {
             console.warn('[analyze] failed to fetch apps, showing empty list', e);
@@ -824,6 +826,10 @@ addPlugin('analyze-dev', class extends XOpatPlugin {
         }
 
         const def = initialValues[spec.key];
+        if (CONFIG_ONLY_INPUTS.includes(spec.key) && def !== undefined && def !== null && def !== '') {
+            inputFields[spec.key] = { value: String(def) };
+            return null;
+        }
         const initial = def !== undefined ? { value: def } : {};
         let fieldEl;
 
@@ -837,21 +843,12 @@ addPlugin('analyze-dev', class extends XOpatPlugin {
                 ...initial,
             });
         } else if (spec.type === 'string') {
-            const selectOpts = STRING_SELECT_OPTIONS[spec.key];
-            if (selectOpts) {
-                const opts = (def !== undefined && !selectOpts.includes(def)) ? [...selectOpts, def] : selectOpts;
-                fieldEl = select({ class: 'select select-xs select-bordered flex-1' },
-                    opts.map(opt => option({ value: opt }, opt)));
-                // options must exist before the value can select one
-                if (def !== undefined) fieldEl.value = def;
-            } else {
-                fieldEl = textarea({
-                    class: 'textarea textarea-xs textarea-bordered flex-1 font-mono text-xs',
-                    rows: 4,
-                    placeholder: 'Enter text value…',
-                    ...initial,
-                });
-            }
+            fieldEl = textarea({
+                class: 'textarea textarea-xs textarea-bordered flex-1 font-mono text-xs',
+                rows: 4,
+                placeholder: 'Enter text value…',
+                ...initial,
+            });
         } else {
             fieldEl = input({ type: 'text', class: 'input input-xs input-bordered flex-1', placeholder: `${spec.type} ID` });
         }

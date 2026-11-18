@@ -31,7 +31,7 @@ Files
 Job flow
 --------
 1. **Apps** calls `EmpaiaStandaloneJobs.getApps()` (apps with `job_modes: ['STANDALONE']`) and
-   hides apps whose `store_description` contains `NO-OP` / `NO_OP`.
+   hides apps whose `store_description` contains `NO-OP` / `NO_OP` and apps listed in `hiddenApps`.
 2. The case is resolved from the open slide (the case whose slides contain it), falling back to
    the `caseId` option/param and then the `empaia` plugin's active case.
 3. The inputs form is built from the EAD's `modes.standalone.inputs`:
@@ -41,7 +41,9 @@ Job flow
      Escape cancels. A "Draw ROI" hint modal precedes it unless `skipDrawROIModal` is set.
    - `integer` / `float` / `bool` / `string` get editable fields, pre-filled from
      `api.rationai.viewerConfig.get(appId).job_defaults` (MPS `configuration.global`).
-     String inputs listed in `STRING_SELECT_OPTIONS` (e.g. `script`) are a select.
+   - Inputs in `CONFIG_ONLY_INPUTS` (`script`) belong to the app rather than the user: when the
+     app's config has a value they are hidden and sent with that value. Without one (the generic
+     QScript app) they are shown as normal fields.
    - Anything else is a plain text field for a resource id.
 4. Run calls `EmpaiaStandaloneJobs.createAndRunJob({ appId, caseId, inputs, ead })`, which turns
    primitive values into `/primitives` resources, runs/finalizes the job and polls it to a
@@ -60,3 +62,4 @@ Options
 - `jobHistory`: stored history (JSON, newest first, max 50 entries).
 - `skipDrawROIModal`: set by "Don't show again" in the ROI hint modal.
 - `caseId`: fallback case when the slide's case cannot be found.
+- `hiddenApps`: app ids not shown in **Apps**, e.g. developer apps such as the generic QScript launcher.
