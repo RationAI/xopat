@@ -47,72 +47,7 @@ addPlugin('analyze-dev', class extends XOpatPlugin {
             },
             onRerun: async (entry) => {
                 this._jobHistory._modal?.close();
-
-                const api = singletonModule('empation-api')?.V3;
-                if (!api) throw new Error('EmpationAPI not available');
-                const examination = await api.examinations.create(entry.caseId, entry.appId);
-                const scope = await api.getScopeFrom(examination);
-                const onCapture = () => this._captureAnnotation({ _rootEl: null }, scope);
-
-                const inputsForm = await this._buildInputsForm(entry.appId, scope, onCapture, 'STANDALONE', entry.inputs);
-                const confirmed = await this._showRerunInputsModal(entry, inputsForm.container);
-                if (!confirmed) return;
-
-                let annotBounds = entry.bounds;
-
-                if (inputsForm.captureAnnotation) {
-                    if (!this.getOption('skipDrawROIModal')) {
-                        const shouldDraw = await this._showDrawROIModal();
-                        if (!shouldDraw) return;
-                    }
-                    try {
-                        const result = await inputsForm.captureAnnotation();
-                        annotBounds = result.bounds;
-                    } catch (e) {
-                        if (e?.message !== 'cancelled') console.error('[analyze] Annotation capture failed:', e);
-                        return;
-                    }
-                }
-
-                const inputs = inputsForm.getInputs();
-                const appLabel = entry.appName || entry.appId || 'Job';
-                const viewerId = String(VIEWER.uniqueId);
-                this._setJobBanner(`${appLabel}: Pending`, 'WARNING', null);
-                const res = await window.EmpaiaStandaloneJobs?.createAndRunJob?.({
-                    appId: entry.appId,
-                    caseId: entry.caseId,
-                    mode: 'STANDALONE',
-                    inputs,
-                    ead: inputsForm.ead,
-                });
-
-                const status = res?.status === 'COMPLETED' ? 'COMPLETED' : 'FAILED';
-                let hasAnnotations = false;
-                if (status === 'COMPLETED') {
-                    this._setJobBanner(`${appLabel}: Completed`, 'SUCCESS', annotBounds);
-                    hasAnnotations = await this._fetchAndRenderResults(res, entry.appId, viewerId);
-                }
-                if (res?.id) this._jobHistory.recordJob({
-                    jobId: res.id,
-                    appId: entry.appId,
-                    appName: entry.appName,
-                    caseId: entry.caseId,
-                    name: entry.name,
-                    rerunOf: entry.jobId,
-                    status,
-                    hasAnnotations,
-                    timestamp: Date.now(),
-                    inputs,
-                    bounds: annotBounds,
-                    hasRectInput: entry.hasRectInput,
-                });
-
-                if (status === 'COMPLETED') {
-                    const valueOutputs = await this._fetchOutputValues(res, entry.appId);
-                    if (valueOutputs.length > 0) this._showOutputValuesWindow(valueOutputs);
-                } else {
-                    this._setJobBanner(`${appLabel}: Failed`, 'ERROR', annotBounds);
-                }
+                return this._runFromEntry(entry, { asRerun: true });
             },
             onFetchResults: async (entry) => {
                 const api = singletonModule('empation-api')?.V3;
@@ -715,7 +650,88 @@ addPlugin('analyze-dev', class extends XOpatPlugin {
         });
     }
 
-    _showRerunInputsModal(entry, container) {
+    /**
+     * Run a job from a history entry, after the user edits its inputs and name.
+     * asRerun (Job History "Rerun"): keeps the entry's case and records rerunOf.
+     * Otherwise (Recent Apps): the case comes from the open slide, no rerunOf.
+     */
+    async _runFromEntry(entry, { asRerun }) {
+        const api = singletonModule('empation-api')?.V3;
+        if (!api) throw new Error('EmpationAPI not available');
+        const caseId = asRerun ? entry.caseId : await this._resolveCaseId();
+        if (!caseId) throw new Error('No active case found');
+        const examination = await api.examinations.create(caseId, entry.appId);
+        const scope = await api.getScopeFrom(examination);
+        const onCapture = () => this._captureAnnotation({ _rootEl: null }, scope);
+
+        const appLabel = entry.appName || entry.appId || 'Job';
+        const inputsForm = await this._buildInputsForm(entry.appId, scope, onCapture, 'STANDALONE', entry.inputs || {});
+        const choice = await this._showRunFromEntryModal({
+            title: asRerun ? 'Edit inputs before rerun' : `Run ${appLabel}`,
+            confirmLabel: asRerun ? 'Rerun' : 'Run',
+            container: inputsForm.container,
+            nameInit: entry.name || '',
+            namePlaceholder: appLabel,
+        });
+        if (!choice) return;
+        let annotBounds = entry.bounds;
+
+        if (inputsForm.captureAnnotation) {
+            if (!this.getOption('skipDrawROIModal')) {
+                const shouldDraw = await this._showDrawROIModal();
+                if (!shouldDraw) return;
+            }
+            try {
+                const result = await inputsForm.captureAnnotation();
+                annotBounds = result.bounds;
+            } catch (e) {
+                if (e?.message !== 'cancelled') console.error('[analyze] Annotation capture failed:', e);
+                return;
+            }
+        }
+
+        const inputs = inputsForm.getInputs();
+        const viewerId = String(VIEWER.uniqueId);
+        this._setJobBanner(`${appLabel}: Pending`, 'WARNING', null);
+        const res = await window.EmpaiaStandaloneJobs?.createAndRunJob?.({
+            appId: entry.appId,
+            caseId,
+            mode: 'STANDALONE',
+            inputs,
+            ead: inputsForm.ead,
+        });
+
+        const status = res?.status === 'COMPLETED' ? 'COMPLETED' : 'FAILED';
+        let hasAnnotations = false;
+        if (status === 'COMPLETED') {
+            this._setJobBanner(`${appLabel}: Completed`, 'SUCCESS', annotBounds);
+            hasAnnotations = await this._fetchAndRenderResults(res, entry.appId, viewerId);
+        }
+        if (res?.id) this._jobHistory.recordJob({
+            jobId: res.id,
+            appId: entry.appId,
+            appName: entry.appName,
+            caseId,
+            name: choice.name,
+            ...(asRerun ? { rerunOf: entry.jobId } : {}),
+            status,
+            hasAnnotations,
+            timestamp: Date.now(),
+            inputs,
+            bounds: annotBounds,
+            hasRectInput: !!inputsForm.captureAnnotation,
+        });
+
+        if (status === 'COMPLETED') {
+            const valueOutputs = await this._fetchOutputValues(res, entry.appId);
+            if (valueOutputs.length > 0) this._showOutputValuesWindow(valueOutputs);
+        } else {
+            this._setJobBanner(`${appLabel}: Failed`, 'ERROR', annotBounds);
+        }
+    }
+
+    /** Popup with a job name field and the inputs form. Resolves { name } on confirm, null otherwise. */
+    _showRunFromEntryModal({ title, confirmLabel, container, nameInit, namePlaceholder }) {
         const { FloatingWindow } = globalThis.UI;
         return new Promise(resolve => {
             let resolved = false;
@@ -728,23 +744,30 @@ addPlugin('analyze-dev', class extends XOpatPlugin {
             const width = 360, height = 420;
             const modal = new FloatingWindow({
                 id: `${this.id}-rerun-inputs-modal`,
-                title: 'Edit inputs before rerun',
+                title,
                 width,
                 height,
                 startLeft: Math.round((window.innerWidth - width) / 2),
                 startTop: Math.round((window.innerHeight - height) / 2),
-                onClose: () => finish(false),
+                onClose: () => finish(null),
             });
             modal.attachTo(document.body);
 
-            const choose = (result) => {
-                finish(result);
+            const nameInput = input({
+                type: 'text',
+                class: 'input input-bordered input-sm w-full',
+                placeholder: namePlaceholder,
+                value: nameInit,
+            });
+            const choose = (confirmed) => {
+                finish(confirmed ? { name: nameInput.value.trim() } : null);
                 modal.close();
             };
             const body = div({ class: 'p-3 flex flex-col gap-3 overflow-auto h-full' },
+                label({ class: 'flex flex-col gap-1 text-xs font-medium' }, 'Job name', nameInput),
                 container,
                 div({ class: 'flex gap-2' },
-                    button({ type: 'button', class: 'btn btn-sm btn-primary flex-1', onclick: () => choose(true) }, 'Rerun'),
+                    button({ type: 'button', class: 'btn btn-sm btn-primary flex-1', onclick: () => choose(true) }, confirmLabel),
                     button({ type: 'button', class: 'btn btn-sm btn-ghost flex-1', onclick: () => choose(false) }, 'Cancel'),
                 ),
             );
