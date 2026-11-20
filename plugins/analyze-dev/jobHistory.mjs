@@ -33,6 +33,24 @@ class JobHistory {
         this.entryErrors = van.state({});
     }
 
+    /**
+     * The most recently run apps, newest first, one per app, each with its newest job.
+     * Entries without an appId and apps in hiddenAppIds are left out.
+     */
+    static recentApps(history, { limit = 5, hiddenAppIds = [] } = {}) {
+        const hidden = new Set(hiddenAppIds.map(String));
+        const seen = new Set();
+        const result = [];
+        for (const entry of [...history].sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0))) {
+            const appId = entry.appId;
+            if (!appId || seen.has(appId) || hidden.has(String(appId))) continue;
+            seen.add(appId);
+            result.push({ appId, appName: _appLabel(entry), entry });
+            if (result.length >= limit) break;
+        }
+        return result;
+    }
+
     getHistory() {
         try {
             const raw = this._plugin.getOption('jobHistory');
