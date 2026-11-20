@@ -7,8 +7,12 @@ Analyze plugin
 Purpose
 -------
 Adds an "Analyze" tab to the AppBar for running EMPAIA **standalone** jobs on the open slide and
-showing their results. The dropdown has two items:
+showing their results. The dropdown has three items:
 
+- **Recent Apps**: a hover submenu with up to 5 recently run apps (newest first, one per app, apps in
+  `hiddenApps` left out), taken from the job history. Clicking one opens the run popup filled with
+  that app's newest job: its inputs and its job name, both editable. The case comes from the open
+  slide, and the new job is not marked as a rerun. The item is greyed out while the history is empty.
 - **Apps**: a FloatingWindow with one card per runnable app (`app_id`). Each card has an optional
   job name, an "Advanced settings" disclosure with the app's inputs, and a Run button.
 - **Job History**: a modal listing the last 50 jobs, where you can show or hide their annotations,
@@ -26,7 +30,9 @@ Files
   (`JobHistoryPanel`, `JobHistoryCard`): search by job name, filter by app, inline results panel.
   Each card is one row: status dot, name (the app name when no name was given), time, and icon
   actions (show/hide, rerun, results, delete; delete needs a second click within 3 s).
+  `JobHistory.recentApps(history, { limit, hiddenAppIds })` derives the Recent Apps list.
   Also exposes `window.renderJobOutputValues`.
+- `test/recentApps.test.mjs`: `node --test` unit test for `JobHistory.recentApps`.
 
 Job flow
 --------
@@ -52,7 +58,8 @@ Job flow
    - `collection` with `items.reference` is decoded by the `empaia` convertor and shown on the overlay.
    - `collection` without a reference holds values, shown in a "Job Results" window.
 6. Every job with an id is recorded in the history together with its inputs and ROI bounds, so
-   it can be rerun with an editable copy of its inputs. A rerun keeps the job name and stores
+   it can be rerun with an editable copy of its inputs and job name (pre-filled with the source
+   job's name). A rerun keeps the source job's case and stores
    `rerunOf` (the source job id), shown as a "rerun" badge. `hasAnnotations` records whether
    annotations were drawn; when it is `false` the card has no show/hide toggle. When it is
    unknown (an output failed to load), the first show records it.
@@ -62,4 +69,4 @@ Options
 - `jobHistory`: stored history (JSON, newest first, max 50 entries).
 - `skipDrawROIModal`: set by "Don't show again" in the ROI hint modal.
 - `caseId`: fallback case when the slide's case cannot be found.
-- `hiddenApps`: app ids not shown in **Apps**, e.g. developer apps such as the generic QScript launcher.
+- `hiddenApps`: app ids not shown in **Apps** or **Recent Apps**, e.g. developer apps such as the generic QScript launcher.

@@ -117,6 +117,14 @@ addPlugin('analyze-dev', class extends XOpatPlugin {
                 },
             });
 
+            // Same section as Apps and added just before it, so it renders directly above.
+            tab.addItem({
+                id: 'recent-apps',
+                label: tOr('analyze.recentApps', 'Recent Apps'),
+                children: [],
+                disabled: true,
+            });
+
             tab.addItem({
                 id: 'apps-list',
                 label: tOr('analyze.apps', 'Apps'),
@@ -125,6 +133,13 @@ addPlugin('analyze-dev', class extends XOpatPlugin {
                     await this._showAppsWindow(tOr);
                     return false;
                 }
+            });
+
+            this._analyzeTab = tab;
+            // Runs now and again on every history change (revision is bumped by each save).
+            van.derive(() => {
+                this._jobHistory.revision.val;
+                this._refreshRecentApps();
             });
         }
 
@@ -648,6 +663,37 @@ addPlugin('analyze-dev', class extends XOpatPlugin {
             setFittedBody(modal, body, width);
             modal.focus();
         });
+    }
+
+    /** Rebuild the Recent Apps submenu from the job history. */
+    _refreshRecentApps() {
+        const tab = this._analyzeTab;
+        const item = tab?.getItem?.('recent-apps');
+        if (!item) return;
+        const recent = JobHistory.recentApps(this._jobHistory.getHistory(), {
+            hiddenAppIds: this.getOption('hiddenApps') || [],
+        });
+        item.children = recent.map(({ appId, appName, entry }) => ({
+            id: `recent-app-${appId}`,
+            label: appName,
+            onClick: () => {
+                this._collapseDropdown(tab);
+                this._runRecentApp(entry);
+                return false;
+            },
+        }));
+        item.disabled = item.children.length === 0;
+        // Dropdown decides leaf vs. submenu when rendering, so re-render the items.
+        if (tab._contentEl) tab._rebuildContent();
+    }
+
+    async _runRecentApp(entry) {
+        try {
+            await this._runFromEntry(entry, { asRerun: false });
+        } catch (e) {
+            console.error('[analyze] Recent app run failed', e);
+            this._setJobBanner(`${entry.appName || entry.appId || 'Job'}: Failed`, 'ERROR', null);
+        }
     }
 
     /**
