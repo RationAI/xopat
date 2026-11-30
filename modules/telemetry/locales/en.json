@@ -1,0 +1,7 @@
+{
+    "meta": {
+        "name": "Usage & system telemetry",
+        "description": "Aggregated, anonymous usage and failure metrics (tile latency and failures, errors, boot and open times, feature usage).",
+        "longDescription": "Counts what is used and what goes wrong, aggregates it in the browser and ships one small batch per minute through the client logging broker. The server can export it as OpenTelemetry (OTLP) to any compatible backend. No URLs, slide paths, identifiers or message text are collected."
+    }
+}
