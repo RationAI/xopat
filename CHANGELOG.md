@@ -1,5 +1,39 @@
 # Changelog
 
+### 3.3.2
+
+Usage and failure telemetry, and stricter MLflow session targets.
+
+**Features**:
+
+* **Telemetry** (`modules/telemetry`, experimental) — counts what is used and what fails (tiles,
+  errors, failed sources and plugins, IO refusals, boot and slide-open times, shortcut / action /
+  plugin usage), aggregates it in the browser and ships one small batch per interval through the
+  client logging forwarder. A `format: "otlp"` log stream exports it to any OpenTelemetry backend.
+  Off unless the deployment loads it (env fragment `telemetry/otlp`); users can opt out
+  (`setUserOptOut`). Other elements report through `singletonModule("telemetry")?.count(...)` /
+  `observe(...)` — attribute values must be categorical, never file names or patient identifiers.
+* **Logging** — `APPLICATION_CONTEXT.logging.forwardLimits()` reports the current per-record and
+  per-batch forwarding caps. Records queued while a batch is in flight are still sent when the page
+  is hidden.
+* **MLflow** — `allowUnsafeTargetPlaceholders` lets an operator allow `{slideName}`, `{resourceName}`,
+  `{itemId}` or `{ext}` in session-chosen targets, at deployment level or on a single binding.
+  Potentially unsafe; see the module README.
+
+**Fixes**:
+
+* The annotations toolbar "Mode options" panel has a width again.
+* OTLP metric data points no longer carry the principal, client session or pid, which made every
+  page load its own series; negative counter values are not exported as monotonic sums.
+* Metric records sent from the browser are validated against their own schema on the server, so a
+  lowered `logging.redact.maxItems` / `maxDepth` no longer truncates them silently.
+
+**Breaking changes**:
+
+* MLflow: a binding inherits the deployment's `allowUnsafeTargetPlaceholders`; set `[]` on the
+  binding to refuse such targets there. A session target is checked for syntax when set, and each
+  write decides with its own binding's config. `{direction}` cannot be allowed.
+
 
 ### 3.3.1
 
