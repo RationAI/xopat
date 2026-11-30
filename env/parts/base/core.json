@@ -43,7 +43,7 @@
       "theme": "auto",
       "disablePluginsUi": "<% XOPAT_DISABLE_PLUGINS_UI:-false %>",
       "scrollRequiresClick": "<% XOPAT_SCROLL_REQUIRES_CLICK:-false %>",
-      "bypassCloseConfirmation": "<% XOPAT_BYPASS_CLOSE_CONFIRMATION:-true %>"
+      "bypassCloseConfirmation": "<% XOPAT_BYPASS_CLOSE_CONFIRMATION:-false %>"
     },
     /* No gating by default: an empty `definitions` means every capability
        falls back to its plugin default. `roles/*` fragments replace this. */

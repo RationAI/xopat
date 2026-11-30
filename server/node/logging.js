@@ -967,7 +967,12 @@ function createLogging({ getConfig, getStorage, devMode = false, baseConsole = c
         let messageArgs = args;
         if (args.length && args[0] && typeof args[0] === "object" && !Array.isArray(args[0]) && !(args[0] instanceof Error)) {
             const { sensitive: _s, ...rest } = args[0];
-            if (Object.keys(rest).length) fields = sanitize(rest, cfg.redact, cfg.extraKeyRe);
+            // `validatedFields`: already reduced to a closed schema by the caller
+            // (metric records, see `ingestClientRecord`) — the generic breadth caps
+            // would only truncate it into something no consumer can read.
+            if (Object.keys(rest).length) {
+                fields = bound?.validatedFields === true ? rest : sanitize(rest, cfg.redact, cfg.extraKeyRe);
+            }
             messageArgs = args.slice(1);
         }
 
@@ -1241,11 +1246,23 @@ function createLogging({ getConfig, getStorage, devMode = false, baseConsole = c
             const isSensitive = sensitive === true || hasBytes;
             if (isSensitive && !cfg.allowSensitive) return null;
             const name = `client:${normalizeChannel(channel || "app")}`;
+            // Metric records (modules/telemetry) get their own closed, bounded
+            // validator instead of the generic breadth caps: `redact.maxItems` /
+            // `maxDepth` are tunable down to 5 / 2, which would turn histogram
+            // arrays into "...[n more]" strings the OTLP encoder then skips —
+            // silently. Anything claiming `kind: "metrics"` must pass it whole.
+            let validatedFields = false;
+            if (fields && typeof fields === "object" && fields.kind === "metrics") {
+                const { validateMetricFields } = require("./otlp-encode");
+                fields = validateMetricFields(fields);
+                if (!fields) return null;
+                validatedFields = true;
+            }
             const args = fields && typeof fields === "object" ? [fields, String(message ?? "")] : [String(message ?? "")];
             const levelLabel = hasBytes ? "trace"
                 : normalizeLevel(level, null) === null ? "info" : levelName(normalizeLevel(level, LEVELS.info));
             return emit(name, levelLabel,
-                isSensitive, args, { ...bound, source: "client" },
+                isSensitive, args, { ...bound, source: "client", validatedFields },
                 // Bytes the browser sent with this record. They take the SAME path
                 // a server-side `logger.attachment` takes — a destination that can
                 // hold them writes the file, one that cannot says so on the line —

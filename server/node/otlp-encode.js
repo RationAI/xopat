@@ -12,7 +12,9 @@
  * Mapping:
  *  - a record whose `fields.kind === "metrics"` (emitted by modules/telemetry)
  *    becomes OTLP **metrics**: `sum` → monotonic delta Sum, `histogram` →
- *    explicit-bucket delta Histogram;
+ *    explicit-bucket delta Histogram; data points carry only channel / source /
+ *    deployment as origin attributes (never principal, session or pid — those
+ *    would make every sitting its own series);
  *  - every other record becomes an OTLP **LogRecord** — severity from the level,
  *    channel / requestId / principal (already hashed) / pid / source as
  *    attributes, `fields` as a JSON string attribute.
@@ -92,7 +94,22 @@ function resource(options = {}) {
     };
 }
 
-/** Attributes common to everything a record produced: where it came from. */
+/**
+ * Attributes on METRIC data points: where the numbers came from, nothing about
+ * who. Every attribute is a series dimension, so a per-user / per-page-load /
+ * per-process value here (principal, client session, pid) would mint a new
+ * series per sitting — unbounded backend cardinality, and metrics that are per
+ * user rather than aggregate. Those stay on logs only.
+ */
+function metricOriginAttributes(record) {
+    return keyValues({
+        "xopat.channel": record.channel,
+        ...(record.source ? { "xopat.source": record.source } : {}),
+        ...(record.deployment ? { "xopat.deployment": record.deployment } : {}),
+    });
+}
+
+/** Attributes common to everything a log record carries: where it came from. */
 function originAttributes(record) {
     return keyValues({
         "xopat.channel": record.channel,
@@ -108,7 +125,8 @@ function toDataPoint(metric, startNs, endNs, origin) {
     const attributes = [...keyValues(metric.attrs), ...origin];
     if (metric.type === "sum") {
         const value = Number(metric.value);
-        if (!Number.isFinite(value)) return null;
+        // Exported as a MONOTONIC delta sum: a negative delta is not expressible.
+        if (!Number.isFinite(value) || value < 0) return null;
         return {
             kind: "sum",
             point: {
@@ -162,7 +180,7 @@ function encodeOtlp(records, options = {}) {
                 const startMs = Number(fields.startMs) || endMs;
                 const startNs = nanos(startMs);
                 const endNs = nanos(endMs);
-                const origin = originAttributes(record);
+                const origin = metricOriginAttributes(record);
                 for (const metric of fields.metrics) {
                     if (!metric || typeof metric.name !== "string" || !metric.name) { skipped++; continue; }
                     const dp = toDataPoint(metric, startNs, endNs, origin);
@@ -214,6 +232,87 @@ function encodeOtlp(records, options = {}) {
 }
 
 /**
+ * Bounds of a metrics record accepted from a browser. Tighter than anything the
+ * client emits (40 metrics per record, ≤ 21 buckets) only where it must be, and
+ * deliberately independent of `logging.redact.maxItems` / `maxDepth`: those are
+ * breadth caps for diagnostics, and an operator lowering them must not silently
+ * truncate histograms into something the encoder then skips.
+ */
+const METRIC_LIMITS = Object.freeze({
+    maxMetrics: 64,
+    maxAttrs: 16,
+    maxBounds: 20,
+});
+const METRIC_NAME_RE = /^[a-z][a-z0-9_.]{0,96}$/;
+const ATTR_NAME_RE = /^[a-z][a-z0-9_]{0,31}$/;
+const ATTR_VALUE_RE = /^[A-Za-z0-9_.:-]{1,64}$/;
+
+const finite = (v) => typeof v === "number" && Number.isFinite(v);
+
+function cleanMetricAttrs(raw) {
+    const out = {};
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+    let n = 0;
+    for (const key of Object.keys(raw)) {
+        if (n >= METRIC_LIMITS.maxAttrs) break;
+        if (!ATTR_NAME_RE.test(key)) continue;
+        const value = raw[key];
+        const text = typeof value === "boolean" || finite(value) ? String(value) : value;
+        out[key] = typeof text === "string" && ATTR_VALUE_RE.test(text) ? text : "other";
+        n++;
+    }
+    return out;
+}
+
+function cleanMetric(metric) {
+    if (!metric || typeof metric !== "object" || typeof metric.name !== "string" || !METRIC_NAME_RE.test(metric.name)) {
+        return null;
+    }
+    const attrs = cleanMetricAttrs(metric.attrs);
+    if (metric.type === "sum") {
+        return finite(metric.value) && metric.value >= 0
+            ? { type: "sum", name: metric.name, attrs, value: metric.value }
+            : null;
+    }
+    if (metric.type === "histogram") {
+        const { bounds, counts } = metric;
+        if (!Array.isArray(bounds) || !Array.isArray(counts)) return null;
+        if (!bounds.length || bounds.length > METRIC_LIMITS.maxBounds || counts.length !== bounds.length + 1) return null;
+        for (let i = 0; i < bounds.length; i++) {
+            if (!finite(bounds[i]) || (i && bounds[i] <= bounds[i - 1])) return null;
+        }
+        if (counts.some(c => !Number.isInteger(c) || c < 0)) return null;
+        const out = { type: "histogram", name: metric.name, attrs, bounds: bounds.slice(), counts: counts.slice() };
+        for (const key of ["count", "sum", "min", "max"]) if (finite(metric[key])) out[key] = metric[key];
+        return out;
+    }
+    return null;
+}
+
+/**
+ * Validate a browser-supplied `{kind: "metrics", …}` fields object into a
+ * closed, bounded shape — the ingest path for metric records, used INSTEAD of
+ * the generic redacting serializer (treat the payload as hostile: unknown
+ * fields are dropped, every value type-checked, every collection bounded).
+ * Returns null when it is not a metrics object at all; malformed individual
+ * metrics are dropped and counted in `droppedMetrics`.
+ */
+function validateMetricFields(fields) {
+    if (!fields || typeof fields !== "object" || fields.kind !== "metrics" || !Array.isArray(fields.metrics)) return null;
+    const metrics = [];
+    let dropped = Math.max(0, fields.metrics.length - METRIC_LIMITS.maxMetrics);
+    for (const metric of fields.metrics.slice(0, METRIC_LIMITS.maxMetrics)) {
+        const clean = cleanMetric(metric);
+        if (clean) metrics.push(clean); else dropped++;
+    }
+    const out = { kind: "metrics", metrics };
+    if (finite(fields.startMs)) out.startMs = fields.startMs;
+    if (finite(fields.endMs)) out.endMs = fields.endMs;
+    if (dropped) out.droppedMetrics = dropped;
+    return out;
+}
+
+/**
  * `https://collector:4318` → the two signal endpoints. A URL that already ends
  * in `/v1/logs` or `/v1/metrics` is treated as the base it belongs to, so either
  * spelling an operator copies from collector docs works.
@@ -223,4 +322,4 @@ function otlpEndpoints(url) {
     return { logs: `${base}/v1/logs`, metrics: `${base}/v1/metrics` };
 }
 
-module.exports = { encodeOtlp, otlpEndpoints, isMetricsRecord };
+module.exports = { encodeOtlp, otlpEndpoints, isMetricsRecord, validateMetricFields, METRIC_LIMITS };
