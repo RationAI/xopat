@@ -140,5 +140,5 @@ export const dicomConfig = {
 export const scriptingPrompts = [
   {prompt: 'Zoom to 10× magnification and take a screenshot of what you see.', namespace: 'viewer'},
   {prompt: 'Set the prediction layer opacity to 30 %.', namespace: 'visualization'},
-  {prompt: 'Draw a rectangle around the area I am looking at and name it "region of interest".', namespace: 'annotations'},
+  {prompt: 'Draw a rectangle around the area I am looking at and name it "region of interest".', namespace: 'annotationsWrite'},
 ];

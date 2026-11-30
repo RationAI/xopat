@@ -20,9 +20,12 @@ aggressiveness score) open as overlays on the H&amp;E slide.
 ## What to set
 
 A background references the study through the `dicom` protocol; `derived: "auto"`
-also adds the study's segmentations and parametric maps as layers:
+also adds the study's segmentations and parametric maps as layers. The parametric
+map is float data, so the session also asks for full WebGL precision (the default
+`unorm8` would reduce it to 8 bits):
 
 ```json
+"params": { "webGlPrecision": "auto" },
 "background": [{
   "dataReference": {
     "protocol": "dicom",

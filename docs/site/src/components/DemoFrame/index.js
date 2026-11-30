@@ -183,29 +183,25 @@ export default function DemoFrame({
     transition: 'opacity 0.3s ease',
   };
 
-  const inner = zoom ? (
-    // Container clips the oversized iframe to the visible box; the iframe is
-    // rendered `1/scale` larger then scaled back down from the top-left corner.
+  // Container clips the oversized iframe to the visible box; when zoomed the
+  // iframe is rendered `1/scale` larger then scaled back down from the top-left
+  // corner. The element tree is the same at every width — only styles change —
+  // so crossing a size threshold never remounts (reloads) the viewer.
+  const inner = (
     <div style={{width: '100%', height: heightCss, overflow: 'hidden'}}>
       <iframe
         key={src}
         {...iframeProps}
-        style={{
+        style={zoom ? {
           width: `${100 / effectiveScale}%`,
           height: `calc(${heightCss} / ${effectiveScale})`,
           border: 0,
           transform: `scale(${effectiveScale})`,
           transformOrigin: '0 0',
           ...revealStyle,
-        }}
+        } : {width: '100%', height: heightCss, border: 0, display: 'block', ...revealStyle}}
       />
     </div>
-  ) : (
-    <iframe
-      key={src}
-      {...iframeProps}
-      style={{width: '100%', height: heightCss, border: 0, ...revealStyle}}
-    />
   );
 
   const idle = (

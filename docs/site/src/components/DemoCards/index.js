@@ -58,7 +58,12 @@ export default function DemoCards({deployment = null, height = '640px', scale = 
 
   // Deep link, read once after hydration.
   useEffect(() => {
-    const fromHash = decodeURIComponent(window.location.hash.slice(1));
+    let fromHash;
+    try {
+      fromHash = decodeURIComponent(window.location.hash.slice(1));
+    } catch {
+      return; // malformed fragment (e.g. `#%`): keep the first demo
+    }
     if (demos.some((demo) => demo.id === fromHash)) setActiveId(fromHash);
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
