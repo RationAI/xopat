@@ -24,7 +24,7 @@ const HARDCODED_DEFAULTS: MlflowSinkConfig = {
 };
 
 /** Config keys a mapper/script may never influence — they pick the destination. */
-const TRUSTED_ONLY_KEYS = ["proxy", "baseURL", "auth", "experimentAllow", "sessionTarget"] as const;
+const TRUSTED_ONLY_KEYS = ["proxy", "baseURL", "auth", "experimentAllow", "sessionTarget", "allowUnsafeTargetPlaceholders"] as const;
 
 /** Module log channel; never `console`, and never the untrusted value itself. */
 const log = () => (globalThis as any).APPLICATION_CONTEXT?.log?.("module.io-mlflow-sink");
@@ -177,7 +177,7 @@ class IOMlflowSink extends XOpatModuleSingleton {
                 // applies the operator's gate. Never read the raw session payload.
                 const raw = pipeline.sessionSinkConfig("mlflow")?.target;
                 if (raw != null) {
-                    this._target = normalizeTarget(raw);
+                    this._target = normalizeTarget(raw, this._optInPlaceholders());
                     this._targetRejected = !this._target;
                     // The value may name a case or patient; say THAT it was rejected, not what it was.
                     if (!this._target) log()?.warn("invalid params.ioSinks.mlflow.target (expected {experiment, run?, artifact?} with plain names); dispatches will be refused");
@@ -230,12 +230,23 @@ class IOMlflowSink extends XOpatModuleSingleton {
      * a caller can show the user exactly what will be set before setting it.
      */
     validateTarget(target: unknown): MlflowSessionTarget {
-        const normalized = normalizeTarget(target);
+        const normalized = normalizeTarget(target, this._optInPlaceholders());
         if (!normalized) {
             throw new Error("setTarget: `experiment` is required, `run` and `artifact` optional; names may use only " +
                 "letters, digits, space and . _ - / : plus {placeholders}, at most 250 characters");
         }
         return normalized;
+    }
+
+    /**
+     * The operator's `allowUnsafeTargetPlaceholders` from the deployment-default
+     * layers (trusted config only). Input is validated against these; each
+     * dispatch re-checks against its own (per-binding) config.
+     */
+    private _optInPlaceholders(): string[] | undefined {
+        if (!this._pipeline) return undefined;
+        const extra = this._composeOptions(this._pipeline).allowUnsafeTargetPlaceholders;
+        return Array.isArray(extra) ? extra : undefined;
     }
 
     /** Forget the session target. With `sessionTarget: "required"` the sink then declines. */

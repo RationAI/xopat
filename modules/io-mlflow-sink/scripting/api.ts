@@ -124,7 +124,8 @@ export interface MlflowSinkScriptApi {
      * "artifact" sets the path of the one file a structure writes (bundle-artifact),
      * e.g. "annotations/{slideHash}.json"; it still has to fit the deployment's
      * artifact prefix, and without a slide placeholder every slide shares one file.
-     * Any other placeholder (including {slideName}, the raw file name) is rejected.
+     * Any other placeholder (including {slideName}, the raw file name) is rejected,
+     * unless the deployment explicitly opted into it.
      */
     setTarget(target: { experiment: string; run?: string; artifact?: string }): Promise<{ experiment: string; run?: string; artifact?: string }>;
 

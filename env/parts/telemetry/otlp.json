@@ -1,0 +1,61 @@
+{
+  "$meta": {
+    "description": "Usage & system telemetry (modules/telemetry) exported as OpenTelemetry OTLP to a collector",
+    "env": {
+      "OTLP_URL": "OTLP/HTTP base URL of an OpenTelemetry collector, e.g. http://localhost:4318 for a local collector (unset = nothing is exported)"
+    },
+    "dimension": "telemetry",
+    "hint": "Run a local backend with: docker run -p 3000:3000 -p 4318:4318 grafana/otel-lgtm — then OTLP_URL=http://localhost:4318 and add it to XOPAT_SSRF_ALLOWED_HOSTS (a private address is otherwise refused). Grafana at http://localhost:3000 (admin/admin)."
+  },
+  /**
+   * Three halves, each already its own opt-in elsewhere:
+   *
+   *   browser  modules/telemetry aggregates and emits ONE small "telemetry"
+   *            record per minute (counters + histograms, no ids, no paths);
+   *            the client logging forwarder ships it — `channels.telemetry`
+   *            makes it emitted, `forward.minLevel: "info"` makes it leave.
+   *            Root level stays "warn" AND the two channels that default to
+   *            info regardless of the root — `console` (every console.log line,
+   *            which can carry URLs/slide paths) and `session` (the session
+   *            timeline, which records tileSourceIds) — are pinned to "warn",
+   *            so no other info record is forwarded.
+   *   ingest   `client.ingest` accepts browser records (identity re-stamped,
+   *            rate-limited) under the `client:` prefix.
+   *   export   a `format: "otlp"` stream destination turns metric records into
+   *            OTLP metrics and everything else on the listed channels into
+   *            OTLP logs, posted to `<OTLP_URL>/v1/metrics` and `/v1/logs`.
+   *
+   * See modules/telemetry/README.md and server/LOGGING.md → "OpenTelemetry".
+   */
+  "core": {
+    "client": {
+      "localhost": {
+        "logging": {
+          "level": "warn",
+          "channels": { "telemetry": "info", "console": "warn", "session": "warn" },
+          "forward": { "enabled": true, "minLevel": "info" }
+        }
+      }
+    },
+    "server": {
+      "logging": {
+        "channels": { "client:telemetry": "info" },
+        "client": { "ingest": true },
+        "sinks": {
+          "stream": [
+            {
+              "url": "<% OTLP_URL %>",
+              "format": "otlp",
+              "channels": ["client:telemetry", "rpc", "core"],
+              "minLevel": "info",
+              "includeSensitive": false
+            }
+          ]
+        }
+      }
+    }
+  },
+  "modules": {
+    "telemetry": { "permaLoad": true }
+  }
+}
