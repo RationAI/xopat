@@ -241,6 +241,32 @@ test("normalizeTarget rejects {slideName} and unknown or malformed placeholders 
     }
 });
 
+test("allowUnsafeTargetPlaceholders opts a deployment into {slideName}, nothing else @unit @security", async () => {
+    // Opt-in admits it; the default still rejects; unknown entries are ignored.
+    expect(normalizeTarget({ experiment: "xopat-A", run: "review-{slideName}" }, ["slideName"]))
+        .toEqual({ experiment: "xopat-A", run: "review-{slideName}" });
+    expect(normalizeTarget({ experiment: "xopat-A", run: "review-{slideName}" })).toBeUndefined();
+    expect(normalizeTarget({ experiment: "xopat-A", run: "review-{typo}" }, ["typo"])).toBeUndefined();
+
+    const calls = installFakeMlflow();
+    globalThis.IO_PIPELINE = { formatPath: (tmpl, ctx, o) =>
+        tmpl.replace(/\{(\w+)\}/g, (_, k) => (k === "slideName" ? "case-42.svs" : String(ctx[k] ?? "")) || (o?.empty ?? "")) };
+    try {
+        const target = { experiment: "xopat-cohort", run: "review-{slideName}" };
+        const base = { sessionTarget: "allowed", experimentAllow: ["xopat-*"] };
+        const optIn = sinkWith({ ...base, allowUnsafeTargetPlaceholders: ["slideName"] }, target);
+        expect((await optIn.create(ctxFor(), score("s1"))).ok).toBe(true);
+        expect(calls.runs[0].identifierTag.value).toBe("review-case-42.svs");
+
+        // A dispatch whose config lacks the opt-in refuses the same target.
+        const plain = sinkWith(base, target);
+        expect((await plain.create(ctxFor(), score("s1"))).code).toBe("W_MLFLOW_NO_TARGET");
+        expect(calls.runs.length).toBe(1);
+    } finally {
+        delete globalThis.IO_PIPELINE;
+    }
+});
+
 test("a target placeholder that resolves to nothing refuses instead of merging runs @unit", async () => {
     const calls = installFakeMlflow();
     // Sentinel-honouring formatPath, as the core one is.

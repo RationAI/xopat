@@ -26,7 +26,9 @@
         "_sessionTarget": "null = ignore a session's params.ioSinks.mlflow.target (read only when io.sinks.mlflow.sessionControllable); \"allowed\" = honour it when present; \"required\" = honour it and decline every dispatch without it. Honoured only when experimentAllow is set. Trusted config only. See README §2b-ter.",
         "sessionTarget": null,
         "_strictSessionTarget": "false = a session target is bounded by experimentAllow only (run and artifact path are free inside an allowed experiment). true = additionally refuse a session run without runAllow, a session artifact without artifactPathPrefix, and {slideHash}/{backgroundId} on a dispatch that has no slide. Templates and mappers are unaffected. Trusted config only. See README §2b-ter.",
-        "strictSessionTarget": false
+        "strictSessionTarget": false,
+        "_allowUnsafeTargetPlaceholders": "POTENTIALLY UNSAFE. Extra placeholders a session target may use beyond the safe set; only slideName, resourceName, itemId, direction, ext are recognised. [\"slideName\"] lets any session supplier (embedding app, URL params, imported session, assistant script) publish raw slide file names - possibly case/patient numbers - into MLflow experiment/run/artifact names. Trusted config only. See README section 2b-ter.",
+        "allowUnsafeTargetPlaceholders": null
     },
     "requiredConfig": ["mlflow"]
 }
