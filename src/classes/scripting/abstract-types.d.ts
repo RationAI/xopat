@@ -17,6 +17,12 @@ export type HostScriptContext = Pick<
 > & {
     getActiveViewerContextId(): string | null;
     setActiveViewerContextId(contextId: string | null | undefined): unknown;
+    /**
+     * Optional: the exact viewer instance this context acts on. Takes precedence over
+     * `getActiveViewerContextId`, whose `uniqueId` lookup is ambiguous when the same slide
+     * is open in several viewports. Host-side (trusted main-thread) contexts only.
+     */
+    getActiveViewer?(): OpenSeadragon.Viewer | null;
     isConsentDialogBypassed(): boolean;
     setBypassConsentDialog(value: boolean): unknown;
     /**
@@ -58,6 +64,13 @@ export type HostScriptContext = Pick<
      */
     rememberActionConsent?(cacheKey: string): unknown;
     isActionConsented?(cacheKey: string): boolean;
+    /**
+     * Set ONLY by trusted in-process callers that obtained the user's consent for the pixels
+     * themselves (pathology-foundation asks before pixels leave for a remote driver, and its
+     * local drivers never send them anywhere). Skips `requirePixelReadConsent`. Worker contexts
+     * never carry it — a script cannot set it.
+     */
+    pixelReadPreapproved?: boolean;
     /**
      * Context-scoped stored-result store (optional — synthetic in-process contexts
      * omit it). Lets a consumer park a large script result under an opaque handle
@@ -163,6 +176,13 @@ export type ExecuteScriptOptions = {
      * later aborted or times out, report the last payload instead of nothing.
      */
     onProgress?: (value: unknown) => void;
+    /**
+     * Invocation data for the script, exposed inside the worker as the read-only,
+     * deep-frozen global `input` (undefined when omitted). Must be structured-cloneable;
+     * the script receives a copy. Use this to hand a script its trigger context (a viewer
+     * id, a clicked position, a selection) instead of splicing data into script text.
+     */
+    input?: unknown;
 };
 
 /**
@@ -244,6 +264,8 @@ export type RunWorkerMessage = {
     apiTimeout: number;
     /** Present on the first run only; code-free namespace description. */
     namespaces?: WorkerNamespaceManifest;
+    /** Structured-cloned `ExecuteScriptOptions.input`, installed as the worker global `input`. */
+    input?: unknown;
 };
 
 export type ApiMethodDoc<T extends AnyFn> = {

@@ -102,6 +102,13 @@ export type ShortcutSpec = {
      * arm on a held modifier and query {@link ShortcutManager#pointerModifiersMatch}.
      */
     capture?: "key" | "modifiers";
+    /**
+     * Modifier-only bindings only: the pointer gesture the modifier arms
+     * (e.g. `"drag"`, `"wheel"`). Conflicts are enforced per gesture, so the
+     * same modifier may arm Ctrl+drag and Ctrl+wheel without clashing — a
+     * pointer event is never both. Default `"pointer"` (one shared namespace).
+     */
+    gesture?: string;
     /** Call `preventDefault()` on the matched event. Default `true`. */
     preventDefault?: boolean;
     /** Press callback. */
@@ -402,7 +409,22 @@ export class ShortcutManager extends OpenSeadragon.EventSource {
             viewer: opts?.viewer ?? this._resolveViewer(null),
             shortcutId: id,
         });
+        this._raiseInvoked(id, "invoke");
         return true;
+    }
+
+    /**
+     * Announce that a shortcut ran. One event per user action — never per
+     * key-repeat — so observers (usage telemetry) can count what is actually
+     * used without attaching their own key listeners.
+     * @event shortcut-invoked e: `{ id: string, source: "key" | "invoke" }`
+     */
+    private _raiseInvoked(id: string, source: "key" | "invoke"): void {
+        try {
+            this.raiseEvent("shortcut-invoked", { id, source });
+        } catch (e) {
+            // An observer must never break the shortcut that already ran.
+        }
     }
 
     /** Ids of shortcuts whose effective binding contains `combo` (excluding `excludeId`). */
@@ -410,13 +432,22 @@ export class ShortcutManager extends OpenSeadragon.EventSource {
         const parts = parseCombo(combo);
         if (!parts) return [];
         this._sync();
+        // Modifier-only combos conflict only within the gesture of the shortcut
+        // being rebound; without one, any gesture counts.
+        const gesture = parts.modifierOnly && excludeId ? this._gestureOf(excludeId) : null;
         const key = comboIndexKey(parts);
         const out: string[] = [];
         for (const [id, eff] of this._effective) {
             if (id === excludeId) continue;
+            if (gesture !== null && this._gestureOf(id) !== gesture) continue;
             if (eff.parsed.some(p => comboIndexKey(p) === key)) out.push(id);
         }
         return out;
+    }
+
+    /** Conflict namespace of a modifier-only binding (see {@link ShortcutSpec.gesture}). */
+    private _gestureOf(id: string): string {
+        return this._specs.get(id)?.gesture || "pointer";
     }
 
     // ── User remapping ──────────────────────────────────────────────────────
@@ -518,11 +549,13 @@ export class ShortcutManager extends OpenSeadragon.EventSource {
             if ((e as any).repeat || this._activeHolds.has(spec.id)) return;
             this._activeHolds.set(spec.id, ctx);
             spec.onPress?.(ctx);
+            this._raiseInvoked(spec.id, "key");
             return;
         }
         if ((spec.trigger || "down") !== "down") return;
         if (spec.preventDefault !== false) e.preventDefault();
         spec.handler?.(ctx);
+        this._raiseInvoked(spec.id, "key");
     }
 
     private _onKeyUp(e: KeyboardEvent & { focusCanvas?: any }): void {
@@ -542,6 +575,7 @@ export class ShortcutManager extends OpenSeadragon.EventSource {
         if (!spec || spec.type !== "press" || (spec.trigger || "down") !== "up") return;
         if (spec.preventDefault !== false) e.preventDefault();
         spec.handler?.({ event: e, viewer: this._resolveViewer(e), shortcutId: spec.id });
+        this._raiseInvoked(spec.id, "key");
     }
 
     /** Match an event to a dispatchable (non-binding-only) shortcut, applying scope gates. */
@@ -602,7 +636,9 @@ export class ShortcutManager extends OpenSeadragon.EventSource {
         const claim = (id: string, combo: string, suppressed: string[]): ComboParts | null => {
             const parts = parseCombo(combo);
             if (!parts) return null;
-            const key = comboIndexKey(parts);
+            const key = parts.modifierOnly
+                ? `${comboIndexKey(parts)}:${this._gestureOf(id)}`
+                : comboIndexKey(parts);
             const owner = taken.get(key);
             if (owner) {
                 // Unique assignment: first claim wins; a losing DEFAULT is

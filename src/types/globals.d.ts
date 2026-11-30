@@ -216,6 +216,8 @@ declare global {
         configure(rawConfig: any): void;
         /** Buffered records, newest last. */
         getEntries(query?: { afterId?: number; limit?: number; minLevel?: string; channel?: string; search?: string }): any[];
+        /** Observe records as they are emitted (after the level gate). Returns the unsubscribe function. */
+        onRecord(listener: (record: { id: number; ts: string; level: string; channel: string; message: string; fields?: Record<string, any> }) => void): () => void;
         /** Push queued records to the server now (also runs on page hide). */
         flush(): Promise<void>;
         /** Push queued attachment bytes now (one file per request). */
@@ -452,6 +454,15 @@ declare global {
             "io:outbox-unavailable": { ownerUid: string; resourceName: string; reason: string };
             /** Persistent outbox: boot replay finished for one resource. */
             "io:outbox-replayed": { ownerUid: string; resourceName: string; count: number };
+            /** Unsaved-changes state flipped for one owner document (`viewerId`/
+             *  `backgroundId`, none = global) or one CRUD resource
+             *  (`resourceName`). `anyDirty` is the app-wide answer, what the
+             *  Save cue and the leave-page prompt read. See "Dirty state" in
+             *  src/IO_PIPELINE.md. */
+            "io:dirty-changed": {
+                ownerUid: string; viewerId?: string; backgroundId?: string;
+                resourceName?: string; dirty: boolean; anyDirty: boolean;
+            };
         }
 
         // ── TiledImage extension ────────────────────────────────────────────

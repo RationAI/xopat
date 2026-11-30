@@ -111,7 +111,11 @@ await this.initIO({
 
 1. registers your bundle hooks with the pipeline
 2. adds any extra capabilities you pass via `options.capabilities`
-3. immediately calls `IO_PIPELINE.tryRestoreImport({ ownerUid })` so any preexisting global payload is rehydrated. Per-viewer rehydration happens automatically via `forceDataImportInitialization` whenever a viewer opens.
+3. immediately calls `IO_PIPELINE.tryRestoreImport({ ownerUid })` so any preexisting global payload is rehydrated. Per-viewer rehydration is dispatched once at boot by `forceDataImportInitialization`; after that, only slide-aware owners are restored automatically (on every slide open). An owner with plain `per-viewer` scope that must hydrate a viewer added later calls `tryRestoreImport({ ownerUid, viewerId })` from its own viewer-create handler.
+
+**A restore that could not read.** For a slide-aware owner, "every sink answered empty" and "every sink failed" are different outcomes. Empty calls `importBundle(ctx, undefined)` (wipe) and the slot is hydrated. All-failed (network, 5xx, auth — a cancelled file pick does not count) also wipes, once per visit, so the previous slide's state does not stay on screen; but the slot is then **closed to bound sinks** until a restore succeeds: exports to `route: "sink"` destinations are refused with `W_IO_NOT_HYDRATED`, because what is stored there was never read and would be overwritten. A user-driven export still reaches `route: "local"`; the automatic slide-leave flush writes nothing. A slot where no read was attempted (write-only binding) is unaffected. This is why a sink must report "nothing stored yet" as `{ ok: true }` with no payload — a 404 returned as a refusal reads as an outage. The user is told once per visit, with a **Retry** button: `IO_PIPELINE.retryRestore({ viewerId, backgroundId })` reads again, and on success imports the stored state (replacing what is on screen) and reopens the slot; on failure nothing changes. `IO_PIPELINE.unreadableSlots()` lists the closed slots and `io:restore-unreadable` fires when one is added. This applies to every owner with a slide-aware `bundleScope` and to any sink, not to annotations specifically.
+
+**`{slideHash}` covers what identifies the slide, not how it is drawn.** `imageSmoothingEnabled` / `minificationFilter` are left out, and an entry reduced to `{dataID: "<path>"}` hashes as the path, so changing sampling does not move stored data. Data written before this sits under the former address; when a slide-aware restore finds every sink empty and the slide has such an address, it reads once more with `{slideHash}` resolved to it. Sinks need no change (the flag travels in `ctx.meta` to `formatPath`), and the next save writes to the current address.
 
 #### `bundleScope` values
 
@@ -127,6 +131,15 @@ await this.initIO({
 
 - Just before `_resetViewer(viewerIndex)` (i.e. before the world is cleared for the new content), the pipeline dispatches `flushBundleExport({ viewerId, backgroundId: previousBackgroundId })`. Slide-aware owners receive `exportBundle(ctx)` with both ids set and the **previous** slide as `ctx.backgroundId`, so they can snapshot whatever state they want keyed by the leaving slide.
 - After the new content finishes opening (post `applyRendererConfiguration`), the pipeline dispatches `tryRestoreImport({ viewerId, backgroundId: nextBackgroundId })`. Owners receive `importBundle(ctx, data)` with the **new** slide as `ctx.backgroundId` and either the stored payload or `undefined` when nothing is saved for this slide.
+
+**`ctx.viewerId` names a document, `ctx.viewportId` names a viewport.** Despite its legacy name, `viewerId` is slide identity: the viewer's `uniqueId`, derived from the background id — the same axis as `ctx.backgroundId`. Two viewports showing the same slide share it, and therefore share `ctx.key`. `ctx.viewportId` (`viewer.id`, e.g. `osd-2`) is the only viewport identity in the context. **Owners and sinks read neither to find their viewer: they call `IO_PIPELINE.viewerFor(ctx)`**, which returns the named viewport, else the first one showing the slide. The pipeline treats the shared key as one document:
+
+- **export** is written once per key, from the document's *primary* viewport (the first one showing it, in viewer-manager order), named in `ctx.viewportId`.
+- **restore** depends on where the owner keeps its state, which it declares with `initIO({ perViewport })`:
+  - *unset (default)* — state is keyed by `ctx.key` / `ctx.viewerId`, one copy for every viewport. The document is imported **once**; a second viewport opening the same slide triggers nothing, because importing again would overwrite what the user changed since. The hydration mark is released only when the *last* viewport showing the document leaves it.
+  - *`perViewport: true`* — state lives in the viewport (the annotations canvas). The document is imported once for **every** viewport showing it, each call naming its viewport in `ctx.viewportId`; a viewport leaving re-arms only itself.
+
+Viewports sharing a document are not mirrored live: an edit made in a non-primary viewport of a `perViewport` owner is not what gets written. The viewport id is never part of the key — it does not survive a reload. Callers of `tryRestoreImport` / `flushBundleExport` that act for one viewport pass `viewportId`.
 
 Owners that opt OUT (everything other than `per-viewer-background` / `all`) are NOT touched on slide change — their state stays loaded for the viewer's lifetime. This is the default; declaring `per-viewer-background` is the explicit opt-in.
 
@@ -152,8 +165,10 @@ this.annotationResource = this.defineResource({
     : { ok: false, refused: true,
         reason: "missing factoryID",
         userMessage: "Cannot save annotation: unknown shape." },
-  serialize: (item, ctx) => Convertor.encodeOne(item, ctx.meta.format ?? "native"),
-  deserialize: (raw, ctx) => Convertor.decodeOne(raw, ctx.meta.format ?? "native"),
+  // A plain, structured-clone-safe snapshot of the item. To hand a sink another
+  // model, the sink converts with `IO_PIPELINE.formats.encodeItem(...)` — see "Formats".
+  serialize: (item) => this.serializeAnnotation(item),
+  deserialize: (raw) => raw,
 });
 
 // Later, when the user creates an annotation:
@@ -163,13 +178,38 @@ const result = await this.annotationResource.create(item, {
 if (!result.ok) return;             // guards refused or apply threw — toast already shown
 ```
 
-Resources stay inert at the *sink* layer until an admin binds `crud:<name>` to a sink: `create/read/update/delete` skip serialization and dispatch when nothing is bound. Validation and **guards** still run, so external veto handlers work even when there is no remote backend.
+Resources stay inert at the *sink* layer until an admin binds `crud:<name>` to a sink: `create/read/update/delete` skip dispatch — and, for `persistOutbox` resources, the crash-recovery write — when nothing is bound. Validation and **guards** still run, so external veto handlers work even when there is no remote backend.
 
 ### Operation ordering & coalescing (per-resource outbox)
 
-Each `IOResource` owns a **per-resource FIFO outbox queue**. Every sink dispatch enqueues at the tail; the worker pulls one entry at a time and only starts op N+1 after op N has settled (success, refusal, or coalesced-out). This guarantees the server sees ops in the order the user issued them, even when individual sink calls have variable latency.
+Each `IOResource` owns a **per-resource FIFO outbox queue**. Every sink dispatch enqueues at the tail; the worker pulls from the head and only starts the next op after the previous one has settled (success, refusal, or coalesced-out) — one entry at a time, or a run of them where a bound sink takes batches (*Batched drain* below). This guarantees the server sees ops in the order the user issued them, even when individual sink calls have variable latency.
 
 The sync core (validate → guards → apply → history push) still runs in the caller's frame; only the sink dispatch goes through the queue.
+
+#### Batched drain
+
+One call per op is the limit on throughput: a scripted batch of 10 000 creates is produced in a second and stored at the destination's per-request rate. When a bound sink implements `createMany` / `updateMany` / `deleteMany`, the worker takes the head entry **plus the consecutive unstarted entries of the same direction behind it** (up to the smallest `maxBatch` among those sinks, default 200) and dispatches them through `IO_PIPELINE.dispatchMany` — one sink call for the run. A run never contains an entry whose crash-recovery record is still waiting for room under the cap (see *Bounded by design*), so with a persisted outbox a run is also at most `persistMaxEntries` long.
+
+The bulk contract is **enforced**: a slot the sink left unanswered (no array, a short one, a hole, a bare `true`) is refused with `W_IO_BULK_RESULT` and reverted, never recorded as stored. A sink may implement the bulk form alone — a lone op reaches it as a batch of one. Two things differ from the one-op path and are worth knowing: every entry of a batch is *started* together, so a later op on the same identity can no longer coalesce with any of them; and with several sinks bound, a batch goes sink by sink (sink A receives the whole run, then sink B) rather than op by op.
+
+- Order is unchanged: a batch is a contiguous prefix of the queue, so nothing overtakes anything.
+- Each op keeps its own outcome: its own `settled` result, its own revert on refusal. One refused item does not touch its neighbours.
+- Gating is per item (`accepts(ctx)` may depend on the viewer), and a sink without the bulk method is still called per item inside the same pass — a mixed binding works.
+- `io:refused` fires per item; the **dialog** appears once per distinct refusal in a batch.
+- With no bulk-capable sink bound, the limit is 1 and the worker runs exactly the one-op path above.
+
+#### Changes of any size
+
+A producer does not pace itself and does not check for room: it calls `create` / `update` / `delete` once per record, for as many records as the change has, and the change goes through whole. The cap (`persistMaxEntries`, below) bounds what the outbox keeps **on disk** at a time, not what it accepts. Ops past it keep their place in the queue; their crash-recovery records are written as the head drains.
+
+Two things follow, both through surface that already existed:
+
+- While more is queued than the cap lets on disk, `hasUnsavedWork()` is true — a reload would lose that tail — so `IO_PIPELINE.isDirty()` and the leave-page prompt cover it (see *Dirty state*).
+- Enqueueing is cheap. Nothing is serialized or written in the producer's frame: `def.serialize` and the IndexedDB writes happen afterwards in runs, **one transaction per run** (up to 500 records, time-boxed), and removals of a tick share one transaction too. `serialize` therefore sees the item some time after the call — hand the resource a snapshot, not a live object you go on mutating.
+
+`resource.headroom()` is how many more ops fit under the cap, i.e. are reload-safe as soon as they are written; `await resource.whenHeadroom(n)` resolves `true` once `n` fit, or `false` when they do not and the queue cannot drain right now (offline, sink not registered) — it never hangs. Both are **advisory**: a producer that wants every op of a long import to be crash-safe before issuing the next chunk may still wait on `whenHeadroom` (`addAnnotationsBulk` does); nothing is refused if it does not.
+
+The only refusal on size is the memory ceiling `maxPending` (default 1 000 000 queued ops): past it `W_IO_OUTBOX_FULL`, see *Bounded by design*.
 
 #### Coalescing
 
@@ -237,7 +277,8 @@ this.annotationResource = this.defineResource({
     coalesce: true,
     merge: (prev, next) => ({ ...prev, ...next }),
     persistOutbox: true,                              // <-- enables IDB persistence
-    persistMaxEntries: 5000,                           // refuse new ops past this cap
+    persistMaxEntries: 5000,                           // at most this many pending ops on disk at a time
+    maxPending: 1_000_000,                             // memory ceiling: refuse new ops past this many queued
     persistMaxAgeMs: 7 * 24 * 60 * 60 * 1000,          // prune entries older than this on boot/sweep
     serialize, deserialize, validate,
 });
@@ -253,7 +294,7 @@ this.annotationResource = this.defineResource({
 
 Three layers prevent runaway storage:
 
-1. **Per-resource entry cap** (`persistMaxEntries`, default 5000). Pre-flight check before persisting. On overflow: refuse the new op with `code: "W_IO_OUTBOX_FULL"`, emit `io:outbox-full` (`{ ownerUid, resourceName, pending }`), and unless the caller set `rollbackOnAsyncRefuse: false` the local apply is reverted through the call's own `inverseApply`. **Never silently drops user work.**
+1. **Per-resource entry cap** (`persistMaxEntries`, default 5000) on what is *stored*. Past it an op is still accepted and dispatched in order; its record is written once the head of the queue has drained below the cap, and until then the resource reports unsaved work. The cap applies only while a destination is bound (or awaited) — with nothing bound nothing is owed and nothing is persisted. Above the cap sits a **memory ceiling** (`maxPending`, default 1 000 000 queued ops, never below the cap): past *that* a new op is refused with `code: "W_IO_OUTBOX_FULL"`, `io:outbox-full` (`{ ownerUid, resourceName, pending }`) fires, and unless the caller set `rollbackOnAsyncRefuse: false` the local apply is reverted through the call's own `inverseApply`. **Never silently drops user work.** The event and the revert are per op; the dialog is shown once per full episode.
 2. **Age-based eviction** (`persistMaxAgeMs`, default 7 days). Sweep runs on boot. Stale ops are unlikely to be acceptable to the server anyway; emits `io:outbox-pruned` with the count.
 3. **Quota awareness** via `navigator.storage.estimate()`. At 80% of available storage, emit `io:outbox-quota-warn` so the UI can surface a "your sync queue is filling up" banner.
 
@@ -295,9 +336,11 @@ A missing **kv driver** keeps the old loud treatment: KV has no queue to wait in
 | IndexedDB unavailable (private mode, very old browser, opaque origin) | Resource degrades to in-memory queue (Phase 9 behavior). Emits `io:outbox-unavailable` (`{ ownerUid, resourceName, reason }`) once per persisted resource, and records the verdict on `XOpatStorageAvailability` so nothing else rediscovers it. Logged at `info`: a sandboxed iframe is a supported deployment, not a fault. App still works in-session; reload loses pending ops. |
 | `def.serialize` throws | Op refused with `code: "W_IO_SERIALIZE_THREW"`, logged as an error, rolled back like any post-commit refusal. Deliberately **not** a stall signal — it is a local defect, not the network. (Before this, the throw escaped the worker: the entry was never settled and never removed, so every later write for that resource queued behind it forever.) |
 | IDB quota exceeded mid-write | Op refused with `code: "W_IO_OUTBOX_WRITE"`; local commit reverted unless `rollbackOnAsyncRefuse: false`. |
-| Per-resource cap reached | Op refused with `code: "W_IO_OUTBOX_FULL"`; `io:outbox-full` fires; auto-rollback if opted in. |
+| Per-resource cap reached | Op accepted; it waits for its crash-recovery record until the queue drains below the cap. `hasUnsavedWork()` is true meanwhile. |
+| Memory ceiling (`maxPending`) reached | Op refused with `code: "W_IO_OUTBOX_FULL"`; `io:outbox-full` fires; auto-rollback if opted in. |
+| One record of a write run cannot be stored (not cloneable) | The run is written again one record at a time: only that record loses crash-recovery (`io:outbox-write-failed`), and it is still dispatched. |
 | Stale persisted op (server returns 4xx because the entity changed elsewhere) | Existing post-commit `io:refused` flow handles it; entry removed from IDB; rollback fires if opted in. |
-| User navigates away mid-flush | Persisted entries remain; they replay on next boot. `await resource.flush()` resolves only when IDB is fully drained — call it from `beforeunload` if you need certainty. |
+| User navigates away mid-flush | Persisted entries remain; they replay on next boot. Ops that would be lost instead (no `persistOutbox`, store unavailable, queue stalled) make `IOResource.hasUnsavedWork()` true, which arms the core leave-page prompt — see *Dirty state*. Do not add your own `beforeunload`. |
 
 #### Cross-tab coordination (deferred)
 
@@ -386,6 +429,14 @@ So a bundle capability bound only to a disabled sink lands on the built-in `sess
 
 The cascade stops on purpose. Resuming it would resolve the capability to a binding the *disabled* rule had overridden — switching off the operator's `crud:*` sink used to bring the owner's own `include.json` default back to life, so a `sessionControllable` session toggle **redirected** the data instead of stopping it. An off switch unplugs one destination; it never picks a different one. Switching a sink back on invalidates the binding cache and re-emits `io:sink-registered`, so resources holding writes move again; the toggle itself also emits `io:sink-enabled` / `io:sink-disabled` for UI that wants to say so.
 
+**Per-sink session settings.** An `ioSinks` entry may also be an object: `enabled` (same rule as the boolean form) plus settings meant for that sink, e.g. where the session wants its data to go.
+
+```jsonc
+"params": { "ioSinks": { "mlflow": { "enabled": true, "target": { "experiment": "cohort-A" } } } }
+```
+
+The sink reads them with `IO_PIPELINE.sessionSinkConfig("mlflow")`, which returns the object without `enabled`, as a fresh plain-JSON copy, and **only** for a `sessionControllable` sink. Core never interprets the keys. They are session input: the sink validates every field and keeps its own limits (allowlists, prefixes) in trusted config, so a setting can narrow where data goes but never widen it. This is the channel for session-chosen sink options; do not declare a sink-specific `setup` key in core for it.
+
 Prefer this over deleting a `bindings` entry for anything that is a *runtime* decision — the binding stays declared, so switching back on needs no redeploy.
 
 **What lives where**:
@@ -397,6 +448,7 @@ Prefer this over deleting a `bindings` entry for anything that is a *runtime* de
 | Cross-peer dedup of any leak through (e.g. misconfigured sink) | `clientOpId` (Phase 8) — server dedups across retries from the same peer. For cross-peer dedup, the future session DELTA should carry the originating peer's `clientOpId` so all peers reuse it; the server sees ONE id. |
 | Blanket admin override during sessions | `ENV.client.io.disabledCapabilities`. |
 | Is one destination plugged in for this session | `ENV.client.io.sinks.<id>` + `params.ioSinks` / `IO_PIPELINE.setSinkEnabled`. |
+| Session-chosen options for one sink | `params.ioSinks.<id>` object form → `IO_PIPELINE.sessionSinkConfig(id)`; bounded by the sink's own ENV limits. |
 | Multi-master conflict resolution (CRDT/OT) | Out of scope for the IO pipeline. Lives in the session sync layer.|
 
 ### Sync core, queued dispatch
@@ -420,7 +472,7 @@ This restores the legacy mouse-move ergonomics — no microtask yield between us
 Three additions make the sync-core design strictly safer than blocking on dispatch:
 
 - **`clientOpId`**: every `create/update/delete` mints a UUID and writes it to `ctx.meta.clientOpId`. Sinks include it with the server request. Servers dedup on this id when the pipeline retries.
-- **`withRetry(sink, options)`**: a small helper that wraps any sink with bounded retry + exponential backoff. Network blips become invisible to the user. Default: 3 attempts, exponential 200/400/800 ms, retry on `*_THREW` and 5xx codes.
+- **`withRetry(sink, options)`**: a small helper that wraps any sink with bounded retry + exponential backoff. Network blips become invisible to the user. Default: 3 attempts, exponential 200/400/800 ms, retry on `*_THREW`, `W_IO_HTTP_NETWORK`, `429` and 5xx codes, and never on `create` (not idempotent — a lost answer to a stored create would store it twice). A sink that dedups on `clientOpId` server-side opts in with `methods: [...]`.
   ```ts
   IO_PIPELINE.registerSink(withRetry(httpSink, {
       attempts: 3, backoff: n => 200 * 2 ** n,
@@ -789,6 +841,47 @@ if (IO_PIPELINE.hasRemoteBundleSinks()) {
 
 `IO_PIPELINE.flushAllResources()` iterates every resource registered through `XOpatElement.defineResource(...)`. Resources self-register with the pipeline on construction so callers don't have to track them.
 
+### Dirty state (unsaved changes)
+
+The pipeline keeps track of which owners hold work that is not stored anywhere the user can get it back from. This drives the leave-page prompt (`beforeunload`, on unless `bypassCloseConfirmation`), the "unsaved changes" cue on the app-bar **Save** button, the `refreshPage` warning, and the auth broker's `unsaved-work` verdict. `APPLICATION_CONTEXT.isDirty()` is the app-wide answer.
+
+Dirty state is kept **per owner document**: the same key the owner's bundle is stored under. `markDirty(viewer)` resolves it from the owner's `bundleScope` — `viewerId::backgroundId` for slide-aware owners, `viewerId` for `per-viewer`, the global key `""` for `global` — so the write that stores the document clears exactly its mark. An explicit `{viewerId, backgroundId}` (in `markDirty`, `markClean` or an owner-scoped `isDirty`) is reduced the same way.
+
+**Marking.** An owner whose persistence needs an explicit Save marks a document on every user edit:
+
+```js
+this.io.markDirty(viewer);              // the slide this viewer shows now
+this.io.markDirty({ viewerId, backgroundId });
+this.io.markDirty();                    // the owner's global state
+this.io.isDirty(); this.io.markClean(viewer);
+```
+
+The pipeline-level equivalents are `IO_PIPELINE.markDirty(ownerUid, where?)`, `markClean(ownerUid?, where?)`, `isDirty(filter?)` and `dirtyEntries()`. Calling `markClean()` with no owner discards everything; that is what "reload anyway" does.
+
+**Clearing is the pipeline's job, not yours.** A document is clean again when one of these happens:
+- Its bundle export succeeds on a sink that `persists` (§ `IOSink.persists`, default `true`).
+  - The in-page `session-memory` and `post-data` sinks declare `persists: false`. Flushing to them, which is what happens when the user switches slides, does **not** clear anything: that data dies with the tab.
+  - A `file-download` write does clear it, because the user holds the file.
+- `UTILITIES.export()` writes its file. The form is the persisted copy, even though it rides on `post-data`. Owners with a refusal and **no** successful write stay dirty (`IO_PIPELINE.ownersLeftOut(results)`); a remote sink refusing while the file still took the payload does not. Without server POST support the file carries no owner data and clears nothing.
+- A user picks "reload anyway" in `refreshPage` — `UTILITIES.refreshPage(list, {discard: true})`, which also stands the leave-page prompt down (CRUD queues still count as unsaved after `markClean()`).
+
+A partial Save keeps exactly the refused documents dirty. Each mark carries a generation stamp, so an edit made while a slow sink is still writing keeps the document dirty: the payload being written predates that edit.
+
+**What is never dirty:**
+- Hydration. While the pipeline runs an owner's `importBundle` for a restore (boot, slide-in, retry), `markDirty` for that owner **on the viewer being restored** is ignored (owner-wide for a global restore), so owners can mark on their ordinary change events without special-casing loads. An edit on another viewer meanwhile is still marked.
+- Session configuration (viewer options, visualization params). It is synced to the URL/session, not owned by an IO owner.
+
+**CRUD resources** report through `IOResource.hasUnsavedWork()`: pending ops count as unsaved only when they would be lost on close. That covers:
+- a resource without `persistOutbox`
+- a resource whose IndexedDB store is unavailable
+- a persisted resource whose queue is stalled or held (offline, 5xx, sink not registered)
+
+A healthy persisted outbox replays on the next boot, so it does not prompt. An owner whose edits already go to a bound `crud:*` sink should not mark its bundle as well, because that mark would only clear on an explicit Save. The annotations module checks `IO_PIPELINE.isEnabled(uid, "crud:annotation")` before marking.
+
+**Event.** `io:dirty-changed { ownerUid, viewerId?, backgroundId?, resourceName?, dirty, anyDirty }` fires on transitions only. It is raised on `IO_PIPELINE` and mirrored on `VIEWER_MANAGER`.
+
+Never add your own `beforeunload` handler or keep a private dirty flag: the prompt, the Save cue and the reload warning must agree. `APPLICATION_CONTEXT.setDirty()` is deprecated; it marks a `core` owner that nothing but Export clears.
+
 ---
 
 ## Admin side: binding capabilities to sinks
@@ -870,8 +963,10 @@ The shape of `client.<key>.io`:
 2. `ENV.client.io.bindings[owner][capability]` defined → that exact list.
 2.5. a **runtime binding claim** for that pair → the claimed list (see below).
 3. include.json `io.defaultBindings[capability]` defined → that list.
-4. capability `kind === "bundle"` → fallback to `["post-data"]` (legacy session export).
-5. capability `kind === "crud"` → `[]` (inert).
+4. (`kv` only) inherit `bindings.core[capability]`.
+5. built-in fallback: a slide-aware bundle (`bundleScope` `per-viewer-background` / `all`) → `["session-memory", "post-data"]`; any other bundle → `["post-data"]` (legacy session export); `kv` → the namespace default; `crud` → `[]` (inert).
+
+A sink that is registered but switched off is filtered out of its list. If that empties the list, resolution does **not** fall through to a lower rule: a bundle lands on the built-in local sinks, anything else resolves to nothing.
 
 Use `IO_PIPELINE.isEnabled(ownerUid, capabilityId)` (or `this.io.isEnabled(...)`) to introspect.
 
@@ -982,21 +1077,112 @@ Two rules that bite:
   collaboration). `formatPath` reduces every value to a single segment
   matching `[A-Za-z0-9._-]`, never `.`/`..`, never empty, ≤128 chars. The
   *template* is trusted and keeps its `/`. `mode: "raw"` (commit messages and
-  other non-addressing text) only strips control characters.
+  other non-addressing text) only strips control characters. `mode: "uri"`
+  (REST paths that must keep raw ids distinct, used by `http-rest`)
+  percent-encodes each value into one segment, `.`/`..` included, without
+  truncating.
+- **Address a slide by `{slideHash}`, not `{backgroundId}`.** `backgroundId` is
+  the session's id for a background (an explicit `id` replaces it); `{slideHash}`
+  is 16 hex of HMAC-SHA256 of the slide's data entry (`UTILITIES.slideIdentityFor`),
+  keyed by the operator secret `ENV.client.io.slideHashKey`, stable across
+  sessions. The key is what makes it silent about the path: slide paths are
+  guessable, so an unkeyed hash is reversible by whoever holds the stored data.
+  Without the key `formatPath` throws `W_IO_SLIDE_HASH_KEY` for a context with a
+  slide behind it (a sink pass reports it as a refusal) rather than falling back
+  to `_any` or an unkeyed hash. Changing the key re-addresses all slide-keyed
+  data. `{slideName}` (the file name) collides across folders and may carry a
+  case number — keep it out of anything stored.
 
 Regression suite: `test/legacy/io/path-template.mjs` (`npm test -- --grep "legacy: io/"`).
 
 ---
+
+## Formats
+
+A **format** converts between a domain's model (the plain in-memory shape its owner works with) and a wire representation — a string or bytes. Formats live in one core registry, `IO_PIPELINE.formats`, keyed by `(domain, id)` where the domain is the owner id of the data (`"annotations"`).
+
+Two things follow from the registry being core rather than owned by a module:
+
+- **Anyone can add a format for data they do not own.** `plugins/dicom` registers `"dicom"` for annotations, `modules/empaia-workbench` registers `"empaia"`, without importing the annotations module or waiting for it to load.
+- **Conversion is usable on its own.** The pipeline is one caller; an owner's "download as…" button, or an event handler converting a single object, is another.
+
+### Registering a format
+
+```ts
+IO_PIPELINE.formats.register({
+    domain: "annotations",
+    id: "geo-json",
+    title: () => $.t("annotations.formats.geoJson"),   // resolved when shown
+    extensions: [".xo.geo.json", ".geojson"],           // first one is written
+    contentType: "application/geo+json",
+    lossy: "Text annotations are not preserved.",       // optional; shown to the user
+    options: { precision: { type: "numberInput", default: 3 } },   // values arrive per call
+    traits: { allProps: false },                        // domain-defined hints for whoever builds the model
+
+    encode(model, fctx) { return JSON.stringify(...); },     // string | bytes | undefined ("nothing to say here")
+    decode(data, fctx)  { return { objects: [...], presets: [...] }; },
+    encodeItem(item, fctx) { return ...; },             // optional: one item <-> its wire shape
+    decodeItem(raw, fctx)  { return ...; },
+    sniff(data, hint)   { return hint.json?.type === "FeatureCollection" ? 0.6 : 0; },   // 0..1
+});
+```
+
+Every method is optional — a format may be import-only, export-only, or item-level only. `fctx` carries `options` (declared defaults overlaid with the caller's values — never stored on the format), `io` (the dispatch being served, when the pipeline or a sink is the caller: a format that needs slide-scoped data resolves it from `io.viewerId` / `io.backgroundId`), `context` (whatever the owner hands its formats) and `fileName`.
+
+`register` returns a disposer and raises `io:format-registered` (`io:format-unregistered` on disposal), so a format picker never has to be a snapshot.
+
+### Converting directly
+
+```ts
+const f = IO_PIPELINE.formats;
+const text  = await f.encode("annotations", "geo-json", model, { options: { precision: 1 } });
+const { model, format } = await f.decode("annotations", "auto", data, { fileName: file.name });
+const wire  = f.encodeItem("annotations", "empaia", annotation, { io: ctx });
+f.list("annotations");                       // every registered format
+f.detect("annotations", data, { fileName }); // id, or undefined — never a guess
+```
+
+`"auto"` runs `detect`: a file-name extension is evidence (longest match wins, so `.geo.json` is not claimed by a `.json` format), a `sniff` is a look at the content, and content overrules a name that lied. Detection is evidence, not proof: every format that claimed the data is tried in order of likelihood, so one whose `decode` then throws hands over to the next. Formats with no `sniff` are tried after all of those; a format whose `sniff` returned 0 never is.
+
+### Formats and sinks
+
+A flush used to run `exportBundle` once and hand every bound sink the same payload, in whatever format one owner-global setting named. A sink that needed a specific format therefore either ignored the payload and re-encoded from live state, or flipped that global for everybody. Now the pipeline matches formats to destinations:
+
+- A **sink** states what it takes: `formats: { annotations: ["dicom"] }` (domain → ids in preference order; `"*"` for any domain). A sink that stores bytes verbatim declares nothing.
+- A **format-agnostic sink's own config** may pin one, so a plain binding (`["github"]`) selects a format without the object form: the sink implements `preferredFormat(domain, ctx)`, reading `formats: { annotations: "geo-json" }` (or `{ id, options }`; `"*"` for any domain) from its composed options through `IO_PIPELINE.pinnedFormatFrom(options, domain)`. GitHub, MLflow and `http-rest` do — `modules["io-github-sink"].github.formats`, `sinkOverrides.<sink>.formats`, or a binding's `config.formats`. It is validated like a binding pin (registered, and among the sink's `formats` if it declares any); a bad pin declines the sink.
+- A **binding** may pin one: `{ "sink": "github", "format": "geo-json", "formatOptions": { … } }`. It may pick *among* a sink's formats, never outside them — that is an `io:invalid-binding` at boot, and the sink is declined for that owner on every dispatch (as it is while the pinned format is not registered). `formatOptions` are the only option values `ctx.format.options` carries — never the format's declared defaults — and the owner applies them over its own (user-chosen) values on export **and** import, so data is read back with the settings it was written with.
+- On **export** the pipeline resolves the format per sink (binding → sink config pin → first registered format the sink takes → for a sink that takes any format, the owner's `defaultFormat` → none) and calls `exportBundle` **once per distinct format**, with `ctx.format = { id, contentType, fileExt, binary, options }`. `ctx.format` absent means "your own default". An owner passes `initIO({ defaultFormat: () => id })` — a **deployment** value, never a user preference — so a format-agnostic sink stores something deterministic; the pipeline warns once per (sink, owner) that an explicit pin is better. Every export also carries `ctx.route` (`"local"` for the file fallback and local-route sinks): only there may an owner follow the user's own format choice. The same `ctx.format` reaches the sink, which uses it to name and type what it stores; `{ext}` in a path template resolves to its extension. A sink whose required formats are all unregistered is declined rather than fed the owner's default.
+- On **restore** the format is, in order: what the sink says it returned (`{ ok: true, payload, format, meta }`), the format known before the read (binding / sink config pin / sink declaration), then `formats.detect`, then — for an owner default — that default. An owner default is a guess about data that may predate it, so detection goes ahead of it. It reaches `importBundle` as `ctx.format`, and the sink's `meta` is merged into `ctx.meta`. Unknown stays unknown and the owner applies its default.
+- The **local route** (the `file-download` fallback, a user-picked file handed to `IO_PIPELINE.importBundle(raw, { viewerId, fileName, format })`) uses the owner's own choice on the way out (`ctx.route: "local"`, no `ctx.format`) and detection on the way in.
+
+An owner needs no declaration to take part: its domain is its owner id, and with no formats registered for it everything behaves as before.
+
+```json
+"bindings": {
+  "annotations": {
+    "bundle-export": [
+      "dicom-sr-annotations",
+      { "sink": "github", "format": "geo-json", "config": { "pathTemplate": "cases/{slideHash}.{ext}" } }
+    ]
+  }
+}
+```
+
+One flush, two exports: DICOM SR for the archive, GeoJSON for the repository. What the user picks in the annotations download dialog affects neither.
+
+Per-item CRUD is not converted by the pipeline: a sink that speaks another model calls `formats.encodeItem(...)` itself, because an update usually needs the native patch as well (which fields changed) and not only its wire form.
+
+Not everything an owner groups its items by needs a resource. Annotation layers have none: each annotation record carries `layer: {id, name, position}`, so a layer survives wherever the record does and a sink has nothing to implement. Prefer that to a second resource when the grouping has no life apart from its members (`modules/annotations/convert/README.md` → *Layers*).
 
 ## Built-in sinks
 
 | id | Supports | Purpose |
 |----|----------|---------|
 | `post-data` | `bundle` | Writes into the global `POST_DATA` dict. Preserves the legacy HTML-form session export emitted by `serializeApp()`. Default fallback for unbound bundle capabilities. |
-| `file-download` | `bundle` | Triggers `UTILITIES.downloadAsFile` with the payload. Owners can hint `ctx.meta.fileName` / `ctx.meta.fileExt`. |
-| `file-upload` | `bundle` | Pops a file picker, reads the file, returns the contents. Used as the readable side of session restore from disk. |
-| `http-rest` | `bundle`, `crud` | Generic `HttpClient`-backed sink, registered behind `withRetry` (defaults: 3 attempts, exponential backoff, retrying `*_THREW` and 5xx only). Per-deployment overrides in `ENV.client.io.sinkOverrides[<id>]` (see above). |
-| `session-memory` | `bundle` | In-memory, keyed by `ctx.key`. The default fallback for slide-aware bundle owners (`bundleScope: "per-viewer-background"` / `"all"`), which `post-data`'s single global slot cannot serve. |
+| `file-download` | `bundle` | Triggers `UTILITIES.downloadAsFile` with the payload, named and typed after `ctx.format` when the dispatch has one. Owners can hint `ctx.meta.fileName` / `ctx.meta.fileExt`; an `IOBinaryPayload` is written as its bytes. |
+| `file-upload` | `bundle` | Pops a file picker, reads the file, returns the contents with the file name (`meta.fileName`) so the format can be detected. Used as the readable side of session restore from disk. |
+| `http-rest` | `bundle`, `crud` | Generic `HttpClient`-backed sink, registered behind `withRetry` (defaults: 3 attempts, exponential backoff, retrying `*_THREW`, `W_IO_HTTP_NETWORK`, 429 and 5xx only, and never `create` — the sink reports an unanswered request as `W_IO_HTTP_NETWORK` and a 5xx/429 as its bare status; its own `HttpClient` runs with `maxRetries: 0`). Bundles are addressed per bundle key (`/bundles/{ownerId}/{key}`; global owners keep `/bundles/{ownerId}`) unless `bundlePath` says otherwise; string path templates take the `formatPath` placeholders (slide tokens included), percent-encoded (`mode: "uri"`). Per-deployment overrides in `ENV.client.io.sinkOverrides[<id>]` (see above). |
+| `session-memory` | `bundle` | In-memory, keyed by `ctx.key`; remembers the format each payload was written in. The default fallback for slide-aware bundle owners (`bundleScope: "per-viewer-background"` / `"all"`), which `post-data`'s single global slot cannot serve. |
 
 ## Module-provided sinks
 
@@ -1074,7 +1260,7 @@ A binding list can name several sinks. There are exactly two iteration policies,
 | **until-refusal** | CRUD dispatch | Sinks run in binding order until one refuses; that refusal is the result. A sink that *cannot perform the op* (`W_IO_UNSUPPORTED`) is a misrouted binding, not a verdict on the data, so it does not stop the others. |
 | **first-match** *(selection, not a pass)* | streamed `query` | One stream, one sink: the first gated sink implementing `query`. |
 
-Restore additionally applies **last non-empty payload wins** — every readable sink is read, and each non-empty payload is handed to `importBundle` in binding order.
+Restore reads every readable sink before importing. For **slide-aware** owners (a restore with a `backgroundId`), whose `importBundle` wipes first, **last non-empty payload wins** — `importBundle` is called **once**, with the last non-empty payload in binding order, and with `undefined` only when *every* sink was empty (so it can wipe); an empty sink never erases what another sink returned. **Global and per-viewer** owners get one `importBundle` per non-empty payload, in binding order, so they can merge state from several sinks. Two restores of the same (owner, viewer, slide) slot that overlap share one hydration.
 
 - **Errors thrown** from any hook are caught, converted to `{ ok: false, refused: true, reason: e.message, code: 'W_IO_*_THREW' }`, and surfaced the same way as refusals. A throwing sink never short-circuits its siblings.
 - A refusal emits `io:refused` on `VIEWER_MANAGER` and shows `Dialogs.show(userMessage ?? reason, …)` automatically. For CRUD the caller also gets it back via `.settled`, and the resource reverts the local commit by default (see [`rollbackOnAsyncRefuse`](#sync-core-queued-dispatch)).
@@ -1176,7 +1362,7 @@ A `kv` capability bound to **multiple drivers** mirror-writes to all of them on 
 
 User keys pass through `IO_PIPELINE.sanitizeKey(s)` — anything outside `[A-Za-z0-9._-]` is replaced with `_`. On shared drivers the result is then prefixed with `<ownerUid>::` to avoid cross-owner collisions. Owners with `shared: false` drivers see the raw sanitized key.
 
-Owner is the **only** namespace axis. KV keys are deliberately *not* scoped by the deployment cache key (`src/classes/app/deployment-key.ts`) — that key scopes the boot session caches and the plugin-autoload cookie only. Two deployments on one origin therefore share `AppCache` / `AppCookies` entries; a deployment that must not share them binds `kv:*` to the `memory` driver in `ENV.client.io.bindings.core`.
+Owner is the default namespace axis. A plain handle's keys are *not* scoped by the deployment cache key (`src/classes/app/deployment-key.ts`), so two deployments on one origin share cosmetic `AppCache` / `AppCookies` entries (layout, keymap). Anything that carries a decision or data — a consent, a remembered provider, an option preference, a draft, slide identifiers — goes through `handle.deploymentScoped()` (or `XOpatStorage.Cache#deploymentScoped()`), which adds the deployment key as a second axis (`<ownerUid>::dp-<key>::<key>`). The persistent outbox is stamped the same way and replays only under the deployment that wrote it. This keeps state from following the user between deployments; it is not isolation from hostile same-origin code — that needs separate origins.
 
 ### Value encoding
 
@@ -1264,7 +1450,7 @@ One `console.warn` is emitted, listing exactly which drivers were substituted. T
 
 Rule 4 (inherit from `core`) propagates this to every plugin and module owner. This is operator policy and therefore lives in the server-only `ENV.client.io` block — deliberately *not* a `setup.*` flag, since `setup` is readable and overridable through `getOption` (session / POST_DATA / URL). The pre-existing `setup.bypassCache` / `bypassCookies` flags stay where they are: those are genuine user preferences about persistence.
 
-`setup.ioSinks` is the one IO key that *is* session-readable, and it is not a counter-example: it carries only the session's wish, while `ENV.client.io.sinks.<id>.sessionControllable` — server-only — decides whether that wish is read at all. The authority stays in ENV; what travels in the session is a boolean the operator already agreed to honour.
+`setup.ioSinks` is the one IO key that *is* session-readable, and it is not a counter-example: it carries only the session's wish, while `ENV.client.io.sinks.<id>.sessionControllable` — server-only — decides whether that wish is read at all. The authority stays in ENV; what travels in the session is a boolean — or settings for that one sink — the operator already agreed to honour, and the sink's own ENV limits still bound.
 
 ---
 

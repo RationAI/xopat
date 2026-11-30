@@ -45,6 +45,11 @@ interface DataOverride {
      */
     imageSmoothingEnabled?: boolean;
     /**
+     * Per-data override of `setup.webGlMinificationFilter`: `"max"` for sparse bright data
+     * (fluorescence) over a brightfield background that keeps `"default"`. Unset inherits.
+     */
+    minificationFilter?: "default" | "max";
+    /**
      * How many pixels of the stack's REFERENCE image (its background) ONE pixel
      * of this image covers. `2` means half-resolution; `512` means each pixel is
      * one 512-px prediction square.
@@ -321,6 +326,12 @@ interface VisualizationItem {
     shaders: Record<string, VisualizationShaderGroupOrLayer>;
     protocol?: string;
     name?: string;
+    /**
+     * Backgrounds this visualization belongs to: background `id`s or the data
+     * ids they show. Omitted = offered for every background. Only narrows the
+     * viewer's visualization selector; it does not block opening.
+     */
+    backgrounds?: string[];
     [key: string]: any;
 }
 
@@ -573,6 +584,9 @@ interface ApplicationContext {
     isUiBootComplete(): boolean;
     /** Idempotently flips the boot-phase gate; called by the lifecycle controller. */
     setUiBootComplete(): void;
+    /** Is there work the user would lose by leaving? Answered by `IO_PIPELINE.isDirty()`. */
+    isDirty(): boolean;
+    /** @deprecated Mark the owning element instead: `this.io.markDirty(viewer)`. */
     setDirty(): void;
     pluginIds(): string[];
     activePluginIds(): string[];
@@ -600,9 +614,13 @@ interface ApplicationContext {
         selection: ViewerSelectionPatch,
         opts?: ViewerOpenOptions
     ): Promise<boolean>;
+    /**
+     * Close one viewport of a multi-viewport grid and reopen the rest.
+     * Resolves false when `viewer` is not open or is the last one.
+     */
+    closeViewer(viewer: OpenSeadragon.Viewer, opts?: ViewerOpenOptions): Promise<boolean>;
     _dangerouslyAccessConfig(): any;
     _dangerouslyAccessPlugin(id: string): any;
-    __cache: { dirty: boolean };
 }
 
 // ── APPLICATION_CONTEXT ───────────────────────────────────────────────────────
@@ -640,6 +658,12 @@ interface ApplicationContext {
     auth: XOpatAuthLike;
     /** Central keyboard-shortcut registry + dispatcher (`classes/app/shortcut-manager.ts`). See src/SHORTCUTS.md. */
     shortcuts: ShortcutManagerLike;
+    /**
+     * Display adjustments broker (`classes/app/adjustments.ts`): per-layer levels,
+     * brightness/contrast, saturation, … as post-pipeline modules, and per-data-item
+     * sampling. Always viewer-explicit. See src/README.md → "Display adjustments".
+     */
+    adjustments: import("../classes/app/adjustments").Adjustments;
     /**
      * Dev-only render capture (`classes/app/render-debug-controller.ts`) — inert
      * until the Render Debug window is opened, gated on `debugMode`.
@@ -691,6 +715,9 @@ interface ApplicationContext {
     isUiBootComplete(): boolean;
     /** Idempotently flips the boot-phase gate; called by the lifecycle controller. */
     setUiBootComplete(): void;
+    /** Is there work the user would lose by leaving? Answered by `IO_PIPELINE.isDirty()`. */
+    isDirty(): boolean;
+    /** @deprecated Mark the owning element instead: `this.io.markDirty(viewer)`. */
     setDirty(): void;
     pluginIds(): string[];
     activePluginIds(): string[];
@@ -718,9 +745,13 @@ interface ApplicationContext {
         selection: ViewerSelectionPatch,
         opts?: ViewerOpenOptions
     ): Promise<boolean>;
+    /**
+     * Close one viewport of a multi-viewport grid and reopen the rest.
+     * Resolves false when `viewer` is not open or is the last one.
+     */
+    closeViewer(viewer: OpenSeadragon.Viewer, opts?: ViewerOpenOptions): Promise<boolean>;
     _dangerouslyAccessConfig(): any;
     _dangerouslyAccessPlugin(id: string): any;
-    __cache: { dirty: boolean };
 }
 
 /**
@@ -862,8 +893,11 @@ interface ShortcutManagerLike {
  * login context with {@link configureContext}, then gates on {@link isAuthenticated}
  * / triggers {@link login}. Auth methods (OIDC now, SAML later) register via
  * {@link registerBroker}. See src/AUTH.md.
+ *
+ * An EventSource: `auth-settled` `{contextId, authenticated, reason}` and
+ * `auth-changed` `{contextId}`, one event name for every context.
  */
-interface XOpatAuthLike {
+interface XOpatAuthLike extends OpenSeadragon.EventSource {
     registerBroker(method: string, broker: any): void;
     hasBroker(method: string): boolean;
     /** Every registered broker method — for diagnostics that must not hardcode a list. */
@@ -909,6 +943,7 @@ interface XOpatAuthLike {
      */
     loginSilent(contextId: string | null | undefined, opts?: { force?: boolean }): Promise<boolean>;
     logout(contextId: string | null | undefined): Promise<void>;
+    /** Callback-isolating wrapper over the `auth-changed` event. Returns an unsubscribe fn. */
     onChange(cb: (contextId: string) => void): () => void;
     /** Every configured context, as snapshots — for UI that renders per-context rows. */
     listContexts(): Array<{ contextId: string; method: string; serviceName?: string; isMain?: boolean; [k: string]: any }>;
@@ -954,6 +989,7 @@ interface XOpatAuthLike {
     /** Wait (bounded, never throws) for every announced context discovery. */
     whenContextsDiscovered(opts?: { timeoutMs?: number }): Promise<void>;
     getLastSettleResult(contextId: string | null | undefined): { contextId: string; authenticated: boolean; reason: string } | undefined;
+    /** Callback-isolating wrapper over the `auth-settled` event. Returns an unsubscribe fn. */
     onSettled(cb: (result: { contextId: string; authenticated: boolean; reason: string }) => void): () => void;
 
     /**
@@ -988,6 +1024,13 @@ interface XOpatUtilities {
     fileNameFromPath(imageFilePath: string, stripSuffix?: boolean): string;
     nameFromBGOrIndex(indexOrItem: number | BackgroundItem | BackgroundConfig, stripSuffix?: boolean): string;
     currentBackgroundIdFor(viewer: OpenSeadragon.Viewer | undefined): string | undefined;
+    /**
+     * Stable identity of the slide behind a background id: `hash` (16 hex of
+     * HMAC-SHA256(`hashKey`, data entry) — use for addressing; absent without a
+     * key) and `name` (file name — labels only; may collide and may carry a
+     * case number). `undefined` for an unknown id.
+     */
+    slideIdentityFor(backgroundId: string | undefined, hashKey?: string): { hash?: string; name: string } | undefined;
     stripSuffix(path: string): string;
 
     loadModules(onload?: () => void, ...ids: string[]): void;
@@ -1042,9 +1085,16 @@ interface XOpatUtilities {
 
     /**
      * Download content as a file via a temporary link element. Strings become
-     * `text/plain`; binary payloads keep their own type.
+     * `text/plain`; binary payloads keep their own type. Gated by
+     * `core.io.local-file`; returns false (after telling the user) when refused.
      */
-    downloadAsFile(filename: string, content: string | Blob | ArrayBuffer | ArrayBufferView): void;
+    downloadAsFile(filename: string, content: string | Blob | ArrayBuffer | ArrayBufferView): boolean;
+
+    /**
+     * Read a file the user picked or dropped. Gated by `core.io.local-file`;
+     * rejects with `code: "W_PERM_DENIED"` (after telling the user) when refused.
+     */
+    readLocalFile(file: File, mode?: "text" | "bytes"): Promise<string | ArrayBuffer>;
 
     /**
      * Download the original slide file behind a tile source that implements the

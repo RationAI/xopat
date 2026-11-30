@@ -1,5 +1,191 @@
 # Changelog
 
+### 3.3.2
+
+Usage and failure telemetry, and stricter MLflow session targets.
+
+**Features**:
+
+* **Telemetry** (`modules/telemetry`, experimental) — counts what is used and what fails (tiles,
+  errors, failed sources and plugins, IO refusals, boot and slide-open times, shortcut / action /
+  plugin usage), aggregates it in the browser and ships one small batch per interval through the
+  client logging forwarder. A `format: "otlp"` log stream exports it to any OpenTelemetry backend.
+  Off unless the deployment loads it (env fragment `telemetry/otlp`); users can opt out
+  (`setUserOptOut`). Other elements report through `singletonModule("telemetry")?.count(...)` /
+  `observe(...)` — attribute values must be categorical, never file names or patient identifiers.
+* **Logging** — `APPLICATION_CONTEXT.logging.forwardLimits()` reports the current per-record and
+  per-batch forwarding caps. Records queued while a batch is in flight are still sent when the page
+  is hidden.
+* **MLflow** — `allowUnsafeTargetPlaceholders` lets an operator allow `{slideName}`, `{resourceName}`,
+  `{itemId}` or `{ext}` in session-chosen targets, at deployment level or on a single binding.
+  Potentially unsafe; see the module README.
+
+**Fixes**:
+
+* The annotations toolbar "Mode options" panel has a width again.
+* OTLP metric data points no longer carry the principal, client session or pid, which made every
+  page load its own series; negative counter values are not exported as monotonic sums.
+* Metric records sent from the browser are validated against their own schema on the server, so a
+  lowered `logging.redact.maxItems` / `maxDepth` no longer truncates them silently.
+
+**Breaking changes**:
+
+* MLflow: a binding inherits the deployment's `allowUnsafeTargetPlaceholders`; set `[]` on the
+  binding to refuse such targets there. A session target is checked for syntax when set, and each
+  write decides with its own binding's config. `{direction}` cannot be allowed.
+
+
+### 3.3.1
+
+Unsaved-work tracking, storage that copes with large annotation sets, and saved annotation layers.
+
+**Features**:
+
+* **Unsaved changes** — the viewer knows which slides hold work that is not stored yet: Save is
+  highlighted and leaving the page asks first. Plugins mark edits with `this.io.markDirty(viewer)`.
+* **Saving data** — changes of any size reach the storage, sent in groups where the destination
+  supports it (`createMany` / `updateMany` / `deleteMany`); the same slide open in several viewports
+  is handled as one document (`ctx.viewportId`, `IO_PIPELINE.viewerFor(ctx)`).
+* **Annotation layers** — layers are saved and restored with their names and order; click a layer to
+  draw into it, select all with `Ctrl+A`, move a selection to a layer at once. Deployments whose
+  storage cannot keep layers turn them off (`layers: false`).
+* **Annotation classes** — one class picker in the side panel and the toolbar; `1`–`9` pick a class,
+  `Shift+1`–`9` assign it to the selection.
+* **Annotation tools** — magic wand works by strokes (drag to add, right-drag to remove); locked
+  annotations can be drawn over and unlocked from their toolbar; a double-click is one action.
+  Annotation modes provide their options as components (`customControls()`).
+* **Viewport sync** — a synced viewport can be paused, adjusted and resumed with the new alignment;
+  `Alt+L` links, `Alt+P` pauses.
+* **Notifications** — a message can be shown inside the viewport it concerns (`Dialogs.forViewer`).
+* **Auth** — `APPLICATION_CONTEXT.auth` raises `auth-settled` / `auth-changed` events.
+* **Logging** — logs can be exported as OpenTelemetry (`format: "otlp"`).
+
+**Breaking changes**:
+
+* The leave-page prompt is on by default; `bypassCloseConfirmation: true` turns it off.
+* `APPLICATION_CONTEXT.setDirty()` and `APPLICATION_CONTEXT.__cache.dirty` are deprecated (still work through
+  the IO pipeline, warn once).
+* Security: text given to menus, tabs, the status bar and `DropDown` titles is shown as text, and HTML
+  strings given to panels and windows are sanitized — form controls, inline handlers, `style` and `id` are
+  removed, and a `core.ui` warning names the caller once. Pass nodes or UI components instead
+  (`ui/classes/README.md`). Annotation modes: `customHtml()` is removed, use `customControls()`.
+* Removed internals that now warn once and do nothing (one release): the annotations plugin's
+  `updatePresetsMouseButtons` (refreshes the class picker), `getPresetControlHTML`, `getMissingPresetHTML`,
+  `RightSideMenuVisibleControls`; `DropDown.init` / `_toggle`; viewport sync `__ui`. Its `points` /
+  `transforms` are read-only snapshots.
+* Annotation records carry `layer: {id, name, position}` instead of `layerID` (still read on import),
+  and one-by-one annotation storage receives `{layer}` updates.
+* Scripting: zero-size annotations are not created — `createAnnotation()` throws for one,
+  `createAnnotations()` leaves them out of the returned array; `createAnnotations(inputs, {report: true})`
+  says which were skipped.
+* `PolygonUtilities.simplify(points, imagePixelOnScreen, highestQuality)` takes the on-screen pixel size;
+  the old `simplify(points, highestQuality)` still works with the focused viewer and warns once.
+* GitHub / MLflow storage error codes are the bare HTTP status, or `W_IO_HTTP_NETWORK` for no answer.
+* New default shortcuts `1`–`9`, `Shift+1`–`9`, `Ctrl+A`, `Alt+L`, `Alt+P`; all can be remapped.
+
+**Bugfixes**:
+
+* Storage: unanswered items are no longer counted as saved; discarded changes are not replayed after
+  a reload; retries re-send only what failed.
+* Recorder step edits are saved, and Export exports the recordings.
+* EMPAIA: a failed annotation query is reported instead of looking like an empty slide.
+* GitHub / MLflow: a timeout is reported as a network failure, not as "HTTP 500".
+* Annotations no longer turn blocky when large, zoomed in or rotated; class and layer selection fixes.
+* Viewport sync calibration and alignment fixes.
+* Notifications no longer block clicks around the message.
+* File browser slide listing (HTTP 422) and navigation tracker trail fixes.
+* `npm run up` picker crash on an unset variable.
+
+
+### 3.3.0
+
+**Features**:
+
+* **MLflow storage** — a session can choose the experiment, run and file its data goes to, if the
+  deployment allows it (`params.ioSinks.mlflow.target`).
+* **Per-sink session settings** — a `params.ioSinks.<id>` entry may be an object
+  (`{enabled, ...settings}`) that the sink reads with `IO_PIPELINE.sessionSinkConfig(id)`;
+  honoured only for sinks the deployment marks `sessionControllable`.
+* **Slide placeholders** — `{slideHash}` / `{slideName}` in IO path templates name stored data by slide.
+  `{slideHash}` is keyed by the operator secret `ENV.client.io.slideHashKey` and refuses without it;
+  MLflow session targets reject `{slideName}` and any unknown placeholder.
+* **`npm run up` without an image server** — the `default` preset, and every preset not named after an
+  external system, now runs on a slide generated on first start. The former default is the `wsi-service`
+  preset; `data/wsi-service` remains a layer you add on purpose.
+* **`npm run up` picker** — start from a preset (Enter takes `default`) and keep layering data, login,
+  assistant and other choices on top until done; it can also set up several named deployments in one go
+  (`--deployment <id>=<layers>` on the command line). A fragment named after a preset replaces the
+  preset's choice of the same kind: `npm run up -- default chat/byok`.
+* **`npm run up` environment report** — before the server starts it lists every variable the chosen
+  configuration reads, whether you set it or a default applies, what it is for, and any setup a layer needs.
+* **Data formats** — one registry for import/export formats (`IO_PIPELINE.formats`). Any plugin or module
+  can add a format for data it does not own, and convert without going through a save.
+* **Formats per destination** — a storage sink says which format it takes, or a binding pins one, and one
+  save serves each destination in its own format. File names and types follow the format. A sink that
+  stores any format (GitHub, MLflow, HTTP) takes a `formats` option in its own config; unpinned, it stores
+  the owner's configured default, never the user's download choice.
+* **Annotations** — formats are detected from file content as well as file name; DICOM SR can be imported
+  from a file; format options keep their values. `OSDAnnotations.Convertor` is deprecated but still works.
+* **Focal planes with Ctrl + wheel** — Ctrl (⌘ on macOS) + wheel steps through focal planes, the same
+  modifier that rotates with Ctrl + drag; Alt + wheel keeps working. Both can be remapped in the Keymap
+  panel. A trackpad pinch still zooms.
+* **Embedded viewers: click to use the wheel** — `scrollRequiresClick` (former `scrollRequiresCtrl`,
+  still honoured; env variable `XOPAT_SCROLL_REQUIRES_CLICK`) lets the wheel scroll the host page until
+  the viewer is clicked, instead of requiring Ctrl to zoom, so Ctrl + wheel means the same everywhere.
+* **Focal-plane ruler** — slides with several focal planes get a ruler along the bottom of the viewport
+  (drag, click, scroll, arrow keys). It replaces the slider in the navigator panel, so it stays available
+  with the navigator closed and on phones, and shows the plane label or depth in µm when the slide has one.
+* **Navigator quick adjustments** — the sliders open in a pop-over under the navigator and no longer
+  resize it or push the panels below. It stays open while you pan and zoom the slide.
+* **Un-docked global menu** — it opens with a click on the edge rail, `Alt+M` or a pinned quick action,
+  and closes on Escape, a click on the slide, or shortly after the pointer leaves it. It no longer opens
+  on hover or by itself while the viewer loads, and its edge rail is visually distinct from the viewer side menu.
+
+**Bugfixes**:
+
+* Fullscreen menu navigation: the selected entry now reaches the page it opens, and long entry names are
+  capped and ellipsised instead of stretching the sidebar.
+* A long slide name in the navigator header pushed its buttons out of view.
+* The un-docked global menu's edge rail overlapped the side menu of the rightmost viewer.
+* The un-docked global menu closed while the pointer was on one of its own dropdowns.
+* Picking a format in the annotations download dialog no longer changes what storage sinks receive.
+* Restoring annotations on slide change could wipe them when a second sink had nothing stored.
+* The built-in HTTP storage never retried a failed request, and overwrote one document for every viewer
+  and slide (its default address now includes the viewer and slide). **Breaking:** per-viewer and per-slide
+  data now lives at `/bundles/{ownerId}/{key}`; set `bundlePath: "/bundles/{ownerId}"` in the sink's
+  config to keep reading the old single document. Item creation is never retried (it could store an item
+  twice), and the sink's own client no longer retries on top of the retry wrapper. Path template values
+  are percent-encoded instead of rewritten, so ids such as `a:1` and `a_1` stay distinct, and
+  `{slideHash}` / `{slideName}` resolve in its templates.
+* Binary data downloaded as a file contained the text `[object Object]`.
+* EMPAIA: regions of interest saved in bulk lost their ROI flag; a failed save could leave or repeat a record.
+  Editing, undoing or deleting a stored annotation could lose it, duplicate it or leave it undeletable.
+* Stored data that cannot be read (storage outage) is no longer treated as "nothing stored": saving for that
+  slide is paused, with a Retry, instead of overwriting what was never loaded.
+* Chat: one unsupported attachment no longer switches a model to non-streamed replies for good.
+* Viewport sync state survives a scalebar rebuild (reset, reload).
+
+**Security / maintenance**:
+
+* Dependencies: `npm audit` is clean. `dcmjs` 0.30 → 0.52.3 (DICOM SR files are written byte-identically
+  and read the same as before); `undici` and `zod`, used by the server-side chat providers, are on patched
+  versions; overrides added for `adm-zip`, `uuid`, `sharp` and `glob` where the package that depends on
+  them has not updated yet.
+* npm 12 install scripts: `allowScripts` in `package.json` approves `esbuild` and denies the rest. The
+  legacy Cypress suite needs its binary installed by hand (`npx cypress install`).
+* Core bundles target ES2020 (was ES2019), which removes the BigInt build warnings.
+* Docker: Node 24.22.3 (security release of 2026-11-10); the PHP image moved from Ubuntu 22.04 (PHP 8.1,
+  no longer receiving security fixes) to 24.04 (PHP 8.3).
+* Security fix in MLflow run lookup: run names can no longer alter the search query.
+* Security fixes in scripting (internal helpers were callable by scripts, skipping consent, masking and
+  review), in chat attachments (**breaking:** a remote URL is no longer fetched by the server; attachments
+  must be inline data) and in the exported HTML session file.
+* Pathology assistant: consent is asked for the model that actually receives the slide, and asked again
+  when another one is named. `strictDefaultDrivers` refuses to fall back when the configured model is absent.
+* MLflow: `strictSessionTarget` requires `runAllow` / `artifactPathPrefix` before a session may name a run
+  or a file; `artifactPathPrefix` now matches whole path segments.
+
+
 ### 3.2.1
 
 One server for many deployments, custom look and feel, and an assistant that knows the user interface.
@@ -13,12 +199,18 @@ One server for many deployments, custom look and feel, and an assistant that kno
   plugins and modules now describe their own scripting hints for it.
 * **Annotations** — annotations can be styled by custom state (e.g. "processing") and the style
   persists across selection changes; mark as private is available in the annotation list menu.
-* **Visualization** — editing layers no longer reloads the viewer; sources still in use are kept.
+* **Visualization** — editing layers no longer reloads the viewer; sources still in use are kept;
+  filtering for fluorescence data; latest renderer with modular shaders.
+* **Viewer controls** — plugins can add their own buttons to each viewer.
 
 **Bugfixes**:
 
 * The viewer now waits for a started login redirect instead of sending slide requests from a page
   that is being left.
+* Security fixes in the visualization controls and the embedded (iframe) integration.
+* More reliable visualization opening and clearer error reporting.
+* Cached sessions and saved drafts stay with the deployment they belong to.
+* Annotation selection and slide switcher layout fixes.
 * Smaller Node Docker image.
 
 

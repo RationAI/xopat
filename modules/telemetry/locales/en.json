@@ -1,0 +1,7 @@
+{
+    "meta": {
+        "name": "Usage & system telemetry",
+        "description": "Aggregated usage and failure metrics (tile latency and failures, errors, boot and open times, feature usage).",
+        "longDescription": "Counts what is used and what goes wrong, aggregates it in the browser and ships one small batch per minute through the client logging broker. The server can export it as OpenTelemetry (OTLP) to any compatible backend. Attribute values are restricted to a character set that rules out URLs, paths and message text; that check validates format only and does not remove filenames or patient identifiers, so callers must supply categorical values."
+    }
+}

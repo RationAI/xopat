@@ -17,10 +17,14 @@ export type AnnotationRecord = Record<string, unknown> & {
     id?: string;
     incrementId?: number;
     internalID?: number;
+    /** Annotation kind as the user drew it ("point", "rect", "polygon", ...). Filter by kind with THIS field. */
     factoryID?: string;
+    /** Low-level rendering shape (a point is an "ellipse"). Not the annotation kind — use factoryID. */
     type?: string;
+    /** The class: look up its name in getPresets() (preset.meta.category.value). */
     presetID?: string;
     layerID?: string;
+    /** Free per-annotation value, usually empty. Not the class — the class is presetID. */
     label?: string | number;
     color?: string;
     author?: string | { id?: string; name?: string } | null;
@@ -51,6 +55,7 @@ export type AnnotationRecord = Record<string, unknown> & {
 
 export type AnnotationPresetRecord = {
     presetID: string;
+    /** @deprecated Default annotation type only; it does not decide what the user draws. */
     factoryID?: string;
     color?: string;
     meta?: Record<string, { name?: string; value?: string }>;
@@ -211,6 +216,7 @@ export type PresetMetaPatchValue =
 export type AnnotationPresetCreateInput = {
     presetID?: string;
     category?: string;
+    /** @deprecated Default annotation type only; it does not decide what the user draws. */
     factoryID?: string;
     color?: string;
     meta?: Record<string, PresetMetaPatchValue>;
@@ -219,6 +225,7 @@ export type AnnotationPresetCreateInput = {
 };
 
 export type AnnotationPresetUpdateInput = {
+    /** @deprecated Default annotation type only; it does not decide what the user draws. */
     factoryID?: string;
     color?: string;
     meta?: Record<string, PresetMetaPatchValue>;
@@ -229,9 +236,26 @@ export type AnnotationCreateLimit = {
     maxPerCall: number;
 };
 
+export type AnnotationBatchResult = {
+    /** Number of inputs passed in. */
+    requested: number;
+    /** Number of annotations actually created. */
+    created: number;
+    /** Input indices skipped because their geometry has zero size (would be invisible). */
+    skipped: number[];
+    /** True when the batch was cancelled part-way; `created` then counts what made it. */
+    cancelled: boolean;
+    /** The created annotations. */
+    annotations: AnnotationRecord[];
+};
+
 export interface AnnotationsWriteScriptApi extends ScriptApiObject {
     /**
      * Creates one annotation using the given factory-specific parameters.
+     *
+     * Throws if the geometry has zero size (rect width/height, ellipse rx/ry,
+     * line/arrow endpoints that coincide, or a polygon with fewer than 3 /
+     * polyline with fewer than 2 points) — such an annotation would be invisible.
      *
      * Requires an active preset or an explicit `presetID`; if none exists this throws.
      * On a fresh context first call `createPreset(...)` / `selectPreset(id)`, or pass `presetID` here.
@@ -250,10 +274,16 @@ export interface AnnotationsWriteScriptApi extends ScriptApiObject {
      * Each item follows the same factory-specific `parameters` shape as `createAnnotation()`.
      * Uses batched creation safe for large amounts of annotations.
      *
+     * Zero-size inputs (rect width/height, ellipse rx/ry, coinciding line/arrow
+     * endpoints, polygon < 3 / polyline < 2 points) are not created. Resolves to the created
+     * annotations; pass `{ report: true }` to get `{requested, created, skipped, cancelled, annotations}`
+     * instead, where `skipped` lists the zero-size input indices — compare `created` with `requested`
+     * to see whether everything was created.
+     *
      * Requires an active preset or an explicit `presetID` on the inputs; if none exists this throws.
      * On a fresh context first call `createPreset(...)` / `selectPreset(id)`, or set `presetID` on every input.
      */
-    createAnnotations(inputs: AnnotationCreateInput[]): Promise<AnnotationRecord[]>;
+    createAnnotations(inputs: AnnotationCreateInput[], options?: { report?: boolean }): Promise<AnnotationRecord[] | AnnotationBatchResult>;
 
     /**
      * Deletes one annotation by persistent id, increment id, or internal id.

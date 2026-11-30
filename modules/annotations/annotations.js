@@ -66,7 +66,21 @@ window.OSDAnnotations = class extends XOpatModuleSingleton {
         this.version = "0.0.1";
         this.session = this.version + "_" + Date.now();
 
-        this._activeViewer = VIEWER;
+        // The gesture owner: the one viewport the shared mode, cursor and factories
+        // act on (see `get viewer`). It changes only through `claimGestureViewer`,
+        // driven by the manager's activation events here and by the fabric wrapper
+        // that actually receives the pointer — never by reading the global VIEWER.
+        this._gestureViewer = VIEWER_MANAGER.get();
+        this._pendingGestureViewer = undefined;
+        this._resolvingGestureViewer = false;
+        VIEWER_MANAGER.addHandler('active-viewer-changed', (e) => this.claimGestureViewer(e.viewer));
+        VIEWER_MANAGER.addHandler('viewer-destroy', (e) => {
+            if (this._pendingGestureViewer === e.viewer) this._pendingGestureViewer = undefined;
+            if (this._gestureViewer !== e.viewer) return;
+            // A lock cannot outlive its viewer: hand over without consulting the mode.
+            const next = VIEWER_MANAGER.get();
+            this._gestureViewer = next && next !== e.viewer ? next : undefined;
+        });
         this.commentsEnabled = true;
 
         // Always-on measurement label overlay. Off by default; toggled per
@@ -112,7 +126,7 @@ window.OSDAnnotations = class extends XOpatModuleSingleton {
 
         this.addFabricHandler('annotation-selection-changed', (e) => {
             if (this._editSelectionSyncDepth > 0) return;
-            this._syncEditModeToSelection(e?.viewer, e?.selected || [], e?.deselected || []);
+            this._syncEditModeToSelection(e.eventSource.viewer, e?.selected || [], e?.deselected || []);
         });
 
         // TODO: necessary? kinda overkill...
@@ -139,12 +153,22 @@ window.OSDAnnotations = class extends XOpatModuleSingleton {
         // deployment config is reported and downgraded once here instead of
         // throwing inside Convertor.get() on every bundle flush. A runtime
         // choice (setIOOption, itself validated) still wins.
-        const formatOf = (ctx) => {
-            if (ctx.meta && ctx.meta.format) return ctx.meta.format;
-            const fallback = this.defaultFormat;
-            return this.getExportOptions()?.format || fallback;
-        };
+        // `ctx.format` is the pipeline's answer: the format the destination
+        // takes, was pinned to, or returned — for a sink that takes any format
+        // and has no pin, the deployment `defaultFormat` handed over below.
+        // Absent, the CONFIGURED format applies on both routes: `_ioArgs.format`
+        // is deployment/session configuration (`convertors.format`, or the
+        // annotations plugin's `ioFormat` through setIOOption) — never the pick
+        // in the download dialog, which the plugin keeps to itself. A stored
+        // destination therefore still never follows a UI preference.
+        const configuredFormat = () => this.getExportOptions()?.format || this.defaultFormat;
+        const formatOf = (ctx) => ctx.format?.id || configuredFormat();
         await this.initIO({
+            // The configured format (validated), else native. What a
+            // format-agnostic sink (GitHub, MLflow, http-rest) stores when
+            // neither the binding nor the sink's own config pins a format, and
+            // what a bound `file-download` writes.
+            defaultFormat: () => configuredFormat(),
             // Annotations are bound to their target slide. The pipeline keys
             // bundles by (viewerId, backgroundId) and the viewer-open-pipeline
             // auto-fires flush-on-leave + restore-on-enter when the active
@@ -153,15 +177,24 @@ window.OSDAnnotations = class extends XOpatModuleSingleton {
             // The fabric canvas itself is still per-viewer (one wrapper per
             // OSD viewer); only the IO state-keying axis is per-slide.
             bundleScope: "per-viewer-background",
+            // Two viewports showing one slide are two canvases over one stored
+            // document: each must be hydrated.
+            perViewport: true,
+            // The canvas is per VIEWPORT, so it is resolved through
+            // `IO_PIPELINE.viewerFor(ctx)`. `ctx.viewerId` names the document and
+            // is shared by every viewport showing the slide.
             exportBundle: async (ctx) => {
                 if (!ctx.viewerId) return undefined;
-                const fabric = this.getFabric(ctx.viewerId);
+                const fabric = this.getFabric(IO_PIPELINE.viewerFor(ctx));
                 if (!fabric) return undefined;
-                return fabric.export({ format: formatOf(ctx) }, true, true);
+                // The binding's `formatOptions` (only those it sets; they win over
+                // the user's values) and the dispatch itself go to the format: a format
+                // that needs slide-scoped data resolves it from `io`.
+                return fabric.export({ ...ctx.format?.options, format: formatOf(ctx), io: ctx }, true, true);
             },
             importBundle: async (ctx, data) => {
                 if (!ctx.viewerId) return;
-                const fabric = this.getFabric(ctx.viewerId);
+                const fabric = this.getFabric(IO_PIPELINE.viewerFor(ctx));
                 if (!fabric) return;
                 // Slide-change restore semantics. The fabric canvas is a
                 // per-viewer overlay that survives OSD world resets, so when
@@ -189,18 +222,14 @@ window.OSDAnnotations = class extends XOpatModuleSingleton {
                 }
                 if (data === undefined || data === null) return;
                 try {
-                    // Payload-specific sinks (e.g. DICOM SR) wrap their content
-                    // as `{ format, meta, buffer }` so they can carry both the
-                    // wire-format hint and any decoder-side metadata (slide
-                    // pixel spacing, FrameOfReferenceUID, …). Unwrap here so
-                    // the convertor receives the raw payload + its meta.
-                    const isWrapped = typeof data === "object"
-                        && data !== null
-                        && typeof data.format === "string"
-                        && "buffer" in data;
-                    const importOptions = isWrapped
-                        ? { format: data.format, meta: data.meta }
-                        : { format: formatOf(ctx) };
+                    // The pipeline has already resolved what this payload is
+                    // (`ctx.format`: the sink's own tag, the binding, or
+                    // detection) and merged any decoder-side metadata the sink
+                    // returned (slide pixel spacing, FrameOfReferenceUID, …)
+                    // into `ctx.meta`.
+                    // The binding's `formatOptions` apply both ways, so a value
+                    // written with one setting is read back with the same one.
+                    const importOptions = { ...ctx.format?.options, format: formatOf(ctx), meta: ctx.meta, io: ctx };
                     // Slide-aware restores aren't user actions; skip history
                     // so the populate is synchronous too (same race that the
                     // clear above was hitting). The legacy per-viewer path
@@ -216,8 +245,7 @@ window.OSDAnnotations = class extends XOpatModuleSingleton {
                         importOptions.history = false;
                         importOptions.presetMode = 'merge';
                     }
-                    const payload = isWrapped ? data.buffer : data;
-                    await fabric.import(payload, importOptions, true);
+                    await fabric.import(data, importOptions, true);
                 } catch (e) {
                     // Rethrow so the IO pipeline surfaces the failure to the
                     // user (`failure()` → `surfaceRefusal()` → Dialogs toast).
@@ -247,7 +275,13 @@ window.OSDAnnotations = class extends XOpatModuleSingleton {
             coalesce: true,
             // Shallow patch merge for the `create + update` rule. Most
             // annotation patches are a small set of property overrides.
-            merge: (prev, next) => ({ ...(prev || {}), ...(next || {}) }),
+            // `prev` may be the live fabric object a `create` was issued with —
+            // spreading it would copy its canvas refs and lose the prototype-held
+            // `type`, so serialize both sides first.
+            merge: (prev, next) => ({
+                ...(prev ? this.serializeAnnotation(prev) : {}),
+                ...(next ? this.serializeAnnotation(next) : {}),
+            }),
             // Persist pending ops to IndexedDB so server sync survives a
             // page reload. Per-resource cap + age guard the storage size.
             persistOutbox: true,
@@ -339,6 +373,63 @@ window.OSDAnnotations = class extends XOpatModuleSingleton {
 
         this._registerLockGuard();
         this._mirrorPipelineFailures();
+        this._trackUnsavedChanges();
+    }
+
+    /**
+     * Tell the IO pipeline which slides hold unsaved annotation work, so Save
+     * can be offered and leaving the page warns. The pipeline clears a slide's
+     * mark once its bundle reaches a persisting sink (or the file Export), and
+     * ignores marks raised while it hydrates us. See "Dirty state" in
+     * src/IO_PIPELINE.md.
+     *
+     * A bound `crud:*` sink stores each edit as it happens; its outbox reports
+     * what is still at risk, so marking the bundle too would leave a mark that
+     * only an explicit Save could clear.
+     * @private
+     */
+    _trackUnsavedChanges() {
+        const pipeline = globalThis.IO_PIPELINE;
+        if (!pipeline?.markDirty) return;
+        const markFor = (capabilityId) => (e) => {
+            if (pipeline.isEnabled(this.uid, capabilityId)) return;
+            const viewer = e?.eventSource?.viewer;
+            if (viewer) this.io.markDirty(viewer);
+        };
+        const annotationEdit = markFor("crud:annotation");
+        for (const name of [
+            'annotation-create', 'annotation-delete', 'annotation-replace', 'annotation-edit-end',
+            'annotation-preset-change', 'annotation-add-comment', 'annotation-delete-comment',
+            'annotation-readonly-change', 'annotation-lock-change', 'annotation-set-private',
+            'layer-added', 'layer-removed',
+        ]) this.addFabricHandler(name, annotationEdit);
+        // A user file import or a bulk add (scripting, job results) and their
+        // undo/redo; restore/hydration loads raise `load-objects` and are
+        // suppressed by the pipeline anyway.
+        const userLoads = new Set(['import', 'import-undo', 'bulk-add', 'bulk-add-undo', 'bulk-add-redo']);
+        this.addFabricHandler('annotation-loaded', (e) => {
+            if (userLoads.has(e?.reason)) annotationEdit(e);
+        });
+        // Layer edits (rename, reorder, moving annotations between layers or
+        // within one). Visibility is view state, and a load is not an edit.
+        this.addFabricHandler('layer-objects-changed', (e) => {
+            if (e?.kind !== 'visibility' && e?.kind !== 'load') annotationEdit(e);
+        });
+        // The palette is shared by every open slide, and each slide's bundle
+        // carries it. `preset-create` is left out: presets are also created
+        // implicitly (defaults, auto-select), and a new preset is only work
+        // once it is edited or used.
+        const presetEdit = (e) => {
+            // A merge import (slide hydration, possibly for ANOTHER viewer whose
+            // restore guard does not cover this one) is loaded data, not user work.
+            if (e?.imported) return;
+            if (pipeline.isEnabled(this.uid, "crud:preset")) return;
+            for (const viewer of VIEWER_MANAGER.viewers || []) {
+                if (viewer?.world?.getItemCount?.()) this.io.markDirty(viewer);
+            }
+        };
+        this.addHandler('preset-update', presetEdit);
+        this.addHandler('preset-delete', presetEdit);
     }
 
     /**
@@ -372,6 +463,10 @@ window.OSDAnnotations = class extends XOpatModuleSingleton {
             handler: (ctx) => {
                 if (ctx?.direction !== "pre-update" && ctx?.direction !== "pre-delete") return { ok: true };
                 if (ctx.meta?.kind === 'comment-add' || ctx.meta?.kind === 'comment-delete') return { ok: true };
+                // Which layer an annotation is filed under is organisation, not
+                // content: the board never asked the lock before moving one, and
+                // this patch only reports that move to the destination.
+                if (ctx.meta?.kind === 'layer-change') return { ok: true };
                 const target = ctx.meta?.object ?? ctx.meta?.previous;
                 const state = this.getAnnotationLockState(target);
                 if (state.mutable) return { ok: true };
@@ -425,8 +520,11 @@ window.OSDAnnotations = class extends XOpatModuleSingleton {
     }
 
     /**
-     * Get fabric wrapper that is bound to a target viewer instance.
-     * The output of this method must not be cached and always accessed for accurate reference.
+     * Fabric wrapper of the gesture owner (see `viewer`). This answers "where does
+     * the drawing in progress go", and nothing else: code acting on a particular
+     * annotation, menu, board or event must use the wrapper it was given
+     * (`getFabric(viewer)`, the event's `eventSource`), not this.
+     * The output must not be cached and always accessed for accurate reference.
      * @return {OSDAnnotations.FabricWrapper|undefined} undefined if the viewer is gone
      */
     get fabric() {
@@ -463,18 +561,73 @@ window.OSDAnnotations = class extends XOpatModuleSingleton {
     }
 
     /**
-     * Get actual active viewer instance the user interacts with.
-     * @return {OpenSeadragon.Viewer}
+     * The gesture owner: the viewport the shared mode, cursor and factories act on.
+     * There is exactly one, because there is one mode and one cursor. It is NOT
+     * "the viewer the user means" for an action on existing data — see `fabric`.
+     *
+     * A switch the current mode refused (`locksViewer`) stays pending and is
+     * retried here, so it takes effect as soon as the lock is released.
+     * @return {OpenSeadragon.Viewer|undefined}
      */
     get viewer() {
-        if (this.__calledViewerGetter) return this._activeViewer;
-        this.__calledViewerGetter = true;
-        const newRef = VIEWER;
-        if (newRef !== this._activeViewer && !this.mode.locksViewer(this._activeViewer, newRef)) {
-            this._activeViewer = VIEWER;
+        if (this._pendingGestureViewer && !this._resolvingGestureViewer) {
+            this.claimGestureViewer(this._pendingGestureViewer);
         }
-        this.__calledViewerGetter = false;
-        return this._activeViewer;
+        return this._gestureViewer;
+    }
+
+    /**
+     * Compatibility shim for an API whose `viewer` argument is required but was
+     * historically optional. Reports the offending method once and answers with
+     * the gesture owner, which is what the old fallback amounted to. New code
+     * must pass the viewer; this goes away with the deprecation.
+     * @param {string} method name of the API called without a viewer
+     * @return {OpenSeadragon.Viewer|undefined}
+     */
+    resolveImplicitViewer(method) {
+        const reported = this._implicitViewerReported || (this._implicitViewerReported = new Set());
+        if (!reported.has(method)) {
+            reported.add(method);
+            APPLICATION_CONTEXT.log("module.annotations").warn(
+                `${method}() called without a viewer; falling back to the gesture owner is deprecated. ` +
+                `Pass the viewer the action belongs to.`
+            );
+        }
+        return this.viewer;
+    }
+
+    /**
+     * Ask for the gesture to move to a viewer. Called with the viewer an input
+     * event came from (the fabric wrapper) or the manager activated.
+     * The current mode may refuse while it holds work bound to the present owner.
+     * @param {OpenSeadragon.Viewer} viewer
+     * @return {boolean} true if `viewer` owns the gesture after the call
+     */
+    claimGestureViewer(viewer) {
+        if (!viewer) return false;
+        if (viewer === this._gestureViewer) {
+            this._pendingGestureViewer = undefined;
+            return true;
+        }
+        // `locksViewer` implementations read `this.viewer`; do not re-enter.
+        if (this._resolvingGestureViewer) return false;
+
+        let locked = false;
+        if (this._gestureViewer) {
+            this._resolvingGestureViewer = true;
+            try {
+                locked = !!this.mode.locksViewer(this._gestureViewer, viewer);
+            } finally {
+                this._resolvingGestureViewer = false;
+            }
+        }
+        if (locked) {
+            this._pendingGestureViewer = viewer;
+            return false;
+        }
+        this._gestureViewer = viewer;
+        this._pendingGestureViewer = undefined;
+        return true;
     }
 
 
@@ -679,21 +832,38 @@ window.OSDAnnotations = class extends XOpatModuleSingleton {
         return this._ioArgs;
     }
 
-    async exportViewerData(viewer, key, viewerTargetID) {
-        const fabric = this.getFabric(viewer);
-        return fabric.export();
+    /**
+     * Set a value for one of a format's own options (those it declares in
+     * `IOFormat.options`). Held per format for this session and merged into
+     * every export/import that uses the format.
+     * @param {string} format registered format id
+     * @param {string} name option name
+     * @param {*} value
+     */
+    setFormatOption(format, name, value) {
+        if (!this._formatOptions) this._formatOptions = {};
+        (this._formatOptions[format] || (this._formatOptions[format] = {}))[name] = value;
     }
 
-    async importViewerData(viewer, key, viewerTargetID, data) {
-        if (data === undefined || data === null) return;
-
-        const fabric = this.getFabric(viewer);
-        const options = { inheritSession: true, history: false };
-        await fabric.import(data, options);
+    /**
+     * The values set through {@link setFormatOption} for one format.
+     * Declared defaults are applied by the registry, not here.
+     * @param {string?} format
+     * @return {object}
+     */
+    getFormatOptions(format) {
+        return (format && this._formatOptions?.[format]) || {};
     }
 
+    /**
+     * File extension (with the leading dot) the given format is written with.
+     * @param {string?} format default the module's format
+     * @return {string}
+     */
 	getFormatSuffix(format=undefined) {
-		return OSDAnnotations.Convertor.getSuffix(format);
+		const registered = IO_PIPELINE.formats.get(OSDAnnotations.Convertor.DOMAIN,
+			format || this._ioArgs.format || this.defaultFormat);
+		return registered?.extensions[0] || "";
 	}
 
 	/**
@@ -771,7 +941,9 @@ window.OSDAnnotations = class extends XOpatModuleSingleton {
 	 * @private
 	 */
 	_importSerializationProps() {
-		return Array.from(new Set([...this._exportedProps(true), ...this._extraProps, ...this._forcedProps]));
+		// `layer`: a decoder that hands over live objects (DICOM SR) sets the
+		// inbound layer descriptor on them, and it has to reach _loadObjects.
+		return Array.from(new Set([...this._exportedProps(true), ...this._extraProps, ...this._forcedProps, "layer"]));
 	}
 
 	/**
@@ -786,9 +958,66 @@ window.OSDAnnotations = class extends XOpatModuleSingleton {
 	 */
 	serializeAnnotation(item) {
 		if (item instanceof fabric.Object) {
-			return item.toObject(this._importSerializationProps());
+			let owner;
+			if (item.canvas) {
+				for (const instance of OSDAnnotations.FabricWrapper.instances()) {
+					if (instance.canvas === item.canvas) { owner = instance; break; }
+				}
+			}
+			const plain = this.externalizeLayer(item.toObject(this._importSerializationProps()), owner);
+			// DEPRECATED dual-write on the CRUD wire, one release: a storage backend
+			// written against the old record still finds a bare `layerID`. Files and
+			// convertors (externalizeLayer alone) do not get it; inbound, `layer` wins.
+			if (plain?.layer?.id !== undefined) plain.layerID = plain.layer.id;
+			return plain;
 		}
 		return OpenSeadragon.extend(true, Array.isArray(item) ? [] : {}, item);
+	}
+
+	/**
+	 * Layers have no IO resource of their own: a layer travels on the annotations
+	 * it holds. In memory an annotation points at its layer with `layerID`; every
+	 * record that LEAVES the module (bundle export, CRUD payload) carries the one
+	 * property `layer: {id, name, position}` instead, so a destination that keeps
+	 * the record keeps the layer. This is the outbound half of that swap, the
+	 * inbound half is in `FabricWrapper._loadObjects`.
+	 *
+	 * @param {object} plain serialized annotation, modified in place
+	 * @param {OSDAnnotations.FabricWrapper} [wrapper] owner of the layer; without it
+	 *   only the id can be written
+	 * @return {object} plain
+	 */
+	externalizeLayer(plain, wrapper = undefined) {
+		if (!plain || typeof plain !== "object") return plain;
+		const id = plain.layerID;
+		delete plain.layerID;
+		if (!this.layersEnabled || id === undefined || id === null || String(id) === "") {
+			delete plain.layer;
+		} else {
+			plain.layer = wrapper?.describeLayer(id) || { id: String(id) };
+		}
+		return plain;
+	}
+
+	/**
+	 * Read a layer descriptor that came from outside (a file, a sink, a peer) —
+	 * only the known fields, each type-checked and bounded.
+	 * @param {*} raw
+	 * @return {{id: string, name?: string, position?: number, visible?: boolean}|undefined}
+	 *   undefined when it does not identify a layer
+	 */
+	sanitizeLayerDescriptor(raw) {
+		if (!raw || typeof raw !== "object") return undefined;
+		if (typeof raw.id !== "string" && typeof raw.id !== "number") return undefined;
+		const id = String(raw.id);
+		if (!id || id.length > 128) return undefined;
+
+		const result = { id };
+		const name = typeof raw.name === "string" ? raw.name.trim().slice(0, 200) : "";
+		if (name) result.name = name;
+		if (typeof raw.position === "number" && Number.isFinite(raw.position)) result.position = raw.position;
+		if (typeof raw.visible === "boolean") result.visible = raw.visible;
+		return result;
 	}
 
 	/******************* SETTERS, GETTERS **********************/
@@ -806,10 +1035,7 @@ window.OSDAnnotations = class extends XOpatModuleSingleton {
         for (let instance of OSDAnnotations.FabricWrapper.instances()) {
             instance.setMouseOSDInteractive(isOSDInteractive);
         }
-        if (isOSDInteractive) {
-            if (this.presets.left) this.presets.left.objectFactory.finishIndirect();
-            if (this.presets.right) this.presets.right.objectFactory.finishIndirect();
-        }
+        if (isOSDInteractive) this.getActiveFactory().finishIndirect();
 		this.mouseOSDInteractive = isOSDInteractive;
 		if (_raise) this.raiseEvent('osd-interactivity-toggle');
 	}
@@ -831,6 +1057,51 @@ window.OSDAnnotations = class extends XOpatModuleSingleton {
 		if (this.objectFactories.hasOwnProperty(objectType))
 			return this.objectFactories[objectType];
 		return undefined;
+	}
+
+	/**
+	 * The drawing tool: the factory a click creates an annotation with. It is
+	 * independent of the active preset (class) - selecting a preset never changes
+	 * it. Shared by both mouse buttons.
+	 *
+	 * Resolution: explicitly set factory -> the one cached from the last session
+	 * -> the active preset's (deprecated) default factory -> polygon. Whatever is
+	 * resolved first is latched, so the tool also stays put for a user who never
+	 * picked a shape.
+	 * @param {boolean} [isLeftClick=true] which button's preset supplies the default
+	 * @return {OSDAnnotations.AnnotationObjectFactory}
+	 */
+	getActiveFactory(isLeftClick=true) {
+		let factory = this._activeFactoryID && this.getAnnotationObjectFactory(this._activeFactoryID);
+		if (factory) return factory;
+
+		// Factories may register late; an id that does not resolve (yet) is not latched.
+		factory = this.getAnnotationObjectFactory(this.cache.get('tool.factory'));
+		if (!factory) {
+			const preset = this.presets.getActivePreset(isLeftClick) || this.presets.getActivePreset(!isLeftClick);
+			factory = preset?.objectFactory;
+			// Nothing to derive from: answer polygon, but leave the latch open for a preset.
+			if (!factory) return this.polygonFactory;
+		}
+		this._activeFactoryID = factory.factoryID;
+		return factory;
+	}
+
+	/**
+	 * Set the drawing tool, see getActiveFactory().
+	 * @event active-factory-change
+	 * @param {OSDAnnotations.AnnotationObjectFactory|string} factory instance or factoryID
+	 * @return {boolean} false if the factory is not registered
+	 */
+	setActiveFactory(factory) {
+		if (typeof factory === "string") factory = this.getAnnotationObjectFactory(factory);
+		if (!factory) return false;
+		if (this._activeFactoryID === factory.factoryID) return true;
+
+		this._activeFactoryID = factory.factoryID;
+		this.cache.set('tool.factory', factory.factoryID);
+		this.raiseEvent('active-factory-change', {factory});
+		return true;
 	}
 
 	/**
@@ -1004,22 +1275,14 @@ window.OSDAnnotations = class extends XOpatModuleSingleton {
     _generateInternalId() {
         const MULTIPLIER = 100;
         const now = Date.now();
-        const objects = this.fabric.canvas._objects;
-        let lastIdTime = null;
-
-        if (objects.length > 0) {
-            const lastObj = objects.at(-1);
-            const idSource = lastObj?.isHighlight ? objects.at(-2) : lastObj;
-
-            if (idSource?.internalID) {
-                lastIdTime = Math.floor(idSource.internalID / MULTIPLIER);
-            }
-        }
-
-        if (now === lastIdTime) {
+        // Uniqueness is tracked here, not read off a canvas: ids are handed out to
+        // every viewport from this one generator, and a canvas says nothing about
+        // an id issued a moment ago for an object on another one.
+        if (now === this._lastIdTime) {
             this._idCounter++;
         } else {
             this._idCounter = 0;
+            this._lastIdTime = now;
         }
 
         return now * MULTIPLIER + this._idCounter;
@@ -1371,9 +1634,9 @@ window.OSDAnnotations = class extends XOpatModuleSingleton {
      * Resolve what "locked" currently means for one annotation.
      *
      * Two flags feed it. `object.locked` is the **user's** lock, behind the padlock in
-     * the annotation's toolbar: by default the annotation stops responding to the canvas
-     * entirely — it is not hit-tested and not selectable, so the user can draw straight
-     * over it — every mutation is refused, and the user may release it again.
+     * the annotation's toolbar: by default the annotation leaves the press path — it is
+     * not hit-tested, so the user can draw straight over it, though a plain click still
+     * selects it — every mutation is refused, and the user may release it again.
      * `object.readOnly` is a lock the user did not place and cannot lift (an analysis
      * job's output, a record another scope owns): it stays selectable, readable and
      * commentable but refuses every mutation.
@@ -2156,6 +2419,14 @@ window.OSDAnnotations = class extends XOpatModuleSingleton {
         this._annotationFilters = [];
 		this._exportPrivateAnnotations = this.getStaticMeta("exportPrivate", true) !== false;
 		this._provideDefaultPresets = this.getStaticMeta("provideDefaultPresets", true);
+		/**
+		 * Whether annotation layers exist in this deployment (static meta `layers`).
+		 * Off: no layer is created, no record carries `layer`, no `layer-change`
+		 * patch is sent — for a destination with nowhere to keep layers.
+		 * @member {boolean}
+		 * @readonly
+		 */
+		this.layersEnabled = this.getStaticMeta("layers", true) !== false;
         this.cursor = {
 			mouseTime: Infinity, //OSD handler click timer
 			isDown: false,  //FABRIC handler click down recognition
@@ -2168,6 +2439,13 @@ window.OSDAnnotations = class extends XOpatModuleSingleton {
 		 * @member {OSDAnnotations.PresetManager}
 		 */
 		this.presets = new OSDAnnotations.PresetManager("presets", this);
+		// Annotations read color/label from their preset at render time; a preset
+		// edit must bump the visuals version, or objects keep the old look until
+		// something (e.g. selection) re-renders them one by one.
+		const refreshPresetVisuals = () => this.reapplyVisuals();
+		this.addHandler('preset-update', refreshPresetVisuals);
+		this.addHandler('preset-meta-add', refreshPresetVisuals);
+		this.addHandler('preset-meta-remove', refreshPresetVisuals);
 
 		/**
 		 * FreeFormTool reference
@@ -2402,8 +2680,7 @@ in order to work. Did you maybe named the ${type} factory implementation differe
 
 	_setModeToAuto(switching) {
 		this._wasModeFiredByKey = false;
-		if (this.presets.left) this.presets.left.objectFactory.finishIndirect();
-		if (this.presets.right) this.presets.right.objectFactory.finishIndirect();
+		this.getActiveFactory().finishIndirect();
 
 		if (this.mode.setToAuto(switching)) {
 			// Assign first: a handler reading `context.mode` must not see the mode
@@ -2461,8 +2738,11 @@ in order to work. Did you maybe named the ${type} factory implementation differe
         return undefined;
     }
 
-    getSelectedEditableObject(viewer = undefined) {
-        const fabric = viewer !== undefined ? this.getFabric(viewer) : this.fabric;
+    /**
+     * @param {ViewerLikeItem} viewer the viewer whose selection is asked about (required)
+     */
+    getSelectedEditableObject(viewer) {
+        const fabric = this.getFabric(viewer ?? this.resolveImplicitViewer('getSelectedEditableObject'));
         const selected = fabric?.getSelectedAnnotations?.() || [];
         if (selected.length !== 1) return undefined;
 
@@ -2473,12 +2753,16 @@ in order to work. Did you maybe named the ${type} factory implementation differe
         return object;
     }
 
-    startEditModeForObject(object, viewer = undefined) {
+    /**
+     * @param {fabric.Object} object
+     * @param {ViewerLikeItem} viewer the viewer the object lives in (required)
+     */
+    startEditModeForObject(object, viewer) {
         if (!object) return false;
 
         this._ensureEditSelectionMode();
 
-        const targetViewer = viewer || this.viewer;
+        const targetViewer = viewer ?? this.resolveImplicitViewer('startEditModeForObject');
         const fabric = this.getFabric(targetViewer);
         if (!fabric) return false;
 
@@ -2512,6 +2796,8 @@ in order to work. Did you maybe named the ${type} factory implementation differe
         this._ensureEditSelectionMode();
 
         const preferred = this._preferredEditTarget;
+        // Entered from the mode switch (toolbar, shortcut) there is no object and
+        // no viewer to point at: editing is then a gesture, and starts on its owner.
         const targetViewer = viewer || preferred?.viewer || this.viewer;
         const fabric = this.getFabric(targetViewer);
         this._preferredEditTarget = undefined;
@@ -2545,7 +2831,8 @@ in order to work. Did you maybe named the ${type} factory implementation differe
         if (this.mode !== this.Modes.EDIT_SELECTION) return;
         if (this._isEditSelectionSyncSuspended?.()) return;
 
-        const fabric = viewer ? this.getFabric(viewer) : this.fabric;
+        // Always the viewer the selection changed in (the event's source).
+        const fabric = viewer && this.getFabric(viewer);
         if (!fabric) return;
 
         const edited =
@@ -2700,7 +2987,8 @@ OSDAnnotations.AnnotationState = class {
 	 * @param {TouchEvent | MouseEvent} o original js event
 	 * @param {Point} point mouse position in image coordinates (pixels)
 	 * @param {boolean} isLeftClick true if left mouse button
-	 * @param {OSDAnnotations.AnnotationObjectFactory} objectFactory factory currently bound to the button
+	 * @param {OSDAnnotations.AnnotationObjectFactory} objectFactory the active drawing tool
+	 *   (getActiveFactory()), undefined when no preset is bound to the button
 	 * @return {boolean} true if the event was handled, i.e. do not bubble up
 	 */
 	handleClickUp(o, point, isLeftClick, objectFactory) {
@@ -2725,7 +3013,8 @@ OSDAnnotations.AnnotationState = class {
 	 * @param {TouchEvent | MouseEvent} o original js event
 	 * @param {Point} point mouse position in image coordinates (pixels)
 	 * @param {boolean} isLeftClick true if left mouse button
-	 * @param {OSDAnnotations.AnnotationObjectFactory}objectFactory factory currently bound to the button
+	 * @param {OSDAnnotations.AnnotationObjectFactory} objectFactory the active drawing tool
+	 *   (getActiveFactory()), undefined when no preset is bound to the button
 	 */
 	handleClickDown(o, point, isLeftClick, objectFactory) {
 		//do nothing
@@ -2793,10 +3082,20 @@ OSDAnnotations.AnnotationState = class {
 	}
 
 	/**
-	 * @private
-	 * Some modes have custom controls,
-	 * note that behaviour of this is still not very well designed, e.g. if used in one
-	 * plugin it should not be used in others
+	 * Controls shown in the host's mode-options panel while this mode is active.
+	 * Build them as DOM (van.js / UI components) with real listeners that close
+	 * over this mode — never as an HTML string with inline `on*` handlers.
+	 * Called each time the mode becomes active, so return fresh nodes reflecting
+	 * the current state.
+	 * @return {Node|UI.BaseComponent|null} controls, or null for none
+	 */
+	customControls() {
+		return null;
+	}
+
+	/**
+	 * @deprecated Override {@link customControls} instead. A string returned here
+	 *   is sanitized by the host before display, which strips inline handlers.
 	 * @return {string} HTML for custom controls
 	 */
 	customHtml() {
@@ -2855,6 +3154,40 @@ OSDAnnotations.AnnotationState = class {
     getHistoryDelegate() {
         return null;
     }
+
+	/**
+	 * Read the pixels of selected shader layers as the current viewport of this mode's
+	 * viewer shows them. Goes through the core `visualization` scripting namespace - the one
+	 * render path, with its per-viewer queue, scheduler gate and capture announcement - so
+	 * modes never keep a private offscreen drawer.
+	 *
+	 * The pixels stay inside the tool and the user's own gesture is the request, hence no
+	 * pixel-read prompt (see src/classes/scripting/README.md).
+	 * @param {object} options VisualizationLayersRenderOptions: `layers`, `transparent`,
+	 *   `width`, `height`, `maxPixels`...; `pixelFormat` is forced to "typed"
+	 * @return {Promise<{width: number, height: number, data: Uint8ClampedArray, isComplete: boolean}>}
+	 *   RGBA rows from the top-left; `isComplete` false if tiles were still loading
+	 */
+	async readViewportLayers(options) {
+		const viewer = this.context.viewer;
+		const base = APPLICATION_CONTEXT.Scripting?.getApi?.("visualization");
+		if (!viewer || !base?.bindInvocationContext) {
+			throw new Error("The visualization API is not available.");
+		}
+		const uid = viewer.uniqueId;
+		const api = base.bindInvocationContext({
+			scriptingContext: {
+				id: `__annotations_${this._id}_${uid}__`,
+				// Pin the instance: `uniqueId` repeats when this slide is open twice.
+				getActiveViewer: () => viewer,
+				getActiveViewerContextId: () => uid,
+				activeViewerContextId: uid,
+				isConsentDialogBypassed: () => false,
+				pixelReadPreapproved: true,
+			},
+		});
+		return api.renderCurrentLayersPixels({ ...options, pixelFormat: "typed" });
+	}
 
 	/**
 	 * Discard action: default deletes active object
@@ -3015,10 +3348,6 @@ OSDAnnotations.StateAuto = class extends OSDAnnotations.AnnotationState {
 	// 	return true; //considered as handled
 	// }
 
-	customHtml() {
-		return "";
-	}
-
 	get defaultKeyCombo() {
 		return "KeyQ";
 	}
@@ -3064,7 +3393,8 @@ OSDAnnotations.StateFreeFormTool = class extends OSDAnnotations.AnnotationState 
 	}
 
 	//find either array of points (intersection) or nested array of points /targets/
-	fftFindTarget(point, ffTool, brushPolygon, offset=0) {
+	// radius: half-size of the searched area in image pixels, the brush radius by default
+	fftFindTarget(point, ffTool, brushPolygon, offset=0, radius=ffTool.radius) {
 		function getObjectAsCandidateForIntersectionTest(o) {
 			if (!o.sessionID) return false;
 			let	factory = o._factory();
@@ -3085,10 +3415,10 @@ OSDAnnotations.StateFreeFormTool = class extends OSDAnnotations.AnnotationState 
 		// Instead, loop only through near polygons in the nice order -> this will process
 		// first top annotations -> potentially selected
 		const candidates = this.context.fabric.findIntersectingObjectsByBBox({
-			x: point.x - ffTool.radius - offset,
-			y: point.y - ffTool.radius - offset,
-			width: ffTool.radius * 2 + offset,
-			height: ffTool.radius * 2 + offset
+			x: point.x - radius - offset,
+			y: point.y - radius - offset,
+			width: radius * 2 + offset,
+			height: radius * 2 + offset
 		}, getObjectAsCandidateForIntersectionTest);
 
 		const polygonUtils = OSDAnnotations.PolygonUtilities;
@@ -3342,8 +3672,8 @@ OSDAnnotations.StateCustomCreate = class extends OSDAnnotations.AnnotationState 
 	handleMouseMove(e, point) {
 		//todo experiment with this condition, also is it necessary for fft?
 		if (this.context.isMouseOSDInteractive()) {
-			if (this.context.presets.left) this.context.presets.left.objectFactory.updateCreate(point.x, point.y);
-			if (this.context.presets.right) this.context.presets.right.objectFactory.updateCreate(point.x, point.y);
+			// the in-flight shape keeps its own factory even if the tool changed meanwhile
+			(this._lastUsed || this.context.getActiveFactory()).updateCreate(point.x, point.y);
 			this.context.fabric.rerender();
 		}
 	}

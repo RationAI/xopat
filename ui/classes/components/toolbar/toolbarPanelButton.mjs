@@ -24,7 +24,7 @@ const { div } = van.tags;
  *   itemID: "mode-options",
  *   icon: "ph-sliders",
  *   label: "Mode options",
- *   panelClass: "w-80 max-h-[60vh]", // optional extra Tailwind classes
+ *   panelClass: "w-[20rem] max-h-[60vh]", // optional extra Tailwind classes (theme spacing stops at 4: use arbitrary widths)
  *   onToggle: (open) => console.log("panel open?", open)
  * }, new UI.RawHtml({ id: "mode-options-html" }, "<div>...</div>"));
  *
@@ -337,7 +337,7 @@ const panelBtn = new ui.ToolbarPanelButton({
     itemID: "example-more",
     icon: "ph-dots-three-vertical",
     label: "More settings",
-    panelClass: "w-72 max-h-[50vh] overflow-y-auto",
+    panelClass: "w-[18rem] max-h-[50vh] overflow-y-auto",
 }, new ui.RawHtml({}, "<div class='p-2'>Hello from panel</div>"));
 
 // Attach to an existing ToolbarGroup

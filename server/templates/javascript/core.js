@@ -3,6 +3,12 @@ const {isUiBundleFresh, isCoreBundleFresh} = require("./utils");
 const {applyDeployment, BASE_DEPLOYMENT} = require("./deployments");
 
 // secure mode removes all 'secure' options from the config - leave to true when using the config for FE response
+/** core → `{deployments, defaultDeployment}` of the env it was built from. */
+const DEPLOYMENT_DEFS = new WeakMap();
+
+/** The env's named-deployment definitions behind a built core (server boot only). */
+module.exports.deploymentDefsOf = (core) => DEPLOYMENT_DEFS.get(core) || {};
+
 module.exports.getCore = function(absPath, projectRoot, fileExists, readFile, readEnv, secure=true, defaults={}) {
 
     function parseBool(x) {
@@ -384,6 +390,10 @@ module.exports.getCore = function(absPath, projectRoot, fileExists, readFile, re
     }
 
     let CORE, ENV = {};
+    // `core.server` before any overlay: the merge below mutates ENV.core in
+    // place, and boot's auth-context check must judge every deployment
+    // against the base it is merged onto at runtime, not the default's view.
+    let baseServer = {};
     let deployment = { id: BASE_DEPLOYMENT, requested: null, fellBack: false, problems: [] };
     try {
 
@@ -404,6 +414,10 @@ module.exports.getCore = function(absPath, projectRoot, fileExists, readFile, re
         let envCore = ENV["core"];
         if (!isType(envCore, "object")) {
             ENV["core"] = {};
+        }
+
+        if (isType(ENV["core"]["server"], "object")) {
+            baseServer = JSON.parse(JSON.stringify(ENV["core"]["server"]));
         }
 
         // Named deployment overlay (session-selected, see ./deployments.js).
@@ -508,7 +522,12 @@ module.exports.getCore = function(absPath, projectRoot, fileExists, readFile, re
     CORE["deployment"] = { id: deployment.id, requested: deployment.requested, fellBack: deployment.fellBack };
     core.DEPLOYMENT = CORE["deployment"];
     core.CORE = CORE;
-    core.ENV = ENV;
+    // Every deployment's definitions — resolved secrets included — stay out of
+    // the core object, which is handed to element code as `ctx.core`. Core's own
+    // boot reads them through `deploymentDefsOf`.
+    const { deployments, defaultDeployment, ...envView } = ENV || {};
+    DEPLOYMENT_DEFS.set(core, { deployments, defaultDeployment, baseServer });
+    core.ENV = envView;
 
     return core;
 }

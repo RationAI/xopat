@@ -15,6 +15,7 @@ import { ClientLogging } from "./logging";
 import { CaptureIndicator } from "./capture-indicator";
 import { XOpatAuth } from "../auth/xopat-auth";
 import { ShortcutManager } from "./shortcut-manager";
+import { Adjustments } from "./adjustments";
 import { RenderDebugController } from "./render-debug-controller";
 import { TourEngine } from "./tutorial";
 import {
@@ -196,19 +197,23 @@ export function createApplicationContext(opts: CreateApplicationContextOptions):
             if (self.config.params[name] !== undefined) {
                 return normalize(self.config.params[name]);
             }
-            if (cache && self.AppCache && !SESSION_SCOPED_OPTIONS.has(name)) {
-                let cached = self.AppCache.get(name);
+            // Per deployment: an option cached here overrides the deployment's own
+            // ENV.setup default, so a value chosen in one deployment of this
+            // origin must not override another's (theme, locale, debug flags...).
+            const optionCache = self.AppCache?.deploymentScoped?.() ?? self.AppCache;
+            if (cache && optionCache && !SESSION_SCOPED_OPTIONS.has(name)) {
+                let cached = optionCache.get(name);
                 if (parse && typeof cached === "string") {
                     const trimmed = cached.trim();
                     if (trimmed === "" || trimmed === "undefined") {
-                        self.AppCache.delete(name);
+                        optionCache.delete(name);
                         return undefined;
                     }
                     try {
                         return JSON.parse(trimmed);
                     } catch (e) {
                         console.warn("Failed to parse option cached value - erasing", cached);
-                        self.AppCache.delete(name);
+                        optionCache.delete(name);
                         cached = undefined;
                     }
                 }
@@ -231,8 +236,10 @@ export function createApplicationContext(opts: CreateApplicationContextOptions):
             if (!self.config.defaultParams.hasOwnProperty(name)) {
                 console.warn(`Trying to set non-existing option: only viewer parameters ${Object.keys(self.config.defaultParams)} are supported.`, name);
             }
+            // See getOption: the user-preference layer is per deployment.
+            const optionCache = self.AppCache?.deploymentScoped?.() ?? self.AppCache;
             if (value === undefined) {
-                self.AppCache.delete(name);
+                optionCache.delete(name);
                 delete self.config.params[name];
                 return;
             }
@@ -246,9 +253,9 @@ export function createApplicationContext(opts: CreateApplicationContextOptions):
             if (SESSION_SCOPED_OPTIONS.has(name)) {
                 // Session-structure option: never persist, and scrub any
                 // stale value an older build may have cached.
-                if (self.AppCache) self.AppCache.delete(name);
-            } else if (cache && self.AppCache) {
-                self.AppCache.set(name, value);
+                if (optionCache) optionCache.delete(name);
+            } else if (cache && optionCache) {
+                optionCache.set(name, value);
             }
             if (value === "false") value = false;
             else if (value === "true") value = true;
@@ -336,8 +343,25 @@ export function createApplicationContext(opts: CreateApplicationContextOptions):
             params.ui[key] = !!value;
             if (cache && self.AppCache) self.AppCache.set(key, !!value);
         },
+        /**
+         * Is there work the user would lose by leaving? Answered by the IO
+         * pipeline's unsaved-changes registry ("Dirty state" in
+         * src/IO_PIPELINE.md).
+         */
+        isDirty(): boolean {
+            return !!(window as any).IO_PIPELINE?.isDirty?.();
+        },
+        /**
+         * @deprecated Marks the `core` owner dirty. Mark the element that owns
+         * the data instead (`this.io.markDirty(viewer)`), so a save of that
+         * data can clear it.
+         */
         setDirty() {
-            (this as unknown as ApplicationContext).__cache.dirty = true;
+            if (!(this as any).__setDirtyWarned) {
+                (this as any).__setDirtyWarned = true;
+                (this as any).log?.("core.io")?.warn?.("APPLICATION_CONTEXT.setDirty() is deprecated: call this.io.markDirty(...) on the owning element.");
+            }
+            (window as any).IO_PIPELINE?.markDirty?.("core");
         },
         /**
          * Get the list of all plugin IDs.
@@ -440,9 +464,6 @@ export function createApplicationContext(opts: CreateApplicationContextOptions):
             //remove in the future?
             return PLUGINS[id];
         },
-        __cache: {
-            dirty: false
-        },
         // todo: necessary to keep?
         prepareRendering: () => {
             // Placeholder for prepareRendering
@@ -533,6 +554,15 @@ export function createApplicationContext(opts: CreateApplicationContextOptions):
      * @memberof APPLICATION_CONTEXT
      */
     ac.shortcuts = new ShortcutManager({ cache: ac.AppCache });
+
+    /**
+     * Display adjustments — per-layer levels / brightness / saturation … as
+     * renderer pipeline modules, plus per-data-item sampling. Backs the data
+     * panel, the navigator quick panel and the `adjustments` scripting
+     * namespace. See classes/app/adjustments.ts.
+     * @memberof APPLICATION_CONTEXT
+     */
+    ac.adjustments = new Adjustments();
 
     /**
      * Dev-only render capture — what the renderer was asked to draw (viewport

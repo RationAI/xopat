@@ -15,7 +15,7 @@
  *
  * These vectors pin the channel that fixes it: `init()` reports, core escalates.
  */
-import { test, expect } from "@xopat/test-harness";
+import { test, expect, importWithTestEventSource } from "@xopat/test-harness";
 
 globalThis.window = globalThis.window ?? globalThis;
 
@@ -83,7 +83,7 @@ function watchInteraction(user) {
 }
 
 async function freshAuth() {
-    const mod = await import(`../../../src/classes/auth/xopat-auth.ts?t=${Math.random()}`);
+    const mod = await importWithTestEventSource(new URL(`../../../src/classes/auth/xopat-auth.ts?t=${Math.random()}`, import.meta.url).href);
     return new mod.XOpatAuth();
 }
 
@@ -356,7 +356,7 @@ test("the boot barrier stops WAITING without stopping the login", async () => {
         init() {},
         loginSilent: () => false,
         canLoginWithoutGesture: () => true,
-        navigatesOnLogin: () => true,
+        navigatesOnLogin: () => false,
         // A human at an identity provider: answers only when they are done.
         login: () => new Promise((r) => { resolveLogin = r; }),
     });
@@ -384,7 +384,7 @@ test("a credential landing after the barrier gave up still reaches subscribers",
         init() {},
         loginSilent: () => false,
         canLoginWithoutGesture: () => true,
-        navigatesOnLogin: () => true,
+        navigatesOnLogin: () => false,
         login: () => new Promise((r) => { resolveLogin = r; }),
     });
     await auth.configureContext({ contextId: "core", method: "oidc", autoLogin: true, secretTypes: ["jwt"] });

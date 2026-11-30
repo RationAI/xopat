@@ -18,7 +18,7 @@ reference material after this page:
 | [`modules/io-github-sink`](../modules/io-github-sink/) | bundle → a git repository | option layering, path templates, an operator-facing README |
 | [`modules/io-mlflow-sink`](../modules/io-mlflow-sink/) | bundle + crud → experiment tracking | binary payloads, run/artifact mapping |
 | [`modules/empaia-workbench`](../modules/empaia-workbench/) | crud + bundle → an embedding host | readiness, retry policy, `claimBinding` |
-| [`src/classes/io/sinks/http-rest.ts`](classes/io/sinks/http-rest.ts) | the minimal one, 129 lines | the smallest complete sink |
+| [`src/classes/io/sinks/http-rest.ts`](classes/io/sinks/http-rest.ts) | the minimal one | the smallest complete sink |
 
 ---
 
@@ -54,6 +54,9 @@ interface IOSink {
     id: string;
     label?: string;
     supports: IOCapabilityKind[] | IOSinkSupport;
+    route?: "sink" | "local";
+    persists?: boolean;                   // default true; false = in-page only, a write is not a save
+    formats?: Record<string, string[]>;   // bundle formats you take, per domain — see §7
     accepts?(ctx: IOContext): boolean | IOAcceptDecision;
 
     writeBundle?(ctx, payload): Promise<IOResult> | IOResult;
@@ -63,6 +66,10 @@ interface IOSink {
     read?(ctx): Promise<IOResult> | IOResult;
     update?(ctx, patch): Promise<IOResult> | IOResult;
     delete?(ctx): Promise<IOResult> | IOResult;
+    createMany?(ctxs, items): Promise<IOResult[]> | IOResult[];   // optional bulk forms
+    updateMany?(ctxs, patches): Promise<IOResult[]> | IOResult[];
+    deleteMany?(ctxs): Promise<IOResult[]> | IOResult[];
+    maxBatch?: number;                                            // default 200
     query?(ctx, params): AsyncIterable<unknown>;
 }
 ```
@@ -70,7 +77,23 @@ interface IOSink {
 Only `id` and `supports` are required — implement the methods your kinds need.
 Full types in [`src/types/io.d.ts`](types/io.d.ts).
 
-Every method returns an `IOResult`: `{ok: true, payload?}` or
+**Implement `createMany` / `updateMany` / `deleteMany` if your platform will ever
+receive many records at once** (an import, a scripted batch, reclassifying a
+selection, "delete all"). They are optional: without them every record is its own
+call, strictly one after another — nothing is lost or refused for it (the outbox
+takes a change of any size), it is only slow, and the slide counts as unsaved
+until the queue has drained. Nothing else is asked of a sink for large changes;
+in particular it need not implement bundles. The contract: one result per input, in input order; each item succeeds or
+is refused on its own; `ctxs[i]` is that item's context (a batch may span viewers,
+so do not read the slide from `ctxs[0]`). A platform with a real list route sends
+one request; one without it can still run its single-record route a few at a time
+(`modules/empaia-workbench/sink.ts` does exactly that). A throw refuses the whole
+batch — prefer per-item refusals. The pipeline holds you to the contract: a slot
+you leave unanswered is refused with `W_IO_BULK_RESULT` and reverted, never
+assumed stored. You may implement the bulk form alone; a single op then arrives
+as a batch of one.
+
+Every method returns an `IOResult`: `{ok: true, payload?}` (a `readBundle` may add `format` and `meta`, §7) or
 `{ok: false, refused: true, reason, userMessage?, code?}`. `reason` is logged;
 `userMessage` is what the user sees. Throwing is allowed — the pipeline converts
 it to a `W_IO_*_THREW` refusal — but returning a refusal with a `userMessage`
@@ -217,6 +240,10 @@ IO_PIPELINE.registerSink(
 
 Feature-test `withRetry` — it is typed optional on the pipeline. Note it passes
 `query` through unwrapped, because retrying a stream would re-yield items.
+`createMany` / `updateMany` / `deleteMany` follow `create` / `update` / `delete`: retried when their single
+form is, and only the slots that failed are sent again. They are invoked on the
+inner sink, so a bulk method written as `this.create(...)` per item reaches your
+own `create`, not the retrying wrapper.
 
 Retry only what a retry can fix. A 4xx is the upstream saying no; repeating it
 just delays the refusal and, for a create, risks duplicates. If your platform
@@ -236,6 +263,55 @@ without a base64 round-trip, and sinks that cannot are free to refuse.
 
 An empty read is a success (`{ok: true}` with no payload), not a failure: it
 means the destination worked and had nothing stored yet.
+
+### Formats: say what you take, never convert behind the pipeline's back
+
+A sink that stores bytes verbatim is done. A sink that only makes sense in one
+format (a DICOM archive, a platform with its own annotation model) **declares
+it** and stores what it is then handed:
+
+```ts
+IO_PIPELINE.registerSink({
+    id: "dicom-sr-annotations",
+    supports: { kinds: ["bundle"], owners: ["annotations"] },
+    formats: { annotations: ["dicom"] },            // domain (owner id) -> format ids, in preference order
+    async writeBundle(ctx, payload) {
+        // payload IS a DICOM file; ctx.format = { id: "dicom", contentType, fileExt, binary, options }
+        await stow(payload);
+        return { ok: true };
+    },
+    async readBundle(ctx) {
+        return { ok: true, payload: bytes, format: "dicom", meta: { /* what the decoder needs */ } };
+    },
+});
+```
+
+The pipeline asks the owner for that format, for you alone — other sinks bound
+to the same capability get theirs from the same flush. Do **not** reach into
+the owner's live state to re-encode, and do not flip an owner-wide format
+setting: both make the payload you were given a lie, and the second changes
+what every other destination (and the user's own download) receives.
+
+- `ctx.format` is absent when nobody named a format: the owner used its default.
+  Use `ctx.format?.fileExt` / `.contentType` to name and type what you store,
+  and return `format` from `readBundle` when you know it — an untagged read is
+  detected from its content, which is a fallback, not a contract.
+- An operator may pin a format on a format-agnostic sink
+  (`{ "sink": "github", "format": "geo-json" }`). A pinned format is on the
+  context of the read as well as the write, so naming a file after it is safe.
+- A format-agnostic sink should also let its **own config** pick the format, so
+  a plain binding can: implement
+  `preferredFormat: (domain, ctx) => IO_PIPELINE.pinnedFormatFrom(getOptions(ctx), domain)`
+  and document a `formats: { <domain>: "<id>" | { id, options } }` option. Don't
+  parse it yourself, and read it from trusted (operator) config only. Unpinned,
+  you receive the owner's deployment default.
+- The format you need does not exist yet? Register it —
+  `IO_PIPELINE.formats.register({ domain, id, encode, decode, … })` needs
+  neither the owner's cooperation nor its load order. See
+  [`IO_PIPELINE.md` → Formats](IO_PIPELINE.md#formats).
+- Per-item CRUD is handed the owner's serialized item as is. Convert it with
+  `IO_PIPELINE.formats.encodeItem(domain, id, item, { io: ctx })`.
+- `withRetry(sink)` keeps everything the sink declares (`route`, `formats`, `preferredFormat`, `maxBatch`, the bulk methods) — for a class-based sink too.
 
 ## 8. Getting bound
 
@@ -266,6 +342,7 @@ still overrides it, and `disabledCapabilities` still silences it.
 - [ ] Payload round-trips byte-for-byte; empty read is a success.
 - [ ] README documents the exact `io.bindings` block an operator must write.
 - [ ] Paths built with `IO_PIPELINE.formatPath`.
+- [ ] `persists: false` only if what you store dies with the tab: a successful write to a persisting sink clears the owner's unsaved-changes state (`IO_PIPELINE.md` → *Dirty state*).
 
 ## See also
 

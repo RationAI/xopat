@@ -136,6 +136,9 @@ OSDAnnotations.AnnotationObjectFactory = class {
 
     /**
      * Properties copied with 'necessary' (+exports()), subset of copiedProperties
+     * — except `layer`, which exists on serialized records only: it is what
+     * `layerID` becomes when a record leaves the module (see
+     * OSDAnnotations#externalizeLayer), and must survive a trim of such a record.
      * @type {string[]}
      */
     static necessaryProperties = [
@@ -146,6 +149,7 @@ OSDAnnotations.AnnotationObjectFactory = class {
         "meta",
         "presetID",
         "layerID",
+        "layer",
         "color",
         "author",
         "created",
@@ -309,6 +313,28 @@ OSDAnnotations.AnnotationObjectFactory = class {
     hitTolerancePx() {
         const value = this._context?.hitTolerancePx;
         return Number.isFinite(value) ? value : 5;
+    }
+
+    /**
+     * Smallest on-screen extent (screen px) a hand-drawn shape must reach to be
+     * kept. Anything smaller is an accidental press, not an annotation.
+     * @return {number}
+     */
+    minCreateExtentPx() {
+        return 4;
+    }
+
+    /**
+     * True when an image-space length spans fewer than `screenPx` screen pixels
+     * at the current zoom of the viewer the shape is being drawn in.
+     * @param {number} imageLength length in image pixels
+     * @param {number} [screenPx=this.minCreateExtentPx()]
+     * @return {boolean}
+     */
+    _isBelowScreenExtent(imageLength, screenPx = this.minCreateExtentPx()) {
+        const scale = this._context?.viewer?.scalebar?.imagePixelSizeOnScreen?.();
+        if (!(scale > 0)) return !(imageLength > 0);
+        return !(imageLength * scale >= screenPx); // negated so NaN counts as too small
     }
 
     /**
@@ -752,6 +778,9 @@ OSDAnnotations.AnnotationObjectFactory = class {
             slots.push({
                 id: 'lock',
                 icon: lock.locked ? 'ph-lock' : 'ph-lock-open',
+                // A closed padlock is the answer to "why does this not respond",
+                // so it must not read as one more neutral glyph in the row.
+                color: lock.locked ? '#dc2626' : undefined,
                 countText: '',
                 onClick: (lock.locked && !lock.releasable) ? null : () => {
                     const wrapper = self._context.fabric;
@@ -773,6 +802,73 @@ OSDAnnotations.AnnotationObjectFactory = class {
             return slots;
         };
 
+        // Measuring needs a 2D context; fabric hands one only to render(), but
+        // the pill must be sized earlier — in positionHandler, which fabric's
+        // setCoords() runs right before caching the control hit boxes
+        // (_setCornerCoords reads sizeX/sizeY). A shared scratch context
+        // lets both places measure identically.
+        let measureCtx = null;
+        const getMeasureCtx = () => {
+            if (!measureCtx) measureCtx = document.createElement('canvas').getContext('2d');
+            return measureCtx;
+        };
+
+        // Single source of truth for the pill geometry: slot widths, total
+        // width and the pill-local click zones. Empty (width 0) when there is
+        // nothing to show or the annotation is fully transparent.
+        const layoutPill = (target, ctx = getMeasureCtx()) => {
+            const slots = slotsFor(target);
+            if (!slots.length || (target?.opacity ?? 1) <= 0) {
+                return { slots: [], bubbleWidth: 0, zones: [] };
+            }
+            let totalContentW = 0;
+            for (const s of slots) {
+                let w;
+                if (s.textOnly) {
+                    ctx.font = `600 ${METRIC_FONT}px Arial`;
+                    w = ctx.measureText(s.text).width;
+                } else {
+                    w = ICON_SIZE;
+                    if (s.countText) {
+                        ctx.font = `600 ${METRIC_FONT}px Arial`;
+                        w += TEXT_GAP + ctx.measureText(s.countText).width;
+                    }
+                }
+                s._width = w;
+                totalContentW += w;
+            }
+            const bubbleWidth = totalContentW + PAD_X * 2 + SLOT_GAP * (slots.length - 1);
+
+            // Hit-zone covers slot content + half the gap on each side
+            // (or the pill's padding on the outer edges).
+            const zones = [];
+            let cursor = -bubbleWidth / 2 + PAD_X;
+            for (let i = 0; i < slots.length; i++) {
+                const s = slots[i];
+                s._start = cursor;
+                const zoneLeftPad  = i === 0 ? PAD_X : SLOT_GAP / 2;
+                const zoneRightPad = i === slots.length - 1 ? PAD_X : SLOT_GAP / 2;
+                cursor += s._width;
+                zones.push({ id: s.id, x0: s._start - zoneLeftPad, x1: cursor + zoneRightPad, onClick: s.onClick });
+                cursor += SLOT_GAP;
+            }
+            return { slots, bubbleWidth, zones };
+        };
+
+        // Apply a pill width to the control's hit size. Returns true if it changed.
+        // An empty pill gets a 1px box, not 0: fabric's calcCornerCoords treats
+        // a falsy size as "use cornerSize" and would hand it a 13px hit box.
+        const applySize = (bubbleWidth) => {
+            const w = bubbleWidth || 1;
+            const h = bubbleWidth ? HEIGHT : 1;
+            const changed = control.sizeX !== w || control.sizeY !== h;
+            control.sizeX = w;
+            control.sizeY = h;
+            control.touchSizeX = bubbleWidth ? w + 12 : 1;
+            control.touchSizeY = bubbleWidth ? h + 8 : 1;
+            return changed;
+        };
+
         const control = new fabric.Control({
             // Anchor via custom positionHandler using calcLineCoords() —
             // rotation-correct under OSD-driven vpt rotation (fabric's
@@ -784,12 +880,25 @@ OSDAnnotations.AnnotationObjectFactory = class {
             offsetX: 0,
             offsetY: -ANCHOR_OFFSET,
             cursorStyle: 'pointer',
-            sizeX: 120,
-            sizeY: HEIGHT,
-            touchSizeX: 140,
-            touchSizeY: HEIGHT + 8,
+            // Real sizes are set by positionHandler (below) before fabric
+            // caches the hit box; these only cover a control never positioned.
+            sizeX: 1,
+            sizeY: 1,
+            touchSizeX: 1,
+            touchSizeY: 1,
             enabled: true,
             positionHandler: function (dim, finalMatrix, fabricObject) {
+                // Size the hit box to the pill as it will be drawn. fabric's
+                // setCoords() runs this, then _setCornerCoords() reads sizeX/
+                // sizeY — so a fresh selection never caches a box wider than
+                // the pill (that phantom margin swallowed clicks meant for
+                // creating the next annotation). Only the active object has
+                // its controls drawn or hit-tested, and setCoords() runs for
+                // every visible annotation on zoom — skip the layout (metric
+                // computation included) for the rest.
+                if (fabricObject?.canvas?._activeObject === fabricObject) {
+                    applySize(layoutPill(fabricObject).bubbleWidth);
+                }
                 if (!fabricObject?.canvas?.__spatialIndex) {
                     return fabric.util.transformPoint({
                         x: this.x * dim.x + this.offsetX,
@@ -807,41 +916,30 @@ OSDAnnotations.AnnotationObjectFactory = class {
                 return new fabric.Point(midTopX + (dx / len) * ANCHOR_OFFSET, midTopY + (dy / len) * ANCHOR_OFFSET);
             },
             render: (ctx, left, top, _styleOverride, fabricObject) => {
-                const slots = slotsFor(fabricObject);
-                if (!slots.length) {
-                    control._zones = [];
-                    return;
-                }
+                const { slots, bubbleWidth, zones } = layoutPill(fabricObject, ctx);
+                control._zones = zones;
 
-                // Tie label visibility to annotation opacity. At 0 the pill
-                // disappears and is non-clickable (empty zones). Otherwise
-                // the pill renders at min(1, opacity * factor) so dimmed
-                // annotations still get readable labels.
-                const annOpacity = fabricObject.opacity ?? 1;
-                if (annOpacity <= 0) {
-                    control._zones = [];
-                    return;
-                }
-                const pillAlpha = Math.min(1, annOpacity * LABEL_OPACITY_FACTOR);
-
-                // Measure each slot's intrinsic width.
-                let totalContentW = 0;
-                for (const s of slots) {
-                    let w;
-                    if (s.textOnly) {
-                        ctx.font = `600 ${METRIC_FONT}px Arial`;
-                        w = ctx.measureText(s.text).width;
-                    } else {
-                        w = ICON_SIZE;
-                        if (s.countText) {
-                            ctx.font = `600 ${METRIC_FONT}px Arial`;
-                            w += TEXT_GAP + ctx.measureText(s.countText).width;
-                        }
+                // Content can change while the object stays selected (comment
+                // count, lock icon, metric text) without fabric re-running
+                // setCoords(). Keep the cached hit box in step with what is
+                // drawn: recompute only this control's corner, with the same
+                // public call fabric's _setCornerCoords makes.
+                if (applySize(bubbleWidth)) {
+                    const oc = fabricObject.oCoords?.toolbar;
+                    if (oc) {
+                        oc.corner = control.calcCornerCoords(
+                            fabricObject.angle, fabricObject.cornerSize, oc.x, oc.y, false);
+                        oc.touchCorner = control.calcCornerCoords(
+                            fabricObject.angle, fabricObject.touchCornerSize, oc.x, oc.y, true);
                     }
-                    s._width = w;
-                    totalContentW += w;
                 }
-                const bubbleWidth = totalContentW + PAD_X * 2 + SLOT_GAP * (slots.length - 1);
+
+                // Empty pill: nothing to show, or the annotation is fully
+                // transparent (pill hidden and non-clickable). Otherwise the
+                // pill renders at min(1, opacity * factor) so dimmed
+                // annotations still get readable labels.
+                if (!slots.length) return;
+                const pillAlpha = Math.min(1, (fabricObject.opacity ?? 1) * LABEL_OPACITY_FACTOR);
 
                 // Pill icons/text must stay screen-axis-aligned for
                 // readability, even though the anchor follows the rotated
@@ -877,67 +975,33 @@ OSDAnnotations.AnnotationObjectFactory = class {
                 ctx.lineWidth = 1;
                 ctx.stroke();
 
-                // Walk slots, draw glyph + optional count, record local zones.
-                const zones = [];
-                let cursor = x + PAD_X;
-                for (let i = 0; i < slots.length; i++) {
-                    const s = slots[i];
-                    const slotStart = cursor;
-
-                    // Hit-zone covers slot content + half the gap on each side
-                    // (or the pill's padding on the outer edges).
-                    const zoneLeftPad  = i === 0 ? PAD_X : SLOT_GAP / 2;
-                    const zoneRightPad = i === slots.length - 1 ? PAD_X : SLOT_GAP / 2;
-
+                // Draw each slot at the position layoutPill assigned it.
+                for (const s of slots) {
                     if (s.textOnly) {
                         // Read-only metric label — no glyph, muted colour.
                         ctx.font = `600 ${METRIC_FONT}px Arial`;
                         ctx.textAlign = 'left';
                         ctx.textBaseline = 'middle';
                         ctx.fillStyle = '#444';
-                        ctx.fillText(s.text, slotStart, 1);
-                        cursor += s._width;
-                    } else {
-                        // Draw icon
-                        const iconCenterX = slotStart + ICON_SIZE / 2;
-                        ctx.font = `400 ${ICON_SIZE}px "Phosphor-Light"`;
-                        ctx.textAlign = 'center';
-                        ctx.textBaseline = 'middle';
-                        ctx.fillStyle = 'black';
-                        ctx.fillText(self._resolveControlGlyph(s.icon), iconCenterX, 1);
-                        cursor += ICON_SIZE;
-
-                        if (s.countText) {
-                            ctx.font = `600 ${METRIC_FONT}px Arial`;
-                            ctx.textAlign = 'left';
-                            ctx.textBaseline = 'middle';
-                            ctx.fillStyle = 'black';
-                            ctx.fillText(s.countText, cursor + TEXT_GAP, 1);
-                            cursor += TEXT_GAP + (s._width - ICON_SIZE);
-                        }
+                        ctx.fillText(s.text, s._start, 1);
+                        continue;
                     }
-
-                    zones.push({
-                        id: s.id,
-                        x0: slotStart - zoneLeftPad,
-                        x1: cursor + zoneRightPad,
-                        onClick: s.onClick,
-                    });
-
-                    cursor += SLOT_GAP;
+                    ctx.font = `400 ${ICON_SIZE}px "Phosphor-Light"`;
+                    ctx.textAlign = 'center';
+                    ctx.textBaseline = 'middle';
+                    ctx.fillStyle = s.color || 'black';
+                    ctx.fillText(self._resolveControlGlyph(s.icon), s._start + ICON_SIZE / 2, 1);
+                    ctx.fillStyle = 'black';
+                    if (s.countText) {
+                        ctx.font = `600 ${METRIC_FONT}px Arial`;
+                        ctx.textAlign = 'left';
+                        ctx.fillText(s.countText, s._start + ICON_SIZE + TEXT_GAP, 1);
+                    }
                 }
 
-                control._zones = zones;
                 control._lastLeft = left;
                 control._lastTop = top;
                 control._lastAngle = 0;
-                // Match the hit region to the actual pill so clicks land on
-                // any icon, not just a 34px square in the middle. Fabric uses
-                // sizeX/sizeY for control hit-testing in _findTargetCorner.
-                control.sizeX = bubbleWidth;
-                control.sizeY = HEIGHT;
-                control.touchSizeX = bubbleWidth + 12;
-                control.touchSizeY = HEIGHT + 8;
                 ctx.restore();
             },
         });
@@ -955,6 +1019,12 @@ OSDAnnotations.AnnotationObjectFactory = class {
                 wrapper.module.cursor.isDown = false;
                 wrapper.module.cursor.mouseTime = Infinity;
             }
+
+            // The release of a double-click's second press: the first one already
+            // acted. Dispatching again would undo it — a double-clicked padlock
+            // locked and unlocked in one gesture. Asked of the wrapper, which noted
+            // it on the press: this release is a pointer event and carries no count.
+            if (wrapper?._lastPressRepeated) return true;
 
             const zones = control._zones;
             if (!zones || !zones.length || control._lastLeft == null) return true;
@@ -1246,6 +1316,17 @@ OSDAnnotations.AnnotationObjectFactory = class {
     }
 
     /**
+     * Constant-cost check that an object has no extent at all (image space,
+     * zoom-independent) and would therefore be invisible. Types without a
+     * cheap test (anything point-list based) return false.
+     * @param {fabric.Object} theObject
+     * @return {boolean}
+     */
+    isDegenerate(theObject) {
+        return false;
+    }
+
+    /**
      * Whether a measurement label should be offered for this object type at all.
      * Types whose extent carries no meaning for the user (a pointer arrow), or
      * which render their own measurement on canvas (angle), return false and are
@@ -1361,6 +1442,20 @@ OSDAnnotations.AnnotationObjectFactory = class {
      * @param {number} graphicZoom scaled zoom value to better draw graphics (e.g. thicker lines for closer zoom)
      * @param {number} realZoom real zoom value of the viewer (real zoom, linearly keep scale consistent, for example text)
      */
+    /**
+     * Stroke width, in image space, that a base width takes at a zoom. The ONE
+     * definition per factory: {@link onZoom} and {@link updateRendering} both
+     * go through it, so a border changed in the UI looks the same before and
+     * after the next zoom. Override it rather than computing a width inline.
+     * @param {number} originalStrokeWidth base (zoom-independent) width
+     * @param {number} graphicZoom see fabric.Canvas.computeGraphicZoom: sqrt(realZoom) / 2
+     * @param {number} [realZoom] screen pixels per image pixel, derived from graphicZoom if omitted
+     * @return {number}
+     */
+    zoomedStrokeWidth(originalStrokeWidth, graphicZoom, realZoom = 4 * graphicZoom * graphicZoom) {
+        return originalStrokeWidth / graphicZoom;
+    }
+
     onZoom(ofObject, graphicZoom, realZoom) {
         //todo try to use iterate method :D
 
@@ -1369,7 +1464,7 @@ OSDAnnotations.AnnotationObjectFactory = class {
         // otherwise walk toward bottom-right as strokeWidth is rescaled per zoom.
         const anchorCenter = ofObject.getCenterPoint();
         ofObject.set({
-            strokeWidth: ofObject.originalStrokeWidth/graphicZoom
+            strokeWidth: this.zoomedStrokeWidth(ofObject.originalStrokeWidth, graphicZoom, realZoom)
         });
         this._reanchorAfterStrokeChange(ofObject, anchorCenter);
         // // Update object properties to reflect zoom
@@ -1612,7 +1707,8 @@ OSDAnnotations.AnnotationObjectFactory = class {
             // reverts the UI-chosen thickness to the stale per-object value.
             ofObject.originalStrokeWidth = visualProperties.originalStrokeWidth;
             const canvas = targetCanvas || this.canvasOf(ofObject);
-            props.strokeWidth = visualProperties.originalStrokeWidth / canvas.computeGraphicZoom(canvas.getZoom());
+            props.strokeWidth = this.zoomedStrokeWidth(
+                visualProperties.originalStrokeWidth, canvas.computeGraphicZoom(canvas.getZoom()));
         }
 
         // Apply opacity from the global visuals — drives the opacity slider
@@ -1828,12 +1924,31 @@ OSDAnnotations.PolygonUtilities = {
 
     },
 
-    simplify: function (points, highestQuality = true) {
+    /**
+     * @param {Array} points
+     * @param {number} imagePixelOnScreen size of one image pixel on screen in the
+     *   viewer the points were drawn in (`viewer.scalebar.imagePixelSizeOnScreen()`);
+     *   the tolerance is a screen distance, so it has no meaning without it
+     * @param {boolean} [highestQuality=true]
+     */
+    simplify: function (points, imagePixelOnScreen, highestQuality = true) {
+        // Deprecated `simplify(points, highestQuality)`: the boolean used to be the
+        // second argument and the pixel size was read from the focused viewer.
+        // Keep that behaviour (it is wrong for a non-focused viewport) and warn once.
+        if (typeof imagePixelOnScreen === "boolean" || arguments.length < 2) {
+            if (!this._warnedLegacySimplify) {
+                this._warnedLegacySimplify = true;
+                console.warn("OSDAnnotations.PolygonUtilities.simplify(points, highestQuality) is deprecated: "
+                    + "use simplify(points, viewer.scalebar.imagePixelSizeOnScreen(), highestQuality).");
+            }
+            if (typeof imagePixelOnScreen === "boolean") highestQuality = imagePixelOnScreen;
+            imagePixelOnScreen = globalThis.VIEWER_MANAGER?.active?.scalebar?.imagePixelSizeOnScreen?.();
+        }
         if (points.length <= 2) return points;
 
         // desired visual tolerance in screen pixels
         const desiredScreenTol = 15;
-        let pxSize = VIEWER.scalebar.imagePixelSizeOnScreen() || 1;
+        let pxSize = imagePixelOnScreen || 1;
 
         // convert to image coords
         let tolerance = desiredScreenTol / pxSize;

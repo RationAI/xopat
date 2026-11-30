@@ -1,6 +1,10 @@
 {
   "$meta": {
     "description": "The docs showcases: public demo data, one named deployment per showcase",
+    "env": {
+      "DEMO_WSI_URL": "Base URL of the wsi-service the demo data are read from; the default is the public demo instance's",
+      "DEMO_FRAME_ANCESTORS": "Origin of the docs site allowed to embed the viewer in an iframe; the default is the local docs dev server"
+    },
     "clientKey": "localhost"
     /* Not a `data` dimension fragment on purpose: it is a whole demo instance
        (data source + deployments), composed over `base/core`. See the

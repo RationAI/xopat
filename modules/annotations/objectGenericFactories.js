@@ -73,6 +73,10 @@ OSDAnnotations.Rect = class extends OSDAnnotations.AnnotationObjectFactory {
         return conf;
     }
 
+    isDegenerate(theObject) {
+        return !(theObject.width > 0 && theObject.height > 0); // NaN counts as zero
+    }
+
     getArea(theObject) {
         // `width`/`height` are the UNtransformed dimensions; a rect being resized by
         // a corner handle carries the change in `scaleX`/`scaleY` until `recalculate`
@@ -124,8 +128,11 @@ OSDAnnotations.Rect = class extends OSDAnnotations.AnnotationObjectFactory {
     }
 
     initCreate(x, y, isLeftClick) {
+        // A gesture whose release never arrived must not orphan its helper.
+        this.discardCreate();
         this._origX = x;
         this._origY = y;
+        this._explicitSize = false;
         this._current = this.create({
             left: x,
             top: y,
@@ -155,6 +162,8 @@ OSDAnnotations.Rect = class extends OSDAnnotations.AnnotationObjectFactory {
         if (!this._current || !(areaPx > 0)) return false;
         const side = Math.sqrt(areaPx);
         const dx = x - this._origX, dy = y - this._origY;
+        // User-chosen size: tiny at this zoom is deliberate, not degenerate.
+        this._explicitSize = true;
         this._current.set({
             left:   dx >= 0 ? this._origX : this._origX - side,
             top:    dy >= 0 ? this._origY : this._origY - side,
@@ -175,15 +184,27 @@ OSDAnnotations.Rect = class extends OSDAnnotations.AnnotationObjectFactory {
         let obj = this.getCurrentObject();
         if (!obj) return true;
 
-        if (obj.width === 0 || obj.height === 0) {
+        // A press without a real drag leaves the 1x1 seed (or a flat sliver):
+        // practically invisible, so it is not an annotation.
+        if (!this._explicitSize && (this._isBelowScreenExtent(obj.width)
+            || this._isBelowScreenExtent(obj.height))) {
             this._context.fabric.deleteHelperAnnotation(obj);
             this._current = undefined;
             return true;
         }
 
-        this._context.fabric.promoteHelperAnnotation(obj);
+        // Clear first: promotion raises `annotation-create`, and a handler that
+        // switches mode synchronously re-enters finishIndirect() - with
+        // `_current` still set that would promote the same object twice.
         this._current = undefined;
+        this._context.fabric.promoteHelperAnnotation(obj);
         return true;
+    }
+
+    // A mode/tool switch mid-drag (e.g. the next quick-draw key) commits the
+    // shape. The inherited no-op left the helper frozen on the canvas forever.
+    finishIndirect() {
+        this.finishDirect();
     }
 
     /**
@@ -343,6 +364,10 @@ OSDAnnotations.Ellipse = class extends OSDAnnotations.AnnotationObjectFactory {
         return conf;
     }
 
+    isDegenerate(theObject) {
+        return !(theObject.rx > 0 && theObject.ry > 0); // NaN counts as zero
+    }
+
     getArea(theObject) {
         // Analytic and exact; the transform only rescales it. Rotation leaves an
         // ellipse's area alone, which the determinant expresses for free.
@@ -405,9 +430,12 @@ OSDAnnotations.Ellipse = class extends OSDAnnotations.AnnotationObjectFactory {
     }
 
     initCreate(x, y, isLeftClick = true) {
+        // A gesture whose release never arrived must not orphan its helper.
+        this.discardCreate();
         this._origX = x;
         this._origY = y;
         this._origScreen = this._imageToWindowPoint(x, y);
+        this._explicitSize = false;
 
         this._current = this.create({
             left: x - 1,
@@ -449,6 +477,8 @@ OSDAnnotations.Ellipse = class extends OSDAnnotations.AnnotationObjectFactory {
         if (!this._current || !(areaPx > 0)) return false;
         const r = Math.sqrt(areaPx / Math.PI);
         const dx = x - this._origX, dy = y - this._origY;
+        // User-chosen size: tiny at this zoom is deliberate, not degenerate.
+        this._explicitSize = true;
         this._current.set({
             left: dx >= 0 ? this._origX : this._origX - 2 * r,
             top:  dy >= 0 ? this._origY : this._origY - 2 * r,
@@ -470,15 +500,27 @@ OSDAnnotations.Ellipse = class extends OSDAnnotations.AnnotationObjectFactory {
         let obj = this.getCurrentObject();
         if (!obj) return true;
 
-        if (obj.rx === 0 || obj.ry === 0) {
+        // A press without a real drag (or a flat one) leaves a near-zero radius:
+        // practically invisible, so it is not an annotation.
+        if (!this._explicitSize && (this._isBelowScreenExtent(2 * obj.rx)
+            || this._isBelowScreenExtent(2 * obj.ry))) {
             this._context.fabric.deleteHelperAnnotation(obj);
             this._current = undefined;
             return true;
         }
 
-        this._context.fabric.promoteHelperAnnotation(obj);
+        // Clear first: promotion raises `annotation-create`, and a handler that
+        // switches mode synchronously re-enters finishIndirect() - with
+        // `_current` still set that would promote the same object twice.
         this._current = undefined;
+        this._context.fabric.promoteHelperAnnotation(obj);
         return true;
+    }
+
+    // A mode/tool switch mid-drag (e.g. the next quick-draw key) commits the
+    // shape. The inherited no-op left the helper frozen on the canvas forever.
+    finishIndirect() {
+        this.finishDirect();
     }
 
     /**
@@ -946,6 +988,24 @@ OSDAnnotations.Point = class extends OSDAnnotations.Ellipse {
         this.factoryID = "point";
     }
 
+    /**
+     * Largest radius the marker may take on screen, in screen pixels. Without a
+     * cap the marker grows as 14*sqrt(zoom) px and hides the very structure
+     * (often 5-10 px) the user is labelling at close zoom.
+     */
+    static MAX_SCREEN_RADIUS = 5;
+
+    /**
+     * Marker radius in image space: the zoom-softened size while zoomed out,
+     * clamped to MAX_SCREEN_RADIUS screen pixels once zoomed in.
+     * @param {number} graphicZoom see fabric.Canvas.computeGraphicZoom: sqrt(realZoom) / 2
+     * @param {number} [realZoom] screen pixels per image pixel, derived from graphicZoom if omitted
+     * @return {number}
+     */
+    _radius(graphicZoom, realZoom = 4 * graphicZoom * graphicZoom) {
+        return Math.min(7 / graphicZoom, this.constructor.MAX_SCREEN_RADIUS / realZoom);
+    }
+
     getIcon() {
         return "ph-map-pin";
     }
@@ -994,14 +1054,14 @@ OSDAnnotations.Point = class extends OSDAnnotations.Ellipse {
      */
     configure(object, options) {
         const graphicZoom = this.canvasOf(object)?.computeGraphicZoom() || 1;
-        const zoom = 7 / graphicZoom;
+        const zoom = this._radius(graphicZoom);
         OpenSeadragon.extend(object, options, {
             angle: 0,
             rx: zoom,
             ry: zoom,
             width: zoom*1.5,
             height: zoom*1.5,
-            strokeWidth: 2 / graphicZoom,
+            strokeWidth: this.zoomedStrokeWidth(2, graphicZoom),
             stroke: options.color,
             originalStrokeWidth: 2,
             originX: 'center',
@@ -1019,11 +1079,20 @@ OSDAnnotations.Point = class extends OSDAnnotations.Ellipse {
         return 0;
     }
 
+    /**
+     * A point is a screen-sized marker, so its border is too: constant in
+     * screen pixels (linear in the real zoom), not zoom-softened like the
+     * outline of a region.
+     */
+    zoomedStrokeWidth(originalStrokeWidth, graphicZoom, realZoom = 4 * graphicZoom * graphicZoom) {
+        return originalStrokeWidth / realZoom;
+    }
+
     onZoom(ofObject, graphicZoom, realZoom) {
-        const zoom = 7 / graphicZoom;
+        const zoom = this._radius(graphicZoom, realZoom);
         ofObject.rx = ofObject.ry = zoom;
         ofObject.width = ofObject.height = zoom*1.5;
-        ofObject.strokeWidth = ofObject.originalStrokeWidth / realZoom;
+        ofObject.strokeWidth = this.zoomedStrokeWidth(ofObject.originalStrokeWidth, graphicZoom, realZoom);
     }
 
     updateRendering(ofObject, preset, visualProperties, defaultVisualProperties, targetCanvas=undefined) {
@@ -1036,6 +1105,11 @@ OSDAnnotations.Point = class extends OSDAnnotations.Ellipse {
 
     getArea(theObject) {
         return undefined;
+    }
+
+    // A point's radius is a zoom-derived marker size, not input geometry.
+    isDegenerate(theObject) {
+        return false;
     }
 
     edit(theObject) {
@@ -1170,9 +1244,13 @@ OSDAnnotations.ExplicitPointsObjectFactory = class extends OSDAnnotations.Annota
      *  left: number,
      *  top: number,
      *  points: number,
-     * }} parameters array of 'points' or an object which also specifies 'left' and 'top' values
+     * }} parameters array of 'points' or an object which also specifies 'left' and 'top' values.
+     *   A bare array means "same annotation, new geometry": the position is derived from the
+     *   points. Carrying the source's left/top over would draw the new points displaced by
+     *   however far their bounds moved.
      */
     copy(ofObject, parameters) {
+        let derivePosition = false;
         // Deep-clone the point objects so the returned annotation has
         // structurally independent geometry. Sharing point references
         // with the source lets _applyMoveToGeometry (called from drag,
@@ -1180,11 +1258,9 @@ OSDAnnotations.ExplicitPointsObjectFactory = class extends OSDAnnotations.Annota
         // which breaks undo across edit-mode drag, cut/paste and
         // copy/paste.
         if (parameters && Array.isArray(parameters)) {
-            // array kept for backwards compatibility
+            derivePosition = true;
             parameters = {
                 points: parameters.map(p => ({ x: p.x, y: p.y })),
-                left: ofObject.left,
-                top: ofObject.top,
             }
         } else if (!parameters) {
             parameters = {
@@ -1194,8 +1270,14 @@ OSDAnnotations.ExplicitPointsObjectFactory = class extends OSDAnnotations.Annota
             }
         }
         const props = this.copyProperties(ofObject);
-        props.left = parameters.left;
-        props.top = parameters.top;
+        if (derivePosition) {
+            // Absent, so fabric derives them from the points (at the copied strokeWidth).
+            delete props.left;
+            delete props.top;
+        } else {
+            props.left = parameters.left;
+            props.top = parameters.top;
+        }
         delete props.points;
         const conf = new this.Class(parameters.points, props);
         this.renderAllControls(conf);
@@ -1455,6 +1537,13 @@ OSDAnnotations.ExplicitPointsObjectFactory = class extends OSDAnnotations.Annota
         return 3;
     }
 
+    // Constant-cost: too few vertices to have an extent. Collinear/coincident
+    // points are deliberately not checked (that is a pass over every point).
+    isDegenerate(theObject) {
+        const points = theObject?.points;
+        return !(Array.isArray(points) && points.length >= this._getMinimumCreatePoints());
+    }
+
     // A press-drag-release is a complete freehand stroke, so mouse-up commits
     // it. A plain click (nothing appended past updateCreate's distance gate)
     // keeps the click-per-vertex path, still closed by start-point proximity,
@@ -1602,7 +1691,15 @@ OSDAnnotations.Line = class extends OSDAnnotations.AnnotationObjectFactory {
     }
 
     exportsGeometry() {
-        return ["x1", "x2", "y1", "y2"];
+        // `fabric.Line.toObject()` writes x1..y2 centre-relative (`calcLinePoints`),
+        // so they only say which way the line runs. Without the frame the trimmed
+        // payload re-imports as a line centred on the image origin.
+        return ["x1", "x2", "y1", "y2", "left", "top", "width", "height"];
+    }
+
+    isDegenerate(theObject) {
+        // Negated so a NaN endpoint counts as degenerate too.
+        return !(Math.abs(theObject.x1 - theObject.x2) > 0 || Math.abs(theObject.y1 - theObject.y2) > 0);
     }
 
     getLength(theObject) {
@@ -1772,8 +1869,7 @@ OSDAnnotations.Line = class extends OSDAnnotations.AnnotationObjectFactory {
         const dy = this._current.y1 - this._current.y2,
             dx = this._current.x1 - this._current.x2;
 
-        let powRad = this._getRelativePixelDiffDistSquared(10);
-        if ((dx * dx + dy * dy > powRad) || (dx * dx + dy * dy > powRad)) {
+        if (!this._isBelowScreenExtent(Math.hypot(dx, dy), 10)) {
             this._current = this.create(
                 [this._current.x1, this._current.y1, this._current.x2, this._current.y2],
                 this._presets.getAnnotationOptions(this._current.isLeftClick)
@@ -1782,10 +1878,6 @@ OSDAnnotations.Line = class extends OSDAnnotations.AnnotationObjectFactory {
         }
         this._initialize(false);
         return true;
-    }
-
-    _getRelativePixelDiffDistSquared(relativeDiff) {
-        return Math.pow(1 / this._context.viewer.scalebar.imagePixelSizeOnScreen() * relativeDiff, 2);
     }
 
 
@@ -1799,13 +1891,39 @@ OSDAnnotations.Line = class extends OSDAnnotations.AnnotationObjectFactory {
      */
     toPointArray(obj, converter, digits=undefined, quality=1) {
         const U = OSDAnnotations.PolygonUtilities;
+        const framed = Number.isFinite(obj.left) && Number.isFinite(obj.top)
+            && Number.isFinite(obj.width) && Number.isFinite(obj.height);
+        // A bare `{x1, y1, x2, y2}` literal carries no frame: the endpoints are
+        // all there is, and they are absolute.
+        if (!framed) {
+            return this._emitPoints(
+                [{x: obj.x1, y: obj.y1}, {x: obj.x2, y: obj.y2}], converter, digits);
+        }
+
+        // `x1..y2` are NOT a position. Fabric leaves them absolute on a freshly
+        // drawn line, but `Line.toObject()` writes them centre-relative
+        // (`calcLinePoints`) and a re-imported line keeps them that way. Only their
+        // ordering is stable — the frame (`left/top/width/height`) is the authority,
+        // which is exactly how fabric itself renders the line.
+        const sx = obj.x1 <= obj.x2 ? -1 : 1;
+        const sy = obj.y1 <= obj.y2 ? -1 : 1;
+        const hw = obj.width / 2, hh = obj.height / 2;
+        const local = [{x: sx * hw, y: sy * hh}, {x: -sx * hw, y: -sy * hh}];
+
         const m = U.transformMatrixOf(obj);
-        // A fabric Line keeps x1..y2 centre-relative in its local space, exactly like
-        // a polygon's points relative to pathOffset — so the same mapping applies.
-        const ends = m
-            ? U.absolutePoints(obj, [{x: obj.x1, y: obj.y1}, {x: obj.x2, y: obj.y2}])
-            : [{x: obj.x1, y: obj.y1}, {x: obj.x2, y: obj.y2}];
-        return this._emitPoints(ends, converter, digits);
+        if (m) {
+            return this._emitPoints(local.map(p => U.absolutePoint(obj, p, m)), converter, digits);
+        }
+
+        // Serialized payload (what the IO pipeline hands a sink): no matrix to ask,
+        // so rebuild fabric's centre for the default left/top origin. `left` is the
+        // outer edge of the stroke, hence the stroke term.
+        const scaleX = obj.scaleX ?? 1, scaleY = obj.scaleY ?? 1;
+        const stroke = obj.strokeWidth || 0;
+        const cx = obj.left + (obj.width + stroke) * scaleX / 2;
+        const cy = obj.top + (obj.height + stroke) * scaleY / 2;
+        return this._emitPoints(
+            local.map(p => ({x: cx + p.x * scaleX, y: cy + p.y * scaleY})), converter, digits);
     }
 
     fromPointArray(points, deconvertor) {
@@ -2197,20 +2315,21 @@ OSDAnnotations.Multipolygon = class extends OSDAnnotations.AnnotationObjectFacto
      *  left: number,
      *  top: number,
      *  points: number,
-     * }} parameters array of 'points' or an object which also specifies 'left' and 'top' values
+     * }} parameters array of 'points' or an object which also specifies 'left' and 'top' values.
+     *   A bare array means "same annotation, new geometry": the position is derived from the
+     *   points (see ExplicitPointsObjectFactory#copy).
      */
     copy(ofObject, parameters=undefined) {
+        let derivePosition = false;
         // Deep-clone the ring-of-rings-of-points so the returned
         // annotation has structurally independent geometry — matches
         // the deep clone already used in Multipolygon.edit's
         // _origPoints snapshot.
         const deepCloneRings = (rings) => rings.map(ring => ring.map(p => ({ x: p.x, y: p.y })));
         if (parameters && Array.isArray(parameters)) {
-            // array kept for backwards compatibility
+            derivePosition = true;
             parameters = {
                 points: deepCloneRings(parameters),
-                left: ofObject.left,
-                top: ofObject.top,
             }
         } else if (!parameters) {
             parameters = {
@@ -2221,11 +2340,18 @@ OSDAnnotations.Multipolygon = class extends OSDAnnotations.AnnotationObjectFacto
         }
         const props = this.copyProperties(ofObject);
         delete props.points;
+        if (derivePosition) {
+            // Absent, so fabric derives them from the path (at the copied strokeWidth).
+            delete props.left;
+            delete props.top;
+        }
         const copy = new fabric.Path(this._createPathFromPoints(parameters.points), props);
         // We mimic polygon style - keep points prop
         copy.points = parameters.points;
-        copy.left = parameters.left;
-        copy.top = parameters.top;
+        if (!derivePosition) {
+            copy.left = parameters.left;
+            copy.top = parameters.top;
+        }
         this.renderAllControls(copy);
         return copy;
     }

@@ -87,6 +87,8 @@ and skipped entirely. Since the event is fired before the viewer initialization,
 it is not fired on the actual instance, but on the manager instead. The viewer reference is
 passed as the ``viewer`` property. Mutating `background`, `visualization`, or entries inside `data` updates the real session state that is used to open
 that viewer. You should touch only parts of the session that relate to the viewer, marked by ``backgroundIndex``, ``visualizationIndex``, and ``dataIndexes``.
+Re-pointing ``backgroundIndex`` / ``visualizationIndex`` (e.g. at an overlay the handler appended to ``config.visualizations``) is enough on its own:
+the seeded ``background`` / ``visualization`` objects are written back only to their original slot, unless the handler replaced the object. Set ``visualizationIndex = null`` to open without a visualization.
 
 #### async `after-open` | e: {}
 This event is fired once all viewers are opened and set up. There is no data since
@@ -403,8 +405,11 @@ Fired when a component (like HttpClient) encounters an authentication failure an
 A broker must subscribe at construction, not at first login: `XOpatUser.requestSecretUpdate` rejects immediately when nothing listens, so an unsubscribed context can never be refreshed after a 401.
 
 #### `auth-settled`* | e: `{contextId: string, authenticated: boolean, reason: string}`
-Raised by `APPLICATION_CONTEXT.auth` when a context finished *trying* to authenticate — the broker claimed it, its boot login attempt completed, and any asynchronous secret write landed. `authenticated` says whether it succeeded; `reason` (`authenticated` | `unconfigured` | `no-broker` | `not-authenticated` | `timeout`) is diagnostics only — never branch a security decision on it.
+Raised on `APPLICATION_CONTEXT.auth` itself (an `OpenSeadragon.EventSource`, one event name for every context) and mirrored here on `XOpatUser` (`auth-settled` / `auth-settled:<ctx>`) for compatibility, when a context finished *trying* to authenticate — the broker claimed it, its boot login attempt completed, and any asynchronous secret write landed. `authenticated` says whether it succeeded; `reason` (`authenticated` | `unconfigured` | `no-broker` | `not-authenticated` | `timeout`) is diagnostics only — never branch a security decision on it.
 Prefer `APPLICATION_CONTEXT.auth.whenContextSettled(contextId)` / `.onSettled(cb)` over subscribing directly. See `src/AUTH.md`.
+
+#### `auth-changed` | e: `{contextId: string}`
+Raised on `APPLICATION_CONTEXT.auth` (not on `XOpatUser`) after a `login` / `logout` / `secret-updated` / `secret-removed` transition of a configured context. `APPLICATION_CONTEXT.auth.onChange(cb)` is the callback-isolating wrapper.
 
 #### `user-select` | e: `{userId: string, userName: string}`
 Fired when the user interacts with the user panel/icon in the application interface.

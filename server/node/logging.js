@@ -24,6 +24,7 @@
 
 const util = require("node:util");
 const crypto = require("node:crypto");
+const { currentDeployment } = require("./deployment-scope");
 
 const LEVELS = Object.freeze({ trace: 10, debug: 20, info: 30, warn: 40, error: 50, silent: 99 });
 const LEVEL_NAMES = Object.freeze(Object.keys(LEVELS));
@@ -208,6 +209,7 @@ class LogRingBuffer {
         const minLevel = query.minLevel !== undefined ? normalizeLevel(query.minLevel, null) : null;
 
         let filtered = this.entries.filter(entry => entry.id > afterId);
+        if (typeof query.deployment === "string") filtered = filtered.filter(entry => entry.deployment === query.deployment);
         if (levels && levels.size) filtered = filtered.filter(entry => levels.has(entry.level));
         if (minLevel !== null) filtered = filtered.filter(entry => normalizeLevel(entry.level, 0) >= minLevel);
         if (channels && channels.size) {
@@ -341,11 +343,8 @@ class LogStreamDestination {
         const batch = this.queue;
         this.queue = [];
         this.flushing = true;
-        const body = `${batch.map(record => safeJsonLine(record)).join("\n")}\n`;
 
-        const targets = [];
-        if (this.config.url) targets.push(this.transports.http(this.config.url, body, this.config));
-        if (this.config.file) targets.push(this.transports.file(this.filePath(), body));
+        const targets = this.config.format === "otlp" ? this.otlpTargets(batch) : this.ndjsonTargets(batch);
 
         this.pending = Promise.allSettled(targets)
             .then(results => {
@@ -371,6 +370,41 @@ class LogStreamDestination {
                 else this.arm();
             });
         return this.pending;
+    }
+
+    /** The default wire format: one JSON record per line, to every target. */
+    ndjsonTargets(batch) {
+        const body = `${batch.map(record => safeJsonLine(record)).join("\n")}\n`;
+        const targets = [];
+        if (this.config.url) targets.push(this.transports.http(this.config.url, body, this.config));
+        if (this.config.file) targets.push(this.transports.file(this.filePath(), body));
+        return targets;
+    }
+
+    /**
+     * OpenTelemetry: metric records (`fields.kind === "metrics"`, emitted by
+     * modules/telemetry) become OTLP metrics, everything else OTLP logs. A `url`
+     * is the collector's OTLP/HTTP base (`…:4318`), posted to `/v1/metrics` and
+     * `/v1/logs`; a `file` gets one ExportRequest JSON per line — the layout the
+     * collector's `otlpjsonfile` receiver reads. Encoding happens here, in the
+     * async flush, never on the request that emitted the record.
+     */
+    otlpTargets(batch) {
+        const { encodeOtlp, otlpEndpoints } = require("./otlp-encode");
+        const encoded = encodeOtlp(batch, { deployment: this.config.otlpDeployment || undefined });
+        if (encoded.skipped) this.stats.otlpSkipped = (this.stats.otlpSkipped || 0) + encoded.skipped;
+        const targets = [];
+        if (this.config.url) {
+            const endpoints = otlpEndpoints(this.config.url);
+            const opts = { ...this.config, contentType: "application/json" };
+            if (encoded.metrics) targets.push(this.transports.http(endpoints.metrics, safeJson(encoded.metrics), opts));
+            if (encoded.logs) targets.push(this.transports.http(endpoints.logs, safeJson(encoded.logs), opts));
+        }
+        if (this.config.file) {
+            const lines = [encoded.metrics, encoded.logs].filter(Boolean).map(safeJson);
+            if (lines.length) targets.push(this.transports.file(this.filePath(), `${lines.join("\n")}\n`));
+        }
+        return targets;
     }
 
     /**
@@ -467,6 +501,7 @@ class LogStreamDestination {
         return {
             ...(this.config.url ? { url: this.config.url } : {}),
             ...(this.config.file ? { file: this.config.file, resolvedFile: this.filePath() } : {}),
+            format: this.config.format,
             ...(this.config.channels.length ? { channels: this.config.channels } : {}),
             ...(this.config.attachments ? { attachmentDir: this.attachmentDir() } : {}),
             minLevel: levelName(this.config.minLevel),
@@ -498,6 +533,11 @@ function channelMatches(channel, wanted) {
     return wanted.some(prefix => name === prefix || name.startsWith(`${prefix}:`));
 }
 
+/** An encoded OTLP body; the encoder emits plain data, so this only guards the impossible. */
+function safeJson(value) {
+    try { return JSON.stringify(value); } catch (e) { return "{}"; }
+}
+
 /** A record that cannot be serialized must not take the whole batch down. */
 function safeJsonLine(record) {
     try {
@@ -526,7 +566,7 @@ async function defaultHttpTransport(url, body, config) {
     const { safeRequest } = require("./ssrf-guard");
     const res = await safeRequest(url, {
         method: "POST",
-        headers: { "Content-Type": "application/x-ndjson", ...(config.headers || {}) },
+        headers: { "Content-Type": config.contentType || "application/x-ndjson", ...(config.headers || {}) },
         body,
         timeoutMs: config.timeoutMs,
     });
@@ -619,6 +659,12 @@ function normalizeStreamConfigs(value) {
             file,
             headers: raw.headers && typeof raw.headers === "object" ? { ...raw.headers } : null,
             rotate: String(raw.rotate ?? "daily").toLowerCase() === "none" ? "none" : "daily",
+            // Wire format. "ndjson" (default) = the records as-is; "otlp" =
+            // OpenTelemetry OTLP/HTTP JSON (server/node/otlp-encode.js).
+            format: String(raw.format ?? "ndjson").toLowerCase() === "otlp" ? "otlp" : "ndjson",
+            // Value for the OTLP `deployment.environment` resource attribute.
+            otlpDeployment: typeof raw.otlpDeployment === "string" && raw.otlpDeployment.trim()
+                ? raw.otlpDeployment.trim().slice(0, 100) : null,
             perProcess: raw.perProcess === true,
             minLevel: normalizeLevel(raw.minLevel, LEVELS.info),
             // Never defaults to true, and never reads a request-supplied value.
@@ -645,7 +691,7 @@ function normalizeStreamConfigs(value) {
 /** Two stream configs are the same destination when every knob matches. */
 function sameStreamConfig(a, b) {
     if (!a || !b) return false;
-    const keys = ["url", "file", "rotate", "perProcess", "minLevel", "includeSensitive",
+    const keys = ["url", "file", "rotate", "format", "otlpDeployment", "perProcess", "minLevel", "includeSensitive",
         "batchSize", "flushIntervalMs", "queueLimit", "timeoutMs", "attachments", "maxAttachmentBytes"];
     if (keys.some(key => a[key] !== b[key])) return false;
     if ((a.channels || []).join("|") !== (b.channels || []).join("|")) return false;
@@ -921,7 +967,12 @@ function createLogging({ getConfig, getStorage, devMode = false, baseConsole = c
         let messageArgs = args;
         if (args.length && args[0] && typeof args[0] === "object" && !Array.isArray(args[0]) && !(args[0] instanceof Error)) {
             const { sensitive: _s, ...rest } = args[0];
-            if (Object.keys(rest).length) fields = sanitize(rest, cfg.redact, cfg.extraKeyRe);
+            // `validatedFields`: already reduced to a closed schema by the caller
+            // (metric records, see `ingestClientRecord`) — the generic breadth caps
+            // would only truncate it into something no consumer can read.
+            if (Object.keys(rest).length) {
+                fields = bound?.validatedFields === true ? rest : sanitize(rest, cfg.redact, cfg.extraKeyRe);
+            }
             messageArgs = args.slice(1);
         }
 
@@ -931,6 +982,9 @@ function createLogging({ getConfig, getStorage, devMode = false, baseConsole = c
             channel,
             message: formatMessage(messageArgs, cfg.redact, cfg.extraKeyRe, sensitive),
             pid,
+            // Named deployment the emitting code ran in, so a log reader can be
+            // confined to its own (server/templates/javascript/deployments.js).
+            deployment: currentDeployment(),
         };
         if (fields) record.fields = fields;
         if (bound?.requestId) record.requestId = bound.requestId;
@@ -1139,6 +1193,10 @@ function createLogging({ getConfig, getStorage, devMode = false, baseConsole = c
                 : (ctx?.user?.id ? `user:${ctx.user.id}` : null);
             if (principal && principals.includes(principal)) return true;
             if (principal && ctx?.user?.id && principals.includes(String(ctx.user.id))) return true;
+            // `<contextId>:user:<sub>` pins the identity provider: a `sub` is only
+            // unique within one, and deployments may log in through different ones.
+            const contextId = ctx?.user?.contextId;
+            if (principal && contextId && principals.includes(`${contextId}:${principal}`)) return true;
 
             for (const [claim, expected] of Object.entries(claims)) {
                 const actual = ctx?.user?.[claim];
@@ -1150,6 +1208,10 @@ function createLogging({ getConfig, getStorage, devMode = false, baseConsole = c
             return false;
         },
         getEntries: (query) => ring.getEntries(query),
+        /** Whether `logging.access` lets an allowed reader see every deployment's records. */
+        readsAllDeployments() {
+            return resolveConfig().access?.allDeployments === true;
+        },
         /**
          * Push every stream destination now instead of at its next tick.
          *
@@ -1184,11 +1246,23 @@ function createLogging({ getConfig, getStorage, devMode = false, baseConsole = c
             const isSensitive = sensitive === true || hasBytes;
             if (isSensitive && !cfg.allowSensitive) return null;
             const name = `client:${normalizeChannel(channel || "app")}`;
+            // Metric records (modules/telemetry) get their own closed, bounded
+            // validator instead of the generic breadth caps: `redact.maxItems` /
+            // `maxDepth` are tunable down to 5 / 2, which would turn histogram
+            // arrays into "...[n more]" strings the OTLP encoder then skips —
+            // silently. Anything claiming `kind: "metrics"` must pass it whole.
+            let validatedFields = false;
+            if (fields && typeof fields === "object" && fields.kind === "metrics") {
+                const { validateMetricFields } = require("./otlp-encode");
+                fields = validateMetricFields(fields);
+                if (!fields) return null;
+                validatedFields = true;
+            }
             const args = fields && typeof fields === "object" ? [fields, String(message ?? "")] : [String(message ?? "")];
             const levelLabel = hasBytes ? "trace"
                 : normalizeLevel(level, null) === null ? "info" : levelName(normalizeLevel(level, LEVELS.info));
             return emit(name, levelLabel,
-                isSensitive, args, { ...bound, source: "client" },
+                isSensitive, args, { ...bound, source: "client", validatedFields },
                 // Bytes the browser sent with this record. They take the SAME path
                 // a server-side `logger.attachment` takes — a destination that can
                 // hold them writes the file, one that cannot says so on the line —

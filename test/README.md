@@ -263,7 +263,17 @@ Fixtures:
 
 Helpers: `ensureSyntheticSlide()`, `requireSlides()`, `requireEnvVar()`,
 `requireKeycloak()`, `requireKeycloakOidc()`, `installBrowserGlobals()`,
-`loadBrowserScript()`, `fromRoot()`.
+`loadBrowserScript()`, `fromRoot()`, `installVan()`, `stubDocument()`.
+
+**Unit-testing code that builds UI with van.js.** `await installVan()` makes
+`globalThis.van` the real `ui/vanjs.mjs` over a small stub document and returns
+`{van, document, restore}` — call `restore()` in `test.afterAll`. Elements keep
+their children, attributes, properties, `classList` and listeners, and
+`element.dispatchEvent({type: "keydown", key: "Escape"})` runs the handlers a
+component attached (`click()` likewise). It has no layout, no event bubbling
+and no selector engine — `querySelector` never finds anything; a test that
+needs those is an `e2e` test. Do not stub `van.tags` with a private `Proxy` —
+that only proves the import did not throw.
 
 Worker options a project sets in `use`: `xopatEnv`, `xopatDevMode`,
 `xopatServerLogLevel`, `xopatServerEnv` (extra process environment for the
@@ -438,8 +448,11 @@ server's log level through the normal logging broker (see `server/LOGGING.md`).
 boots `node index.js` against whatever is compiled into `src/dist`; it does not
 build. `src/**/*.ts` is compiled by the watcher (`npm run dev`), so with the dev
 server down, an edit to `src/classes/**` is invisible to every browser project.
-Check the timestamp of `src/dist/app.js` against your edit before believing a
-red test.
+The `xopat` fixture enforces this: a browser test refuses to start when
+`src/dist` or `ui/index.js` is older than its newest source file
+(`test/harness/bundle-freshness.mjs`), naming the bundle and the file. Start
+`npm run dev` and let it rebuild, or set `XOPAT_TEST_ALLOW_STALE_BUNDLE=1` to run
+against the old bundle on purpose.
 
 ---
 
