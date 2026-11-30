@@ -34,6 +34,7 @@
     /** Metrics per log record — keeps one record far below the forwarder's per-record cap. */
     const METRICS_PER_RECORD = 40;
     const OPT_OUT_KEY = "optOut";
+    const RECORD_MESSAGE = "telemetry metrics";
 
     class XOpatTelemetry extends XOpatModuleSingleton {
         constructor() {
@@ -83,13 +84,17 @@
         /**
          * Count a usage/system event from another element. `attrs` must be
          * low-cardinality (ids, kinds) — values are scrubbed to a closed
-         * character set and anything else becomes "other".
+         * character set and anything else becomes "other". That validates the
+         * format only: a bare filename or a patient identifier passes it, so
+         * pass categorical values, never data.
          * @param {string} name e.g. "xopat.plugin.my_plugin.export"
          * @param {object} [attrs]
          * @param {number} [n=1]
          */
         count(name, attrs, n = 1) {
             if (!this._active) return;
+            // Monotonic delta sums: only finite, non-negative increments.
+            if (typeof n !== "number" || !Number.isFinite(n) || n < 0) return;
             const handle = this._apiHandle(name, "counter", attrs);
             if (handle !== null) this._agg.add(handle, n);
         }
@@ -103,19 +108,25 @@
          */
         observe(name, value, attrs, bounds) {
             if (!this._active) return;
+            // No coercion: Number(null) / Number("") / Number(false) would all be
+            // a valid 0 ms observation.
+            if (typeof value !== "number" || !Number.isFinite(value) || value < 0) return;
             const handle = this._apiHandle(name, "histogram", attrs, bounds);
-            if (handle !== null) this._agg.observe(handle, Number(value));
+            if (handle !== null) this._agg.observe(handle, value);
         }
 
         /**
-         * Opt this browser out (or back in). Takes effect on the next page load;
-         * opting out also stops collection immediately.
+         * Opt this browser out (or back in), for the served deployment. Opting
+         * out stops collection immediately and DISCARDS what was aggregated but
+         * not yet shipped; opting back in takes effect on the next page load.
+         * @returns {boolean} true only when the choice was actually stored
          */
         setUserOptOut(optOut) {
             if (!this._cfg.allowUserOptOut) return false;
-            try { this.cache.set(OPT_OUT_KEY, optOut ? "1" : "0"); } catch (e) { /* storage may be unavailable */ }
-            if (optOut && this._active) this.dispose();
-            return true;
+            const stored = this._writeOptOut(!!optOut);
+            // Stop now even if storage refused: the user said stop for this page.
+            if (optOut && this._active) this.dispose({ discard: true });
+            return stored;
         }
 
         /** Diagnostics for the console. */
@@ -132,20 +143,38 @@
             if (!this._active) return 0;
             const snap = this._agg.snapshot();
             if (!snap.metrics.length) return 0;
-            for (const part of Core.chunk(snap.metrics, METRICS_PER_RECORD)) {
-                this._log.info({
-                    kind: "metrics",
-                    startMs: snap.startMs,
-                    endMs: snap.endMs,
-                    metrics: part,
-                }, "telemetry metrics");
-            }
-            return snap.metrics.length;
+            const fieldsOf = (metrics) => ({ kind: "metrics", startMs: snap.startMs, endMs: snap.endMs, metrics });
+            // Pack by count AND by the forwarder's current per-record byte cap,
+            // measured on the whole record envelope: a record over the cap loses
+            // its fields on the way out and arrives as a plain log line.
+            const limits = APPLICATION_CONTEXT.logging?.forwardLimits?.();
+            const parts = Core.chunk(snap.metrics, METRICS_PER_RECORD, {
+                maxBytes: limits?.maxRecordBytes,
+                envelope: (metrics) => ({
+                    id: Number.MAX_SAFE_INTEGER,
+                    ts: new Date(snap.endMs).toISOString(),
+                    level: "info",
+                    channel: MODULE_ID,
+                    message: RECORD_MESSAGE,
+                    fields: fieldsOf(metrics),
+                }),
+            });
+            for (const part of parts) this._log.info(fieldsOf(part), RECORD_MESSAGE);
+            if (parts.dropped) this._agg.add(this._overflowHandle(), parts.dropped);
+            return snap.metrics.length - parts.dropped;
         }
 
-        dispose() {
+        /**
+         * Stop collecting. A normal teardown ships what is aggregated;
+         * `{discard: true}` (opt-out) drops it unsent.
+         */
+        dispose(options = {}) {
             if (!this._active) return;
-            try { this.flush(); } catch (e) { /* best effort */ }
+            if (options.discard) {
+                try { this._agg.snapshot(); } catch (e) { /* drop the window */ }
+            } else {
+                try { this.flush(); } catch (e) { /* best effort */ }
+            }
             this._active = false;
             for (const off of this._disposers.splice(0)) {
                 try { off(); } catch (e) { /* teardown */ }
@@ -175,8 +204,38 @@
             };
         }
 
+        /**
+         * The opt-out store: the module's `kv:cache`, scoped to the served
+         * deployment (a consent must not follow the user into another
+         * deployment, AGENTS.md §8), and read through the raw handle rather than
+         * `this.cache` — that façade answers the default and drops writes under
+         * `setup.bypassCache`, which a session can set, so it would let a session
+         * switch collection back on for a user who opted out.
+         */
+        _optOutStore() {
+            if (this._optOutHandle === undefined) {
+                try {
+                    this._optOutHandle = window.IO_PIPELINE?.kv(this.uid, "kv:cache")?.deploymentScoped() || null;
+                } catch (e) {
+                    this._optOutHandle = null;
+                }
+            }
+            return this._optOutHandle;
+        }
+
         _readOptOut() {
-            try { return this.cache.get(OPT_OUT_KEY, "0") === "1"; } catch (e) { return false; }
+            try { return String(this._optOutStore()?.get(OPT_OUT_KEY, "0")) === "1"; } catch (e) { return false; }
+        }
+
+        _writeOptOut(optOut) {
+            const store = this._optOutStore();
+            if (!store) return false;
+            try {
+                store.set(OPT_OUT_KEY, optOut ? "1" : "0");
+                return this._readOptOut() === optOut;
+            } catch (e) {
+                return false;
+            }
         }
 
         // ── Wiring ──────────────────────────────────────────────────────────
@@ -298,8 +357,10 @@
 
             const counter = (name, attrs) => this._agg.add(this._agg.series(name, "counter", attrs));
 
-            onViewers("tile-source-failed", (e) => counter("xopat.client.source.failed",
-                { kind: e?.kind, source: this._sourceKind(e?.tileSource) }));
+            // No `source` attribute: the open pipeline raises this with
+            // `tileSource: null`, and the only other handle on it is
+            // `originalSource` — an address, which must never be read here.
+            onViewers("tile-source-failed", (e) => counter("xopat.client.source.failed", { kind: e?.kind }));
             onViewers("source-marked-faulty", () => counter("xopat.client.source.faulty", {}));
             onViewers("error-user", (e) => counter("xopat.client.user_error",
                 { origin: `${e?.originType || "unknown"}.${e?.originId || "unknown"}`, code: e?.code }));
@@ -415,12 +476,19 @@
                 ? window.requestIdleCallback(fn, { timeout: 5000 })
                 : setTimeout(fn, 0));
             const timer = setInterval(() => idle(() => this.flush()), this._cfg.flushIntervalMs);
-            // Hidden = possibly the last chance. The broker's own pagehide flush
-            // then carries these records out with everything else.
-            const onHidden = () => {
-                if (document.visibilityState === "hidden") this.flush();
+            // Hidden = possibly the last chance. The broker installed its own
+            // lifecycle flush first, so it may already be sending when these
+            // records are enqueued: ask it to send again (a no-op while one is in
+            // flight — the broker re-flushes after it when the page is hidden).
+            const shipNow = () => {
+                if (this.flush()) {
+                    try { void APPLICATION_CONTEXT.logging?.flush?.(); } catch (e) { /* best effort */ }
+                }
             };
-            const onPageHide = () => this.flush();
+            const onHidden = () => {
+                if (document.visibilityState === "hidden") shipNow();
+            };
+            const onPageHide = shipNow;
             document.addEventListener("visibilitychange", onHidden);
             window.addEventListener("pagehide", onPageHide);
             this._disposers.push(() => {
@@ -430,14 +498,26 @@
             });
         }
 
+        _overflowHandle() {
+            return this._agg.series("xopat.client.telemetry.series_overflow", "counter");
+        }
+
         _apiHandle(name, kind, attrs, bounds) {
             if (typeof name !== "string" || !METRIC_NAME_RE.test(name)) return null;
-            const key = `${kind}|${name}|${attrs ? JSON.stringify(attrs) : ""}`;
+            // Keyed on the SCRUBBED attributes: they are what the series is, and
+            // the scrub never throws on a circular object or a BigInt the way
+            // stringifying the caller's raw object does.
+            let key;
+            try {
+                key = `${kind}|${name}|${JSON.stringify(Core.attrs(attrs))}`;
+            } catch (e) {
+                return this._overflowHandle();
+            }
             let handle = this._apiHandles.get(key);
             if (handle === undefined) {
                 // The bound protects memory when a caller mints keys from data.
                 if (this._apiHandles.size >= this._cfg.maxSeries) {
-                    return this._agg.series("xopat.client.telemetry.series_overflow", "counter");
+                    return this._overflowHandle();
                 }
                 handle = this._agg.series(name, kind, attrs, Array.isArray(bounds) ? bounds : undefined);
                 this._apiHandles.set(key, handle);

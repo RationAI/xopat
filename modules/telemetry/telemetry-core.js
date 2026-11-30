@@ -12,9 +12,12 @@
  *     reports about itself.
  *  2. **Nothing identifying leaves.** Every attribute value passes `attr()`: a
  *     closed character set without `/`, `\`, `?`, `=`, `@` or whitespace, so a
- *     URL, a slide path, a filename or an e-mail cannot be expressed at all — it
- *     collapses to "other". Messages are never shipped, only a class and a short
- *     hash for grouping.
+ *     URL, a slide path or an e-mail cannot be expressed — it collapses to
+ *     "other". The character set validates FORMAT only: a bare filename
+ *     (`case-42.svs`) or a patient/study identifier (`P12345`) passes it, so
+ *     callers must supply categorical values (code ids, kinds, enums) and never
+ *     a filename or a patient identifier. Messages are never shipped, only a
+ *     class and a short hash for grouping.
  *
  * Exposed as `window.XOpatTelemetryCore`.
  */
@@ -170,11 +173,17 @@
             return handle;
         }
 
-        /** Counter increment. Hot path. */
+        /**
+         * Counter increment. Hot path. Only finite, non-negative increments are
+         * accepted: counters are exported as monotonic delta sums, so a negative
+         * delta breaks that contract, and one NaN/Infinity would poison the value
+         * for the rest of the window.
+         */
         add(handle, n = 1) {
             const s = this._series[handle];
-            if (!s) return;
-            if (s.kind === "counter") s.value += n;
+            if (!s || s.kind !== "counter") return;
+            if (typeof n !== "number" || !Number.isFinite(n) || n < 0) return;
+            s.value += n;
         }
 
         /** Histogram observation. Hot path: one linear scan of ≤ 12 bounds. */
@@ -182,7 +191,8 @@
             const s = this._series[handle];
             if (!s) return;
             if (s.kind !== "histogram") { this.add(this._overflow); return; }
-            if (!(value >= 0)) return; // NaN / negative clocks are dropped, not bucketed
+            // Non-numbers, NaN, ±Infinity and negative clocks are dropped, not bucketed.
+            if (typeof value !== "number" || !Number.isFinite(value) || value < 0) return;
             s.counts[bucketOf(s.bounds, value)]++;
             s.sum += value;
             s.count++;
@@ -254,10 +264,56 @@
         }
     }
 
-    /** Split `list` into chunks of at most `size` (records must fit the log caps). */
-    function chunk(list, size) {
+    const encoder = typeof TextEncoder === "function" ? new TextEncoder() : null;
+
+    /** UTF-8 bytes of `value` as JSON — the ruler the forwarder and the server use. */
+    function jsonBytes(value) {
+        const json = JSON.stringify(value);
+        return encoder ? encoder.encode(json).length : json.length * 3;
+    }
+
+    /**
+     * Pack `list` into chunks of at most `size` items and — when `maxBytes` and
+     * `envelope` are given — whose complete record fits `maxBytes`.
+     *
+     * `envelope(items)` builds the whole record a chunk travels in (id, ts,
+     * level, channel, message, fields …), so the check measures what the
+     * forwarder measures, not just the items. An item that cannot fit even alone
+     * is dropped and counted in the result's `dropped`: sent, the forwarder would
+     * strip its fields and it would arrive as a plain log line, not a metric.
+     *
+     * @param {any[]} list
+     * @param {number} size max items per chunk
+     * @param {{maxBytes?: number, envelope?: (items: any[]) => any}} [options]
+     * @returns {any[][] & {dropped: number}}
+     */
+    function chunk(list, size, options = {}) {
         const out = [];
-        for (let i = 0; i < list.length; i += size) out.push(list.slice(i, i + size));
+        out.dropped = 0;
+        const max = Math.max(1, Math.floor(Number(size)) || 1);
+        const maxBytes = Number(options.maxBytes);
+        const envelope = typeof options.envelope === "function" ? options.envelope : null;
+        if (!envelope || !Number.isFinite(maxBytes) || maxBytes <= 0) {
+            for (let i = 0; i < list.length; i += max) out.push(list.slice(i, i + max));
+            return out;
+        }
+        const base = jsonBytes(envelope([]));
+        let current = [];
+        let bytes = base;
+        for (const item of list) {
+            const itemBytes = jsonBytes(item);
+            if (base + itemBytes > maxBytes) { out.dropped++; continue; }
+            // +1 for the separating comma once the array is non-empty.
+            const cost = itemBytes + (current.length ? 1 : 0);
+            if (current.length && (current.length >= max || bytes + cost > maxBytes)) {
+                out.push(current);
+                current = [];
+                bytes = base;
+            }
+            bytes += current.length ? itemBytes + 1 : itemBytes;
+            current.push(item);
+        }
+        if (current.length) out.push(current);
         return out;
     }
 
@@ -274,5 +330,6 @@
         errorOrigin,
         bucketOf,
         chunk,
+        jsonBytes,
     });
 })(typeof window !== "undefined" ? window : globalThis);

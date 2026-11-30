@@ -1,6 +1,6 @@
 # Telemetry — usage & system events
 
-Aggregated, anonymous metrics about how xOpat is used and where it fails: tile
+Aggregated metrics about how xOpat is used and where it fails: tile
 counts and failures, script errors, failed sources and plugins, IO refusals,
 boot and slide-open times, shortcut / action / plugin usage. They are meant for
 improving the application, not for watching people.
@@ -34,13 +34,22 @@ By hand, the deployment needs:
 1. `modules.telemetry.permaLoad: true`. **Not loaded = not collecting.** A
    deployment that does not ask for it pays for nothing, not even a listener.
 2. `client.logging.channels.telemetry: "info"` and `client.logging.forward`
-   `{enabled: true, minLevel: "info"}`. Keep the root `level` at `"warn"` so no
-   other info record is forwarded. If the channel is suppressed, the module
-   says so once with a warning.
+   `{enabled: true, minLevel: "info"}`. Keep the root `level` at `"warn"` **and**
+   set `client.logging.channels.console` and `channels.session` to `"warn"`.
+   Those two channels default to `info` whatever the root level says
+   (`src/classes/app/logging.ts`), so with `minLevel: "info"` every `console.log`
+   line (URLs, slide paths) and the session timeline (tileSourceIds) would be
+   forwarded too. If the telemetry channel is suppressed, the module says so
+   once with a warning.
 3. `server.logging.client.ingest: true`.
 4. A `server.logging.sinks.stream` destination with `format: "otlp"` and
    `channels: ["client:telemetry", …]` (see `server/LOGGING.md` → *OpenTelemetry*).
-   An NDJSON destination works too, if you'd rather keep the raw records.
+   Do not list `client:console` there. An NDJSON destination works too, if you'd
+   rather keep the raw records.
+
+The fragment pins `channels.session` to `"warn"`, so composing it with
+`logging/chat-transcript` (which wants the session timeline at `info`) is a
+composition conflict by design: decide which one the deployment is.
 
 ## Configuration — `ENV.modules.telemetry`
 
@@ -52,22 +61,29 @@ Read with `getStaticMeta` only: deployment-controlled, never from a session (AGE
 | `flushIntervalMs` | `60000` | How often the aggregate is shipped (min 5000). |
 | `maxSeries` | `256` | Bound on distinct (metric, attributes) series; the excess becomes `xopat.client.telemetry.series_overflow`. |
 | `maxDistinctErrors` | `200` | Bound on distinct error fingerprints that get a `first_seen` event. |
-| `allowUserOptOut` | `true` | Whether `setUserOptOut(true)` is honoured (stored in the module's `kv:cache`). |
+| `allowUserOptOut` | `true` | Whether `setUserOptOut(true)` is honoured (stored in the module's `kv:cache`, deployment-scoped, and not subject to the session's `bypassCache`). |
 | `collect.tiles` / `failures` / `perf` / `usage` | `true` | Collector groups. |
 | `collect.longTasks` | `false` | Long-task `PerformanceObserver`. Off by default: it fires during heavy rendering. |
 
 ## What is collected
 
-All metrics are delta counters (`sum`) or explicit-bucket histograms. Attribute
+All metrics are delta counters (`sum`, non-negative increments only) or
+explicit-bucket histograms (finite, non-negative observations only). Attribute
 values pass a closed character set (`[A-Za-z0-9_.:-]{1,64}`), so a URL, path,
-filename, query or e-mail **cannot** be expressed. It becomes `other`.
+query or e-mail **cannot** be expressed. It becomes `other`.
+
+The character set validates the **format** of a value, nothing more. A bare
+filename (`case-42.svs`) or a patient/study identifier (`P12345`) passes it.
+Callers must supply categorical values (ids of code, kinds, enums) and must
+never pass a filename or a patient identifier.
 
 | Metric | Kind | Attributes |
 |---|---|---|
 | `xopat.client.tile.loaded` | sum | `source` (tile-source class) |
 | `xopat.client.tile.latency_ms` | histogram | `source`. Needs `time` on OSD `tile-loaded` (UPSTREAM.md); empty until then |
 | `xopat.client.tile.failed` | sum | `source`, `reason` (timeout/http/error), `status` (4xx…), `final` |
-| `xopat.client.source.failed` / `.faulty` | sum | `kind`, `source` |
+| `xopat.client.source.failed` | sum | `kind` (background/overlay) |
+| `xopat.client.source.faulty` | sum | — |
 | `xopat.client.error` | sum | `type` (TypeError…), `origin` (`plugin.<id>`, `module.<id>`, core, external) |
 | `xopat.client.user_error` / `user_warning` | sum | `origin`, `code` |
 | `xopat.client.element.failed` | sum | `kind`, `element` (plugin/module id) |
@@ -87,9 +103,13 @@ The first occurrence of each distinct error is also sent as one log record
 `fingerprint`. The fingerprint is a hash of the message with numbers, quoted
 strings and paths blanked out. Message text itself is never sent.
 
-Server-side, every record also carries the hashed principal (`p_…`), the client
-session token and the deployment, stamped by the ingest. The browser never
-claims an identity.
+Server-side, the ingest stamps every record with the hashed principal (`p_…`),
+the client session token and the deployment. The browser never claims an
+identity. The OTLP export keeps the principal and session on **log** records
+only. Metric data points carry just `xopat.channel`, `xopat.source` and
+`xopat.deployment`, so a series is an aggregate and not one per user or page
+load. Metric records are validated on ingest against their own closed schema,
+independent of `logging.redact.maxItems` / `maxDepth`.
 
 ## Cost
 
@@ -103,7 +123,9 @@ The requirement is near-zero strain on a viewer that is already busy rendering:
 - **Serialization once per interval, in `requestIdleCallback`.** Empty series
   are skipped and buffers reset in place. The records ride the forwarder's
   existing batch, so there is no extra request.
-- **Bounded everywhere.** Series count, distinct errors, forwarder queue.
+- **Bounded everywhere.** Series count, distinct errors, forwarder queue,
+  backend series (no per-user attribute on metrics). Each record is packed to
+  at most 40 metrics **and** the forwarder's current `maxRecordBytes`.
 
 ## API for other elements
 
@@ -112,7 +134,7 @@ const t = singletonModule("telemetry");     // only if loaded — check `t?.acti
 t?.count("xopat.plugin.my_plugin.export", { format: "geojson" });
 t?.observe("xopat.plugin.my_plugin.render_ms", ms, { mode: "fast" });
 t?.flush();                // tests / diagnostics
-t?.setUserOptOut(true);    // stops now, persists for this browser
+t?.setUserOptOut(true);    // stops now, drops the unsent window; true only if stored
 t?.getStats();
 ```
 

@@ -130,3 +130,55 @@ test("100k hot-path events stay within a few milliseconds", { tag: ["@unit"] }, 
     expect(best, `best of 5 runs: ${best.toFixed(2)} ms`).toBeLessThan(25);
     expect(agg.size, "the hot path never mints series").toBe(3);
 });
+
+// ---- input validation ------------------------------------------------------
+
+test("an invalid increment cannot poison a counter @unit", () => {
+    const agg = new core.Aggregator({ now: () => 1000 });
+    const c = agg.series("xopat.c", "counter", {});
+    for (const bad of [NaN, Infinity, -Infinity, -5, "3", null, {}]) agg.add(c, bad);
+    agg.add(c, 2);
+    const m = agg.snapshot().metrics.find(x => x.name === "xopat.c");
+    expect(m.value, "only the valid increment counts; a negative one never makes it non-monotonic").toBe(2);
+});
+
+test("histograms reject non-finite, negative and non-number observations, keep zero and bounds @unit", () => {
+    const agg = new core.Aggregator({ now: () => 1000 });
+    const h = agg.series("xopat.h", "histogram", {}, [10, 100]);
+    for (const bad of [NaN, Infinity, -Infinity, -1, "5", null, false]) agg.observe(h, bad);
+    for (const ok of [0, 10, 100]) agg.observe(h, ok);
+    const m = agg.snapshot().metrics.find(x => x.name === "xopat.h");
+    expect(m.count).toBe(3);
+    expect(m.counts).toEqual([2, 1, 0]);
+    expect(m.sum).toBe(110);
+});
+
+// ---- packing ---------------------------------------------------------------
+
+test("chunk keeps the count bound and fits every record envelope in the byte budget @unit", () => {
+    const metrics = Array.from({ length: 100 }, (_, i) => ({
+        type: "histogram", name: `xopat.client.metric_${i}`, attrs: { source: "DziTileSource" },
+        bounds: [...core.LATENCY_BOUNDS_MS], counts: new Array(10).fill(123456), count: 1, sum: 1, min: 1, max: 1,
+    }));
+    const envelope = (items) => ({
+        id: Number.MAX_SAFE_INTEGER, ts: new Date(0).toISOString(), level: "info", channel: "telemetry",
+        message: "telemetry metrics", fields: { kind: "metrics", startMs: 1, endMs: 2, metrics: items },
+    });
+    const maxBytes = 4096;
+    const parts = core.chunk(metrics, 40, { maxBytes, envelope });
+    expect(parts.dropped).toBe(0);
+    expect(parts.flat().length).toBe(100);
+    for (const part of parts) {
+        expect(part.length).toBeLessThanOrEqual(40);
+        expect(core.jsonBytes(envelope(part))).toBeLessThanOrEqual(maxBytes);
+    }
+    expect(parts.length, "the byte budget, not the count, decided here").toBeGreaterThan(3);
+
+    // Without a budget the count bound alone applies.
+    expect(core.chunk(metrics, 40).map(p => p.length)).toEqual([40, 40, 20]);
+    // A metric that cannot fit even alone is dropped and counted, never sent oversized.
+    const huge = { type: "sum", name: "x", attrs: { a: "y".repeat(5000) }, value: 1 };
+    const odd = core.chunk([huge, metrics[0]], 40, { maxBytes, envelope });
+    expect(odd.dropped).toBe(1);
+    expect(odd.flat()).toEqual([metrics[0]]);
+});
