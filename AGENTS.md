@@ -110,6 +110,7 @@ Quick reference:
 - Per-element CRUD: `this.r = this.defineResource({ name, validate, serialize, deserialize })`. Calls dispatch through guards. Pass `{ apply: () => commitLocally() }` to `create/update/delete` so guards run *before* your local commit.
 - Streamed query: `for await (const item of r.query(params, { signal }))`.
 - Per-element KV storage: `this.cache` (sync, `kv:cache`), `this.cookies` (sync, `kv:cookies`), `this.data` (async, `kv:data`). Custom namespaces via `IO_PIPELINE.kv(this.uid, "kv:<ns>")`.
+- **Unsaved changes are pipeline state.** An owner whose data needs an explicit Save calls `this.io.markDirty(viewer)` on user edits. The pipeline clears the mark when the bundle reaches a persisting sink, or when Export writes its file. It ignores marks raised during its own restore. Never keep a private dirty flag, never add a `beforeunload` handler, and do not call the deprecated `APPLICATION_CONTEXT.setDirty()`. See `src/IO_PIPELINE.md` → *Dirty state*.
 - Admins bind capabilities to sinks/drivers in `ENV.client.io.bindings`. Sink-providing modules register at runtime via `IO_PIPELINE.registerSink(...)`.
 - **Formats** (GeoJSON, DICOM SR, a platform's own model) are registered in `IO_PIPELINE.formats` under the data owner's id as `domain` — from the owner or from anyone else — and converted with `formats.encode/decode/encodeItem`. Never build a private convertor registry, never re-encode from an owner's live state inside a sink, and never flip an owner-wide format setting to feed one destination: a sink declares `formats: {<domain>: [...]}` (or the binding pins `format`) and the pipeline calls `exportBundle` once per distinct format with `ctx.format`. See `src/IO_PIPELINE.md` → *Formats*.
 
@@ -254,6 +255,8 @@ Records land in the console, a bounded ring readable via
 and — with `sinks.stream` — batched NDJSON to an HTTP collector and/or a plain
 file path, which is how records leave the box at all. Full spec:
 `server/LOGGING.md`.
+
+**Usage and system telemetry** (counts, latencies, failure rates) goes through [`modules/telemetry`](modules/telemetry/README.md) — `singletonModule("telemetry")?.count(name, attrs)` — which aggregates in the tab and rides the logging pipeline to an OTLP stream (`format: "otlp"`). Never add a third-party analytics/RUM SDK to the page (it captures URLs and slide paths and bypasses `HttpClient`), never emit a log record per tile or per frame, and keep attributes to ids/enums — never data.
 
 **Client-side the same broker exists at `APPLICATION_CONTEXT.log`** — same
 channels, levels and `sensitive()` gate, configured from `env.client.logging`
@@ -549,6 +552,10 @@ so they are separate projects with their own ENV files (`test/env/*.json`), and
   to the matching `test/{unit,integration,e2e}/` — never deleting the assertions.
 - **Do not add a second runner.** If something seems to need one, it belongs in
   the harness.
+- **Van.js UI is unit-testable — do not drop to raw DOM to make a test pass.**
+  `await installVan()` gives a unit test the real `ui/vanjs.mjs` over a stub
+  document (`dispatchEvent` runs the handlers a component attached). Never stub
+  `van.tags` with a private `Proxy`; anything needing layout or bubbling is `e2e`.
 
 **TODO (not yet done):** no CI workflow runs any of this — nothing gates a PR
 today. The intended shape is a fast lane on every PR (`unit` + `integration`, no
