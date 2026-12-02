@@ -21,12 +21,10 @@
           "description": { "en": "Number of annotations per preset (class) in the current viewer." },
           "icon": "ph-chart-bar",
           "script": [
-            "const presets = await annotationsRead.getPresets();",
-            "const names = Object.fromEntries(presets.map(p => [p.presetID, p.meta?.category?.value || p.presetID]));",
             "const counts = {};",
-            "for (const a of await annotationsRead.getAnnotations()) {",
-            "  const name = names[a.presetID] || 'unassigned';",
-            "  counts[name] = (counts[name] || 0) + 1;",
+            "for (const p of await annotationsRead.getPresets()) {",
+            "  const n = await annotationsRead.count({ presetId: p.presetId });",
+            "  if (n) counts[p.name || p.presetId] = n;",
             "}",
             "return Object.keys(counts).length ? counts : 'No annotations.';"
           ],

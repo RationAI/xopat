@@ -1,0 +1,53 @@
+{
+  "$meta": {
+    "description": "annotations-gl (experimental WebGL annotations) ALONE — the fabric annotations module and everything built on it is disabled"
+    /* Temporary: exists so the experimental module can be deployed without
+       hand-editing an ENV while it is evaluated. Remove together with the
+       `annotations-gl` preset once the module graduates or is dropped.
+
+       Dimensionless (no `dimension` key), like the other demo/* fragments: it
+       answers "which tools are on", so it stacks over whichever data/* layer
+       is composed. It does NOT stack with demo/annotations-pathology (or the
+       annotations-lab presets): those turn the fabric stack on, this turns it
+       off, and the composer reports that as a conflict — which is the point. */
+  },
+  /**
+   *   npm run up:dev -- annotations-gl
+   *
+   * The user interface is the `gui_annotations_gl` plugin (toolbar, classes,
+   * annotation list, comments, file import/export): see
+   * plugins/annotations-gl/README.md. The module's developer panel stays
+   * reachable under Tools → Annotations GL → Annotations GL panel (it carries
+   * the load generator); see modules/annotations-gl/README.md → "Trying it".
+   */
+  "modules": {
+    /* Nothing requires annotations-gl, so without `permaLoad` it never loads.
+       `enabled` keeps it in under flags/whitelist-plugins. Tuning knobs
+       (chunkCapacity, gpuBudgetMB, …) keep their include.json defaults —
+       override them here when profiling. */
+    "annotations-gl": { "enabled": true, "permaLoad": true },
+
+    /* The fabric annotations module and every element that requires it
+       (`requires` / `modules` naming "annotations"). `enabled: false` drops
+       the element from the served registry under every pluginSelectionMode,
+       so neither a session, a URL param nor the plugin-autoload cookie can
+       bring it back. Keep this list in sync when a new dependent appears —
+       grep the plugin and module include.json files for "annotations". */
+    "annotations": { "enabled": false },
+    "annotation-measurements": { "enabled": false },
+    "pathology-foundation": { "enabled": false },
+    "empaia-workbench": { "enabled": false }
+  },
+  "plugins": {
+    /* The UI of annotations-gl. It stands down by itself when the fabric
+       `gui_annotations` plugin is loaded; here that one is switched off. */
+    "gui_annotations_gl": { "enabled": true, "permaLoad": true },
+
+    /* Dependents of the annotations module — see the note above. */
+    "gui_annotations": { "enabled": false },
+    "analyze-dev": { "enabled": false },
+    "empaia-app-ui": { "enabled": false },
+    "recorder": { "enabled": false },
+    "sam-segment-tool-experimental": { "enabled": false }
+  }
+}

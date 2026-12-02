@@ -1,0 +1,39 @@
+[
+  {
+    "color": "#c80000",
+    "factoryID": "polygon",
+    "presetID": "tumor",
+    "meta": {
+      "category": {
+        "name": "Name",
+        "value": "Tumor"
+      },
+      "grade": {
+        "name": "Grade",
+        "value": "G2"
+      }
+    }
+  },
+  {
+    "color": "#00a050",
+    "factoryID": "rect",
+    "presetID": "stroma",
+    "meta": {
+      "category": {
+        "name": "Name",
+        "value": "Stroma"
+      }
+    }
+  },
+  {
+    "color": "#000000",
+    "factoryID": "polygon",
+    "presetID": "unused",
+    "meta": {
+      "category": {
+        "name": "Name",
+        "value": "Unused"
+      }
+    }
+  }
+]

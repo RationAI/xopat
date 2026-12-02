@@ -1,0 +1,24 @@
+{
+    "id": "annotations-legacy",
+    "name": "%meta.name%",
+    "description": "%meta.description%",
+    "author": "RationAI",
+    "version": "0.1.0",
+    "icon": "ph-plugs-connected",
+    "stability": "deprecated",
+    "categories": ["Annotations"],
+    "keywords": ["annotations", "compatibility", "OSDAnnotations", "fabric"],
+    // Loaded before the WebGL annotation engine, which requires it. Nothing here:
+    // it finds the engine at runtime (singletonModule), never imports it.
+    "requires": [],
+    // Full passes of old code over every annotation (canvas.getObjects().forEach,
+    // visibility gates, visual policies) stop after this many, with one log entry.
+    "materializeCap": 50000,
+    // Batches up to this size raise one legacy event per annotation
+    // (annotation-create / -delete); larger ones raise one annotation-loaded.
+    "eventFanout": 1000,
+    // Recently handed-out annotation objects kept alive (identity within a burst).
+    "proxyStrongCache": 512,
+    // Deprecation notices at info level (false: debug).
+    "logDeprecations": true
+}

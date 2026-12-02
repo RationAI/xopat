@@ -60,6 +60,12 @@ const LOCK_READONLY = lockState(true, true, false, false, 'readOnly.refused', 'W
 const LOCK_BOTH = lockState(true, false, false, false, 'readOnly.refused', 'W_ANNOTATION_READONLY');
 
 window.OSDAnnotations = class extends XOpatModuleSingleton {
+    /**
+     * Which annotation engine provides `OSDAnnotations`. The WebGL engine's
+     * legacy-API layer defines the same global with `engine = "gl"`; code that
+     * must know whether THIS (fabric) engine runs asks this, never `typeof`.
+     */
+    static engine = "fabric";
 
     constructor() {
         super();

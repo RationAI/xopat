@@ -1,0 +1,280 @@
+{
+  "meta": {
+    "name": "Annotations GL (experimental)",
+    "description": "WebGL annotation layer built for millions of annotations. Runs independently of the Annotations module."
+  },
+  "defaults": {
+    "text": "Text"
+  },
+  "formats": {
+    "native": "xOpat annotations (native JSON)",
+    "geoJson": "GeoJSON",
+    "asapXml": "ASAP XML",
+    "asapXmlDescription": "ASAP-compatible XML annotations.",
+    "asapXmlLossy": "ASAP XML stores outlines only: a multipolygon keeps its outer ring, lines and angles come back as polygons or polylines, text is left out.",
+    "qupath": "QuPath annotations",
+    "qupathDescription": "Annotations for QuPath (GeoJSON).",
+    "qupathLossy": "QuPath stores geometry and a class per object: text becomes a point, lines, arrows and angles come back as polylines, and extra class fields are not kept.",
+    "qupathAddOffset": "Shift by the slide's coordinate offset. QuPath draws a slide without the padding some servers add; switch this when annotations appear shifted.",
+    "qupathTrim": "Replace classes QuPath does not know by the Ignore* class. QuPath refuses files naming foreign classes."
+  },
+  "history": {
+    "create": "create annotation",
+    "edit": "edit annotation",
+    "delete": "delete annotation",
+    "preset": "change annotation class",
+    "layer": "move annotation to layer",
+    "flags": "change annotation flags",
+    "comment": "change annotation comments",
+    "order": "reorder annotations"
+  },
+  "keymap": {
+    "category": "Annotations GL",
+    "copy": "Copy selected annotations",
+    "paste": "Paste annotations",
+    "toggleVisible": "Show or hide the annotation layer",
+    "navigate": "Hold to pan and zoom while a drawing tool is active",
+    "tools": {
+      "select": "Navigate and select",
+      "edit": "Edit shape",
+      "select-rect": "Select by rectangle",
+      "select-lasso": "Select by lasso",
+      "polygon": "Polygon",
+      "polyline": "Polyline",
+      "rect": "Rectangle",
+      "ellipse": "Ellipse",
+      "point": "Point",
+      "line": "Line",
+      "arrow": "Arrow",
+      "angle": "Angle",
+      "text": "Text",
+      "brush-add": "Brush: add area",
+      "brush-remove": "Brush: remove area",
+      "brush-correct": "Brush: add with left, remove with right button"
+    }
+  },
+  "shape": {
+    "polygon": "Polygon",
+    "polyline": "Polyline",
+    "rect": "Rectangle",
+    "ellipse": "Ellipse",
+    "point": "Point",
+    "line": "Line",
+    "arrow": "Arrow",
+    "angle": "Angle",
+    "text": "Text",
+    "multipolygon": "Multipolygon"
+  },
+  "menu": {
+    "header": "{{count}} annotation(s)",
+    "setClass": "Class",
+    "moveToLayer": "Layer",
+    "lock": "Lock",
+    "unlock": "Unlock",
+    "makePrivate": "Make private",
+    "makePublic": "Make public",
+    "copy": "Copy",
+    "paste": "Paste {{count}} annotation(s) here",
+    "focus": "Zoom to annotation",
+    "delete": "Delete"
+  },
+  "ui": {
+    "openPanel": "Annotations GL panel",
+    "noViewer": "No viewer is open.",
+    "choose": "Choose…",
+    "anonymous": "Anonymous",
+    "stats": "{{count}} annotations · chunks {{visible}}/{{chunks}} visible, {{built}} built, {{pending}} pending · GPU {{gpu}} MB · frame {{frame}} ms (build {{build}} ms)",
+    "undo": "Undo",
+    "redo": "Redo",
+    "pasteN": "Paste ({{count}})",
+    "visible": "Show the annotation layer",
+    "interactive": "React to mouse input",
+    "editing": "Allow editing",
+    "labels": "Show value labels on annotations",
+    "comments": "Show comments on annotations",
+    "fillOpacity": "Fill opacity",
+    "strokeOpacity": "Outline opacity",
+    "strokeWidth": "Outline width",
+    "pointSize": "Point size",
+    "lod": "Dot below (px)",
+    "density": {
+      "label": "When crowded",
+      "off": "Draw everything",
+      "cull": "Hide",
+      "cluster": "Show counts"
+    },
+    "brushSize": "Brush size",
+    "textSize": "New text size",
+    "tab": {
+      "tools": "Tools",
+      "classes": "Classes",
+      "layers": "Layers",
+      "list": "List",
+      "selection": "Selection",
+      "data": "Data"
+    },
+    "tools": {
+      "title": "Tool",
+      "activeClass": "Class for new annotations",
+      "history": "Edit",
+      "behaviour": "Behaviour",
+      "display": "Display",
+      "hint": {
+        "select": "Drag to pan, scroll to zoom. Click to select, Ctrl+click to add or remove, Shift+drag to box-select, double-click to cycle overlapping. Selecting does not edit: switch to the edit tool for that.",
+        "edit": "The slide stays still. Drag a selected shape to move it, drag handles to reshape, drag a midpoint to add a vertex, Alt+click a vertex to remove it. Click another annotation to edit that one. Escape returns to selecting.",
+        "select-rect": "Drag a rectangle to select everything entirely inside it. Ctrl adds to the selection, Alt removes from it. A click selects one annotation.",
+        "select-lasso": "Draw around annotations to select everything entirely inside the outline. Ctrl adds to the selection, Alt removes from it. A click selects one annotation.",
+        "polygon": "Click to add vertices; double-click, Enter or click the first vertex to finish. Or press and drag to draw freehand. Backspace removes the last vertex, Escape cancels.",
+        "polyline": "Click to add vertices; double-click or Enter to finish. Or press and drag to draw freehand.",
+        "rect": "Press and drag. Hold Shift for a square.",
+        "ellipse": "Press at the centre and drag. Hold Shift for a circle.",
+        "point": "Click to place a point.",
+        "line": "Press and drag.",
+        "arrow": "Press at the head and drag to the tail.",
+        "angle": "Click three points: first arm, vertex, second arm.",
+        "text": "Click to place text and type; click away or press Ctrl+Enter to finish, Escape to cancel. Click a text to change it, or double-click it with the edit tool.",
+        "brush-add": "Paint to grow the selected area shape (or the one you start on). With nothing under the brush, paints a new shape.",
+        "brush-remove": "Paint to erase from the selected area shape (or the one you start on).",
+        "brush-correct": "Paint with the left button to grow the shape, with the right button to cut into it. Alt or Shift + wheel changes the brush size."
+      }
+    },
+    "classes": {
+      "setActive": "Use for new annotations",
+      "color": "Class colour",
+      "name": "Class name",
+      "selectAll": "Select all annotations of this class",
+      "delete": "Delete class (only when unused)",
+      "add": "Add class",
+      "defaultName": "Class {{n}}",
+      "hint": "Classes are shared by all slides. The number is how many annotations on this slide use the class.",
+      "visibility": "Show or hide this class"
+    },
+    "layers": {
+      "setActive": "Draw into this layer",
+      "visibility": "Show or hide layer",
+      "name": "Layer name",
+      "opacity": "Layer opacity",
+      "up": "Move layer up",
+      "down": "Move layer down",
+      "delete": "Delete layer and its annotations",
+      "add": "Add layer",
+      "defaultName": "Layer {{n}}",
+      "hint": "The top layer draws above the others. Deleting a layer deletes its annotations (undoable)."
+    },
+    "list": {
+      "scope": "Which annotations to list",
+      "filter": "Filter by class",
+      "viewport": "In view",
+      "all": "All",
+      "selected": "Selected",
+      "anyClass": "Any class",
+      "refresh": "Refresh",
+      "showing": "Showing {{shown}} (at most {{limit}}) of {{total}}"
+    },
+    "selection": {
+      "none": "Nothing is selected.",
+      "many": "{{count}} annotations selected.",
+      "measure": "Measurement",
+      "text": "Text",
+      "label": "Label",
+      "flags": "Flags",
+      "locked": "Locked",
+      "private": "Private",
+      "readOnly": "This annotation is read-only.",
+      "meta": "Metadata",
+      "comments": "Comments ({{count}})",
+      "commentPlaceholder": "Write a comment…",
+      "addComment": "Add comment",
+      "removeComment": "Remove comment"
+    },
+    "data": {
+      "import": "Import",
+      "importAdd": "Add from file",
+      "importReplace": "Replace from file",
+      "fromLegacy": "Copy from Annotations module",
+      "legacyMissing": "The Annotations module is not loaded for this viewer.",
+      "imported": "Imported {{added}} annotations ({{skipped}} skipped) in {{ms}} ms.",
+      "importFailed": "Import failed: {{error}}",
+      "export": "Export",
+      "format": "Format",
+      "scope": "What to export",
+      "scopeAll": "All annotations",
+      "scopeSelected": "Selected annotations",
+      "download": "Download",
+      "exportFailed": "Export failed: {{error}}",
+      "generate": "Load test",
+      "count": "Number of annotations",
+      "kind": "Shape",
+      "generateRun": "Generate",
+      "generateHint": "Adds random annotations over the slide, in the active class and layer, without undo.",
+      "generated": "Generated {{count}} annotations in {{ms}} ms.",
+      "danger": "Danger zone",
+      "clear": "Remove all annotations",
+      "clearConfirm": "Remove all {{count}} annotations on this slide? This cannot be undone."
+    }
+  },
+  "scripting": {
+    "bulk": {
+      "title": "Allow annotations?",
+      "description": "The script wants to add {{count}} annotations at once.",
+      "detail": "Adding many annotations at once may clutter the slide or slow the viewer down.",
+      "confirm": "Add",
+      "cancel": "Block"
+    }
+  },
+  "messages": {
+    "refused": "This change is not allowed here.",
+    "classNotAllowed": "This class is not available here.",
+    "selectAnnotation": "Select an annotation."
+  },
+  "tools": {
+    "fixedArea": {
+      "title": "Fixed-area annotation",
+      "hint": "Press and drag: the area snaps to 1, 2, 5, 10, 20, 50… in calibrated units. Or switch to a box of a set size placed by one click.",
+      "width": "Width",
+      "height": "Height",
+      "mode": "Size",
+      "modeOptions": {
+        "area": "Snapped area (drag)",
+        "box": "Set box (click)"
+      },
+      "shape": "Shape",
+      "shapeOptions": {
+        "rect": "Square",
+        "ellipse": "Circle"
+      }
+    },
+    "brush": {
+      "radius": "Brush radius",
+      "radiusHint": "Size of the brush in screen pixels (Alt or Shift + wheel, or the wheel while holding the tool key, changes it)."
+    },
+    "wand": {
+      "title": "Magic wand",
+      "hint": "Press and drag over the image to add what the wand detects; drag with the right button or with Alt to remove it. Nothing is detected while hovering.",
+      "tolerance": "Tolerance",
+      "toleranceHint": "How different a colour may be and still belong to the region (Alt or Shift + wheel, or the wheel while holding the tool key, changes it).",
+      "layer": "Detect in layer",
+      "noLayers": "No layers",
+      "noData": "There is nothing on the slide the wand could read.",
+      "coversViewport": "The detected region covers the whole view. Lower the tolerance or zoom out."
+    },
+    "segmentation": {
+      "title": "Viewport segmentation",
+      "hint": "Hover an area painted by a visualization layer to preview its outlines in the view; click to turn them into annotations.",
+      "noOverlays": "There is no visible visualization layer to outline.",
+      "coversViewport": "The visualization covers the whole view: there is nothing to outline. Zoom out.",
+      "empty": "Nothing is painted here to outline."
+    }
+  },
+  "filters": {
+    "preset": "Class: {{values}}",
+    "kind": "Shape: {{values}}",
+    "author": "Author: {{values}}",
+    "id": "Annotation: {{values}}",
+    "uid": "Stored id: {{values}}",
+    "group": "Group: {{values}}",
+    "layer": "Layer: {{values}}",
+    "rect": "Touching area {{x}}, {{y}} ({{width}} × {{height}})",
+    "rectContain": "Inside area {{x}}, {{y}} ({{width}} × {{height}})"
+  }
+}

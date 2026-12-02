@@ -315,6 +315,13 @@ interface IOFormat<Model = any, Item = any> {
     options?: Record<string, IOFormatOptionDescriptor>;
     /** Domain-defined hints for the owner building the model (e.g. which properties to include). */
     traits?: Record<string, unknown>;
+    /**
+     * Which model of its domain this format speaks. Unset for formats written
+     * before the domain's owner declared a model; a domain whose owner changed
+     * its model installs a {@link IOFormatModelAdapter} that serves those
+     * formats unchanged (see `formats.setModelAdapter`).
+     */
+    model?: string;
 
     /**
      * `undefined` means "this format has nothing to say for this context" (a
@@ -350,8 +357,21 @@ interface IOFormatDescriptor {
     options: Record<string, unknown>;
 }
 
+/**
+ * Serves a domain's formats written against another model. Installed by the
+ * domain's owner: a format whose `model` differs from `model` is stored as
+ * `adapt(format)` — conversions wrapped around the original codec — so
+ * formats other elements registered keep working when the owner's model changes.
+ */
+interface IOFormatModelAdapter {
+    model: string;
+    adapt(format: IOFormat): IOFormat;
+}
+
 interface IOFormatRegistryLike {
     register(format: IOFormat): IODisposer;
+    /** Install (or with `null` remove) the model adapter of a domain; re-wraps registered formats. */
+    setModelAdapter(domain: string, adapter: IOFormatModelAdapter | null): IODisposer;
     get(domain: string, id: string): IOFormat | undefined;
     has(domain: string, id: string): boolean;
     list(domain: string): IOFormat[];
