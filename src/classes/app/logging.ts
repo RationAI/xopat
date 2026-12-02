@@ -914,7 +914,11 @@ export class ClientLogging {
             this._stats.forwardDropped += batch.length;
         } finally {
             this._flushing = false;
-            if (this._queue.length >= forward.batchSize) void this.flush();
+            // A page that went hidden while this batch was in flight may never run
+            // the timer below: whatever was enqueued meanwhile (a module's own
+            // lifecycle flush runs after ours) would be lost with the tab.
+            const hidden = (globalThis as any).document?.visibilityState === "hidden";
+            if (this._queue.length >= forward.batchSize || (hidden && this._queue.length)) void this.flush();
             else if (this._queue.length && !this._timer) {
                 this._timer = setTimeout(() => { this._timer = null; void this.flush(); }, forward.intervalMs);
             }
@@ -1042,6 +1046,17 @@ export class ClientLogging {
         if (typeof listener !== "function") return () => {};
         this._listeners.add(listener);
         return () => { this._listeners.delete(listener); };
+    }
+
+    /**
+     * What one forwarded record may cost, for producers that pack their own
+     * records (telemetry). `maxRecordBytes` is the CURRENT cap — it only tightens
+     * when the server reports a smaller one — measured as UTF-8 JSON of the whole
+     * record. Read it per use rather than caching it.
+     */
+    forwardLimits(): { enabled: boolean; maxRecordBytes: number; maxBatchBytes: number } {
+        const forward = this._config.forward;
+        return { enabled: forward.enabled, maxRecordBytes: forward.maxRecordBytes, maxBatchBytes: forward.maxBatchBytes };
     }
 
     stats(): Record<string, any> {

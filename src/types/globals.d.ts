@@ -222,6 +222,8 @@ declare global {
         flush(): Promise<void>;
         /** Push queued attachment bytes now (one file per request). */
         flushAttachments(): Promise<void>;
+        /** Current per-record / per-batch forwarding caps (UTF-8 JSON bytes); tighten as the server reports. */
+        forwardLimits(): { enabled: boolean; maxRecordBytes: number; maxBatchBytes: number };
         stats(): Record<string, any>;
     }
 
