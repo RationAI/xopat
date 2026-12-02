@@ -495,6 +495,13 @@ OpenSeadragon.RationaiStandaloneV3TileSource = class extends OpenSeadragon.TileS
         return super.getImageInfo(url);
     }
 
+    /** Virtual-region split support (`src/tile-source.ts` → supportsRegionCompositing).
+     *  Raster tiles are plain fetchable images unless the transfer is raw TIFF,
+     *  multiplex ZIP, or MVT vector. */
+    get supportsRegionCompositing() {
+        return !this._isVector && !this._multiplex && this._dataFormat === "rasterBlob";
+    }
+
     _getInfo(url, tilesUrl) {
         // Options that the /info endpoint itself understands (e.g. the slide
         // reader `plugin`) are appended here — this is the only point at which
@@ -683,6 +690,8 @@ OpenSeadragon.RationaiStandaloneV3TileSource = class extends OpenSeadragon.TileS
     }
 
     _setDownloadHandler(isMultiplex) {
+        // Read by `supportsRegionCompositing`: a ZIP multiplex tile is not a plain image.
+        this._multiplex = !!isMultiplex;
 
         let blackImage = (context, resolve, reject) => {
             const canvas = document.createElement('canvas');

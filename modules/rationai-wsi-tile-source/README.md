@@ -109,6 +109,13 @@ for the full design. The four contract pieces, all in `tile-source.js`:
 Slides with a single focal plane are unaffected; the viewer's depth slider,
 Alt+scroll, and `[` / `]` shortcuts appear automatically when `count > 1`.
 
+### Virtual-region splits
+
+A slide can be split into virtual regions (`src/VIRTUAL_VIEWPORTS_SPLIT.md`) when
+its tiles are plain images: jpeg/png transfer, not multiplex, not MVT. The source
+reports that through the `supportsRegionCompositing` getter; `format: "tiff"`
+(raw TIFF) slides are refused with a warning.
+
 
 ### Original-file download
 
