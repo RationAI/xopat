@@ -88,8 +88,8 @@ function makeLayer({ canEdit = true } = {}) {
         emit: (name, payload) => events.push({ name, ...payload }),
         notify: (_viewer, text) => notices.push(text),
         activePresetId: () => a.presetID,
-        canEdit: () => canEdit,
-        interactive: () => true,
+        editingEnabled: canEdit,
+        interactive: true,
         t: key => key,
         onLayerChanged() {},
         markDirty() {},
@@ -372,7 +372,7 @@ test("guards: refuse, give a reason, stamp a record; a throwing guard refuses", 
         host.guards.register("job", c => c.before?.props?.jobId === "stamped" && c.kind !== "create"
             ? { reason: "A job is running on this annotation." } : true);
         events.length = 0;
-        expect(layer.update(id, { params: { x: 5, y: 5, w: 10, h: 10, angle: 0 } })).toBe(true);
+        expect(layer.update(id, { params: { x: 5, y: 5, w: 10, h: 10, angle: 0 } })).toBe(false);
         expect(layer.get(id).params.x).toBe(0);
         expect(events.find(e => e.name === "annotation-refused")).toMatchObject({
             ids: [id], kind: "update", source: "api", ownerId: "job", reason: "A job is running on this annotation.",
@@ -417,19 +417,19 @@ test("guards see a refused interactive edit: the annotation reappears unchanged"
 test("visibility owners compose: an annotation shows only while nobody hides it", () => {
     const { layer } = makeLayer();
     const [a, b] = layer.add([rect(0, 0), rect(100, 100)]);
-    layer.setVisible([a, b], false, "jobs");
-    layer.setVisible([a], false, "recorder");
-    expect(layer.isFiltered(a)).toBe(true);
+    layer.hide([a, b], "jobs");
+    layer.hide([a], "recorder");
+    expect(layer.isHidden(a)).toBe(true);
     expect(layer.hitTest(5, 5)).toEqual([]);
-    layer.clearFilter("jobs");
-    expect(layer.isFiltered(a)).toBe(true);
-    expect(layer.isFiltered(b)).toBe(false);
-    layer.setVisible([a], true, "recorder");
-    expect(layer.isFiltered(a)).toBe(false);
+    layer.showAll("jobs");
+    expect(layer.isHidden(a)).toBe(true);
+    expect(layer.isHidden(b)).toBe(false);
+    layer.show([a], "recorder");
+    expect(layer.isHidden(a)).toBe(false);
     expect(layer.hitTest(5, 5)).toEqual([a]);
-    layer.setVisible([a], false);
-    layer.clearFilter();
-    expect(layer.isFiltered(a)).toBe(false);
+    layer.hide([a], "test");
+    layer.showAll();
+    expect(layer.isHidden(a)).toBe(false);
 });
 
 test("read-only can be imposed without an undo step; highlight is a single slot", () => {

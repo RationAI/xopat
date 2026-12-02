@@ -181,7 +181,7 @@ export class LegacyPresetManager {
     }
     unusedVocabularyEntries(): unknown[] { return gl()?.unusedVocabularyEntries?.() ?? []; }
     addVocabularyPreset(value: string, presetId?: string, factory?: any): LegacyPreset | undefined {
-        return this.view(gl()?.addVocabularyPreset?.(value, {presetId, factoryID: factory?.factoryID ?? factory}));
+        return this.view(gl()?.addVocabularyPreset?.(value, {presetId, kind: factory?.factoryID ?? factory}));
     }
 
     randomColorHexString(): string {

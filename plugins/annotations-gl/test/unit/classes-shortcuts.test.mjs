@@ -238,11 +238,11 @@ test("class slots: a digit binds the n-th class, Shift+digit gives it to the sel
     layers.set(viewer, {
         selectedIds: () => [1, 2, 3],
         get: id => records.get(id),
-        updateMany: (ids, fn, name, opts) => calls.push({ ids, name, opts, sample: fn({ presetId: "old" }) }),
+        updateMany: (ids, fn, opts) => calls.push({ ids, opts, sample: fn({ presetId: "old" }) }),
     });
     // Annotations already of that class are left alone: no empty undo step.
     expect(registered.get(m.slotShortcutId("assign", 2)).handler({ viewer })).toBe(2);
-    expect(calls).toEqual([{ ids: [1, 3], name: "preset", opts: { source: "user" }, sample: { presetId: b.presetID } }]);
+    expect(calls).toEqual([{ ids: [1, 3], opts: { label: "preset", source: "user" }, sample: { presetId: b.presetID } }]);
     expect(shortcuts.assignSlot(1, {})).toBe(0);
     expect(shortcuts.assignSlot(7, viewer)).toBe(0);
 });

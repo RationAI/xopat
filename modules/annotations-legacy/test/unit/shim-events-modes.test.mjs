@@ -291,8 +291,8 @@ test("visibility gates hide what a predicate rejects, through an owner of the la
     const ids = layers[0].load([rec(0, { label: "keep" }), rec(10, { label: "hide" })]);
     legacy.getFabric(layers[0].viewer);
     const off = legacy.registerVisibilityGate("test", o => o.label !== "hide");
-    expect(layers[0].isFiltered(ids[1])).toBe(true);
-    expect(layers[0].isFiltered(ids[0])).toBe(false);
+    expect(layers[0].isHidden(ids[1])).toBe(true);
+    expect(layers[0].isHidden(ids[0])).toBe(false);
     off();
-    expect(layers[0].isFiltered(ids[1])).toBe(false);
+    expect(layers[0].isHidden(ids[1])).toBe(false);
 });

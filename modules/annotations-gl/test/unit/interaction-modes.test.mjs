@@ -84,8 +84,8 @@ function makeLayer() {
         notify() {},
         requestTool: id => layer.setTool(id),
         activePresetId: () => a.presetID,
-        canEdit: () => true,
-        interactive: () => true,
+        editingEnabled: true,
+        interactive: true,
         t: key => key,
         onLayerChanged() {},
         markDirty() {},
@@ -216,7 +216,7 @@ test("a layer that stops being interactive releases the slide", () => {
     const { layer, host, gesture } = makeLayer();
     layer.setTool("rect");
     expect(gesture([[10, 10], [60, 60]]).drags[0].preventDefaultAction).toBe(true);
-    host.interactive = () => false;
+    host.interactive = false;
     const g = gesture([[10, 10], [60, 60]]);
     expect(g.press.preventDefaultAction).toBeUndefined();
     expect(g.drags[0].preventDefaultAction).toBeUndefined();
@@ -386,7 +386,7 @@ test("selection tools stay available with editing off; the edit tool does not se
 
     const [a, b] = layer.add([rect(100, 100, 20, 20), rect(150, 100, 20, 20)]);
     await settle();
-    layer.setVisible([b], false);
+    layer.hide([b], "test");
     expect(layer.selectWithin({ bounds: { minX: 0, minY: 0, maxX: 400, maxY: 400 } })).toEqual([a]);
 });
 
@@ -520,11 +520,11 @@ test("a placed text is typed in place: commit is one undo step, Escape keeps the
 
     // Unchanged text commits nothing; emptied text removes the annotation.
     const before = stack.length;
-    expect(layer.editText(layer.store.slotOf(id))).toBe(true);
+    expect(layer.editText(id)).toBe(true);
     layer._textEdit.editor.el.dispatchEvent({ type: "blur" });
     await settle();
     expect(stack.length).toBe(before);
-    expect(layer.editText(layer.store.slotOf(id))).toBe(true);
+    expect(layer.editText(id)).toBe(true);
     layer._textEdit.editor.el.value = "   ";
     layer._textEdit.editor.commit();
     await settle();
@@ -536,8 +536,8 @@ test("only an editable text opens the editor", async () => {
     const [r] = layer.add([rect(100, 100, 20, 20)]);
     const [t] = layer.add([{ type: 9, rings: [], params: { x: 300, y: 300, fontSize: 16, text: "Note" } }]);
     await settle();
-    expect(layer.editText(layer.store.slotOf(r))).toBe(false);
-    host.canEdit = () => false;
-    expect(layer.editText(layer.store.slotOf(t))).toBe(false);
+    expect(layer.editText(r)).toBe(false);
+    host.editingEnabled = false;
+    expect(layer.editText(t)).toBe(false);
     expect(layer.textEditId).toBe(-1);
 });

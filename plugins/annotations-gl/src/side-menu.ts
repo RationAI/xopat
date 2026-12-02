@@ -97,7 +97,7 @@ export class SideMenu {
     toggleVisible() {
         const gl = this.host.gl;
         const next = !gl.visible;
-        if (!next) for (const layer of gl.layers()) if (layer.tool.busy) layer.handleKey("Enter");
+        if (!next) for (const layer of gl.layers()) layer.finishDrawing();
         const history = (globalThis as any).APPLICATION_CONTEXT.history;
         history.push(() => gl.setVisible(next), () => gl.setVisible(!next), {name: this.host.t(next ? "history.show" : "history.hide")});
     }

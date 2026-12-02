@@ -529,7 +529,7 @@ export function registerScripting(module: ScriptingHost, moduleId: string) {
             this._requireLayers(layer);
             if (!layer.layers.byId(key)) throw new Error(`Layer '${key}' does not exist.`);
             const ids = (Array.isArray(refs) ? refs : [refs]).map(r => this._id(layer, r)).filter((id): id is number => id !== undefined);
-            layer.updateMany(ids, r => ({...r, layerId: key}), "layer");
+            layer.updateMany(ids, r => ({...r, layerId: key}), {label: "layer"});
             await layer.whenSettled();
             return ids.length;
         }

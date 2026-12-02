@@ -71,7 +71,7 @@ export function viewOf(gl: any, layer: any, id: number,
         empaiaCreatorType: str(props.empaiaCreatorType),
         readOnly: rec.readOnly === true,
         locked: rec.locked === true,
-        hidden: typeof layer.isFiltered === "function" ? layer.isFiltered(rec.id) : false,
+        hidden: typeof layer.isHidden === "function" ? layer.isHidden(rec.id) : false,
         layer,
         viewer: layer.viewer,
     };

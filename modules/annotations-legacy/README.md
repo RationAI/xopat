@@ -50,7 +50,7 @@ change applies (`await wrapper.whenSettled()`).
 |---|---|---|
 | `factoryID`, `type`, geometry (`left`, `top`, `width`, `height`, `points`, `x1…y2`, `rx`, `ry`, `text`, `angle`, `scaleX/Y`, …) | E | read from the fabric-shaped serialization of the record |
 | `presetID`, `layerID`, `meta`, `comments`, `label`, `author`, `created`, `sessionID`, `private`, `locked`, `readOnly`, `incrementId`, `id` | E | read from the record; writes go to `update` / `setFlags` / `setLayer` / `setUid` |
-| `visible` | M | read: not filtered; write: `setVisible(ids, v, "annotations-legacy")` (an owner of the visibility, not a property) |
+| `visible` | M | read: `!layer.isHidden(id)`; write: `layer.hide/show([id], "annotations-legacy")` (an owner of the visibility, not a property) |
 | registered persisted properties (`registerPersistedProperties`) | E | `record.props` (engine `registerProps`) |
 | `displayValue` | E | `setDisplayValue` |
 | geometry writes | M | buffered; one `update` per microtask (or `setCoords()`) |

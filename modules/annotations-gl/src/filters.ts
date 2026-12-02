@@ -6,7 +6,7 @@
  * back, stored with a recording or a session, and restored — which an opaque
  * predicate cannot. An annotation shows only when it passes every filter.
  *
- * Filters are one visibility owner among several (`layer.setVisible`, groups,
+ * Filters are one visibility owner among several (`layer.hide`/`show`, groups,
  * class visibility); they never un-hide what another owner hid.
  *
  * Pure: no DOM, no globals — unit-testable in Node.
@@ -143,4 +143,66 @@ export function withFilter(specs: AnnotationFilterSpec[], spec: unknown): Annota
 /** Specs without the one carrying `id`. */
 export function withoutFilter(specs: AnnotationFilterSpec[], id: string): AnnotationFilterSpec[] {
     return specs.filter(f => f.id !== id);
+}
+
+/** Owner the user's own filter UI speaks for. */
+export const FILTER_USER_OWNER = "user";
+
+/**
+ * Filters kept per owner. Every owner's filters apply at once (an annotation
+ * must pass all of them), so a recorder restoring its filters and the user
+ * filtering in a panel never overwrite each other's.
+ */
+export class OwnedFilters {
+    private readonly _byOwner = new Map<string, AnnotationFilterSpec[]>();
+
+    private static key(owner: unknown): string {
+        return typeof owner === "string" && owner ? owner : FILTER_USER_OWNER;
+    }
+
+    /** Replace one owner's filters. Returns them normalized. */
+    set(specs: unknown, owner?: string): AnnotationFilterSpec[] {
+        const key = OwnedFilters.key(owner);
+        const list = normalizeFilters(specs);
+        if (list.length) this._byOwner.set(key, list); else this._byOwner.delete(key);
+        return this.get(key);
+    }
+
+    /** One owner's filters (a copy). */
+    get(owner?: string): AnnotationFilterSpec[] {
+        return JSON.parse(JSON.stringify(this._byOwner.get(OwnedFilters.key(owner)) ?? []));
+    }
+
+    add(spec: unknown, owner?: string): AnnotationFilterSpec[] {
+        return this.set(withFilter(this._byOwner.get(OwnedFilters.key(owner)) ?? [], spec), owner);
+    }
+
+    /** False when the owner has no filter with that id. */
+    remove(id: string, owner?: string): boolean {
+        const cur = this._byOwner.get(OwnedFilters.key(owner)) ?? [];
+        if (!cur.some(f => f.id === id)) return false;
+        this.set(withoutFilter(cur, id), owner);
+        return true;
+    }
+
+    /** Drop one owner's filters (default `"user"`). False when it had none. */
+    clear(owner?: string): boolean {
+        return this._byOwner.delete(OwnedFilters.key(owner));
+    }
+
+    /** Owners that have filters. */
+    owners(): string[] {
+        return Array.from(this._byOwner.keys());
+    }
+
+    /** Every owner's filters together (what decides visibility). */
+    all(): AnnotationFilterSpec[] {
+        const out: AnnotationFilterSpec[] = [];
+        for (const list of this._byOwner.values()) out.push(...list);
+        return out;
+    }
+
+    get empty(): boolean {
+        return this._byOwner.size === 0;
+    }
 }

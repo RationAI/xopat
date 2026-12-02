@@ -88,8 +88,8 @@ function makeLayer() {
         requestTool: id => layer.setTool(id),
         activePresetId: (button = "primary") => (button === "secondary" && bound.secondary) || bound.primary,
         hasSecondaryPreset: () => !!bound.secondary,
-        canEdit: () => true,
-        interactive: () => true,
+        editingEnabled: true,
+        interactive: true,
         t: key => key,
         onLayerChanged: (_l, kind) => kinds.push(kind),
         markDirty() {},
@@ -361,7 +361,7 @@ test("selectAll takes visible annotations only, optionally of one layer", async 
     expect(layer.selectAll()).toBe(3);
     expect(layer.selectAll({ layerId: second.id })).toBe(1);
     expect(layer.selectedIds()).toEqual([ids[2]]);
-    layer.setVisible([ids[0]], false);
+    layer.hide([ids[0]], "test");
     expect(layer.selectAll()).toBe(2);
     expect(layer.selectAll({ layerId: "missing" })).toBe(0);
 });
@@ -414,12 +414,12 @@ test("filters: a rectangle may demand containment; add and remove keep the rest"
     const [a, b] = layer.add([rect(0, 0), rect(95, 0)]);
     await settle();
     layer.addFilter({ id: "area", type: "rect", rect: { x: -5, y: -5, width: 105, height: 50 } });
-    expect([layer.isFiltered(a), layer.isFiltered(b)]).toEqual([false, false]);
+    expect([layer.isHidden(a), layer.isHidden(b)]).toEqual([false, false]);
     layer.addFilter({ id: "area", type: "rect", mode: "contain", rect: { x: -5, y: -5, width: 105, height: 50 } });
     expect(layer.getFilters()).toHaveLength(1);
-    expect([layer.isFiltered(a), layer.isFiltered(b)]).toEqual([false, true]);
+    expect([layer.isHidden(a), layer.isHidden(b)]).toEqual([false, true]);
     layer.addFilter({ id: "ids", type: "id", values: [b] });
-    expect(layer.isFiltered(a)).toBe(true);
+    expect(layer.isHidden(a)).toBe(true);
     expect(layer.removeFilter("ids").map(f => f.id)).toEqual(["area"]);
     const n = events.filter(e => e.name === "annotation-filter-change").length;
     layer.removeFilter("ids");
@@ -505,13 +505,13 @@ test("rowOf describes a row without its geometry", async () => {
     const row = layer.rowOf(a);
     expect(row).toEqual({
         id: a, type: S.RECT, presetId: tumor.presetID, layerId: layer.layers.activeId, locked: true, readOnly: false, private: false,
-        selected: true, filtered: false, created: 1700000000000, comments: 1, label: "A1", author: undefined,
+        selected: true, hidden: false, created: 1700000000000, comments: 1, label: "A1", author: undefined,
     });
     expect("rings" in row).toBe(false);
     expect(layer.isSelected(a)).toBe(true);
     expect(layer.selectedCount).toBe(1);
-    layer.setVisible([a], false);
-    expect(layer.rowOf(a).filtered).toBe(true);
+    layer.hide([a], "test");
+    expect(layer.rowOf(a).hidden).toBe(true);
     expect(layer.rowOf(999)).toBeNull();
 });
 

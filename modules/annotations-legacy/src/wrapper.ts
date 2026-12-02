@@ -440,7 +440,7 @@ export class LegacyFabricWrapper extends LegacyEventSource implements ObjectHost
     dropAnnotations(list: any) { return this.layer.evict(this._ids(list)); }
     changeAnnotationPreset(o: any, presetID: string) {
         const ids = this._ids(o);
-        if (ids.length) this.layer.updateMany(ids, (r: any) => ({...r, presetId: presetID}), "preset");
+        if (ids.length) this.layer.updateMany(ids, (r: any) => ({...r, presetId: presetID}), {label: "preset"});
     }
     setAnnotationPrivate(o: any, value: boolean) { this.layer.setFlags(this._ids(o), {private: !!value}); }
     setAnnotationReadOnly(o: any, value: boolean) { this.layer.setFlags(this._ids(o), {readOnly: !!value}, {history: false}); }
@@ -497,7 +497,7 @@ export class LegacyFabricWrapper extends LegacyEventSource implements ObjectHost
     isEditing(): boolean { return !!this.layer.isEditing; }
     getEditedObject(): any { const [id] = this.layer.isEditing ? this.layer.selectedIds() : []; return id === undefined ? undefined : this.proxyFor(id); }
     beginSelectionEdit(o?: any) { const [id] = o ? this._ids(o) : this.layer.selectedIds(); if (id !== undefined) this.layer.edit(id); }
-    endSelectionEdit() { if (this.layer.isEditing) this.layer.handleKey("Escape"); }
+    endSelectionEdit() { if (this.layer.isEditing) this.layer.cancelDrawing(); }
     requestEndSelectionEdit() { this.endSelectionEdit(); }
     isOngoingEdit(): boolean { return !!this.layer.isEditing; }
     isOngoingEditOf(o: any): boolean { const [id] = this._ids(o); return !!this.layer.isEditing && id !== undefined && this.layer.isSelected(id); }

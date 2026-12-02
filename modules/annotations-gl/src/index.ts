@@ -8,6 +8,7 @@
  */
 import {GLAnnotationLayer} from "./layer";
 import type {LayerEventName, LayerHost, LayerSettings} from "./layer";
+import type {AnnotationsEngine} from "./api";
 import {PresetRegistry} from "./presets";
 import {LabelProviders} from "./labels";
 import type {LabelProvider} from "./labels";
@@ -35,10 +36,12 @@ import {GuardRegistry} from "./guards";
 import type {Guard} from "./guards";
 import {PolicyRegistry} from "./policies";
 import type {LockPolicy} from "./policies";
-import {normalizeFilters, withFilter, withoutFilter} from "./filters";
+import {OwnedFilters} from "./filters";
 import type {AnnotationFilterSpec} from "./filters";
 import {PROPS} from "./props";
 import {Vocabulary} from "./vocabulary";
+import {Switches, USER_OWNER} from "./switches";
+import type {SwitchName} from "./switches";
 import type {VocabularyEntry, VocabularySpec} from "./vocabulary";
 import {fixedAreaTool} from "./ext/fixed-area";
 import type {PropType} from "./props";
@@ -81,7 +84,11 @@ function isEditableTarget(target: EventTarget | null): boolean {
         || el instanceof HTMLSelectElement || el.isContentEditable);
 }
 
-class AnnotationsGLModule extends (XOpatModuleSingleton as any) implements LayerHost {
+class AnnotationsGLModule extends (XOpatModuleSingleton as any) implements LayerHost, AnnotationsEngine {
+    // Inherited from XOpatModuleSingleton (cast to any above); declared for the contract.
+    declare readonly id: string;
+    declare addHandler: (name: string, fn: (e: any) => void, userData?: unknown, priority?: number) => void;
+    declare removeHandler: (name: string, fn: (e: any) => void) => void;
     readonly presets = new PresetRegistry();
     readonly labelProviders = new LabelProviders();
     readonly pillSlots = new PillSlots();
@@ -100,14 +107,14 @@ class AnnotationsGLModule extends (XOpatModuleSingleton as any) implements Layer
     private _activePresetId = "";
     private _secondaryPresetId = "";
     private _heldTool: {id: string; prev: string} | null = null;
-    private _editing = true;
-    private _interactive = true;
-    private _visible = true;
+    /** Editing, interaction and visibility: on unless some owner turned them off. */
+    private readonly _switches = new Switches();
     private _toolId = "select";
     private _clipboard: AnnotationRecord[] = [];
     /** The fill opacity the user chose; `settings.fillOpacity` is 0 while outlines only are drawn. */
     private _fillOpacity = 0.25;
-    private _filters: AnnotationFilterSpec[] = [];
+    /** Page-wide filters, per owner (see `setFilters`). */
+    private readonly _filters = new OwnedFilters();
     private _contextMenu = true;
     private readonly _testPanel: boolean;
     /** Tolerance and source layer of the magic wand; `epoch` invalidates frames the pixel tools read. */
@@ -269,12 +276,13 @@ class AnnotationsGLModule extends (XOpatModuleSingleton as any) implements Layer
         this.raiseEvent("preset-select", {presetId: id, button});
     }
 
-    canEdit(): boolean {
-        return this._editing;
-    }
-
-    interactive(): boolean {
-        return this._interactive && this._visible;
+    /**
+     * Does the layer react to the pointer at all: interaction is on and the
+     * annotations are shown. What a caller borrowing the layer checks; restore
+     * its own `setInteractionEnabled` word, never this derived value.
+     */
+    get interactive(): boolean {
+        return this._switches.on("interaction") && this._switches.on("visible");
     }
 
     onLayerChanged(layer: GLAnnotationLayer, kind: string) {
@@ -302,28 +310,44 @@ class AnnotationsGLModule extends (XOpatModuleSingleton as any) implements Layer
 
     // ------------------------------------------------------------ switches
 
-    get editingEnabled(): boolean { return this._editing; }
-    setEditingEnabled(on: boolean) {
-        this._editing = !!on;
-        if (!on && !this.tools.get(this._toolId)?.readOnly) this.setTool("select");
+    /*
+     * The three switches are owner-keyed: each is on unless some owner turned it
+     * off. `owner` defaults to `"user"` — the word of the user's own toggles. An
+     * integration passes its own id and turns its own word back, so it can never
+     * re-enable what the capability gate or the user switched off.
+     */
+
+    /** May annotations be created and changed (no owner holds editing off). */
+    get editingEnabled(): boolean { return this._switches.on("editing"); }
+    setEditingEnabled(on: boolean, owner: string = USER_OWNER) {
+        if (!this._switches.set("editing", !!on, owner)) return;
+        if (!this.editingEnabled && !this.tools.get(this._toolId)?.readOnly) this.setTool("select");
         this.raiseEvent("state", {});
     }
 
-    get interactionEnabled(): boolean { return this._interactive; }
-    setInteractionEnabled(on: boolean) {
-        this._interactive = !!on;
-        for (const l of this._layers.values()) { l.setHover(-1); l.tool.cancel(); }
+    /** Does the layer take pointer input (no owner holds interaction off). See also `interactive`. */
+    get interactionEnabled(): boolean { return this._switches.on("interaction"); }
+    setInteractionEnabled(on: boolean, owner: string = USER_OWNER) {
+        if (!this._switches.set("interaction", !!on, owner)) return;
+        if (!this.interactionEnabled) for (const l of this._layers.values()) { l.setHover(-1); l.tool.cancel(); }
         this.raiseEvent("state", {});
     }
 
-    get visible(): boolean { return this._visible; }
-    setVisible(on: boolean) {
-        this._visible = !!on;
+    /** Are the annotations drawn at all, in every viewer (no owner hides them). */
+    get visible(): boolean { return this._switches.on("visible"); }
+    setVisible(on: boolean, owner: string = USER_OWNER) {
+        if (!this._switches.set("visible", !!on, owner)) return;
+        const shown = this.visible;
         for (const l of this._layers.values()) {
-            l.root.style.display = on ? "" : "none";
-            if (on) l.requestRender();
+            l.root.style.display = shown ? "" : "none";
+            if (shown) l.requestRender();
         }
         this.raiseEvent("state", {});
+    }
+
+    /** Owners holding a switch off — for a UI that explains why editing is unavailable. */
+    switchedOffBy(name: SwitchName): string[] {
+        return this._switches.offBy(name);
     }
 
     get toolId(): string { return this._toolId; }
@@ -336,7 +360,7 @@ class AnnotationsGLModule extends (XOpatModuleSingleton as any) implements Layer
         const desc = this.tools.get(id);
         if (!desc) return false;
         // Tools that only select stay available with editing switched off.
-        if (!desc.readOnly && !this._editing) return false;
+        if (!desc.readOnly && !this.editingEnabled) return false;
         // A shape and its class in one step (quick-draw shortcuts).
         if (options.presetId) this.setActivePreset(options.presetId);
         if (id === this._toolId) return true;
@@ -472,8 +496,11 @@ class AnnotationsGLModule extends (XOpatModuleSingleton as any) implements Layer
         const prevTool = this._toolId, prevPreset = this._activePresetId;
         if (options.signal?.aborted) return Promise.resolve(null);
         if (options.presetId) this.setActivePreset(options.presetId);
+        // The class the caller lent is taken back — also when none was bound before.
         const restorePreset = () => {
-            if (options.presetId && this._activePresetId === options.presetId && prevPreset) this.setActivePreset(prevPreset);
+            if (options.presetId && this._activePresetId === options.presetId && prevPreset !== options.presetId) {
+                this.setActivePreset(prevPreset || null);
+            }
         };
         if (!this.setTool(id)) {
             restorePreset();
@@ -568,31 +595,42 @@ class AnnotationsGLModule extends (XOpatModuleSingleton as any) implements Layer
 
     // ------------------------------------------------------------ filters in every viewer
 
-    /**
-     * Replace the declarative filters in every viewer, and in viewers opened
-     * later (see `filters.ts`). A layer's own `setFilters` still works for one
-     * viewer alone. Returns the normalized specs.
+    /*
+     * Page-wide filters: they apply in every viewer, also ones opened later, on
+     * top of each layer's own (`layer.setFilters`). Kept per owner like the
+     * layer's (default `"user"`), so two callers never overwrite each other.
      */
-    setFilters(specs: unknown): AnnotationFilterSpec[] {
-        this._filters = normalizeFilters(specs);
-        for (const l of this._layers.values()) l.setFilters(this._filters);
-        return this.getFilters();
+
+    /** Replace one owner's page-wide filters. Returns them normalized. */
+    setFilters(specs: unknown, owner?: string): AnnotationFilterSpec[] {
+        const out = this._filters.set(specs, owner);
+        this._pushPageFilters();
+        return out;
     }
 
-    getFilters(): AnnotationFilterSpec[] {
-        return JSON.parse(JSON.stringify(this._filters));
+    getFilters(owner?: string): AnnotationFilterSpec[] {
+        return this._filters.get(owner);
     }
 
-    addFilter(spec: unknown): AnnotationFilterSpec[] {
-        return this.setFilters(withFilter(this._filters, spec));
+    addFilter(spec: unknown, owner?: string): AnnotationFilterSpec[] {
+        const out = this._filters.add(spec, owner);
+        this._pushPageFilters();
+        return out;
     }
 
-    removeFilter(id: string): AnnotationFilterSpec[] {
-        return this.setFilters(withoutFilter(this._filters, id));
+    removeFilter(id: string, owner?: string): AnnotationFilterSpec[] {
+        if (this._filters.remove(id, owner)) this._pushPageFilters();
+        return this.getFilters(owner);
     }
 
-    clearFilters() {
-        if (this._filters.length) this.setFilters([]);
+    /** Drop one owner's page-wide filters (default `"user"`). */
+    clearFilters(owner?: string) {
+        if (this._filters.clear(owner)) this._pushPageFilters();
+    }
+
+    private _pushPageFilters() {
+        const all = this._filters.all();
+        for (const l of this._layers.values()) l.setPageFilters(all);
     }
 
     /** One line describing a filter, for a badge: "Class: Tumour, Stroma". */
@@ -615,7 +653,7 @@ class AnnotationsGLModule extends (XOpatModuleSingleton as any) implements Layer
     }
 
     /** The viewer layer holding the annotation with this persisted id, with its runtime id. */
-    layerOfUid(uid: string | number): {layer: GLAnnotationLayer; id: number} | undefined {
+    locateUid(uid: string | number): {layer: GLAnnotationLayer; id: number} | undefined {
         for (const layer of this._layers.values()) {
             const id = layer.idOfUid(uid);
             if (id !== undefined && id !== null && id >= 0) return {layer, id};
@@ -650,7 +688,7 @@ class AnnotationsGLModule extends (XOpatModuleSingleton as any) implements Layer
     private _wireDraftHistory() {
         const history = (globalThis as any).APPLICATION_CONTEXT?.history;
         if (!history?.registerProvider) return;
-        const tool = () => (this.interactive() ? this.activeLayer()?.tool : undefined);
+        const tool = () => (this.interactive ? this.activeLayer()?.tool : undefined);
         history.registerProvider({
             importance: 10,
             canUndo: () => !!tool()?.canUndo(),
@@ -669,7 +707,7 @@ class AnnotationsGLModule extends (XOpatModuleSingleton as any) implements Layer
     requestSelection(options: {message?: string; viewer?: any; signal?: AbortSignal;
         filter?: (record: AnnotationRecord, layer: GLAnnotationLayer) => boolean} = {}):
         Promise<{viewer: any; layer: GLAnnotationLayer; id: number} | null> {
-        if (options.signal?.aborted || !this.interactive()) return Promise.resolve(null);
+        if (options.signal?.aborted || !this.interactive) return Promise.resolve(null);
         const prevTool = this._toolId;
         if (!this.setTool("select")) return Promise.resolve(null);
         const dialogs = (globalThis as any).Dialogs;
@@ -738,7 +776,7 @@ class AnnotationsGLModule extends (XOpatModuleSingleton as any) implements Layer
     }
 
     /** The class standing for a vocabulary value, created when missing; null for a value outside it. */
-    addVocabularyPreset(value: string, opts: {presetId?: string; factoryID?: string; color?: string} = {}): string | null {
+    addVocabularyPreset(value: string, opts: {presetId?: string; kind?: string; color?: string} = {}): string | null {
         return this.vocabulary.presetFor(value, opts)?.presetID ?? null;
     }
 
@@ -810,8 +848,8 @@ class AnnotationsGLModule extends (XOpatModuleSingleton as any) implements Layer
                 this.log("warn", "[annotations-gl] WebGL2 is not available; the layer draws nothing.");
             }
             layer.setTool(this._toolId);
-            layer.root.style.display = this._visible ? "" : "none";
-            if (this._filters.length) layer.setFilters(this._filters);
+            layer.root.style.display = this.visible ? "" : "none";
+            if (!this._filters.empty) layer.setPageFilters(this._filters.all());
             this._layers.set(viewer, layer);
             this.raiseEvent("viewer-attached", {viewer, layer});
         } catch (e) {
@@ -864,7 +902,7 @@ class AnnotationsGLModule extends (XOpatModuleSingleton as any) implements Layer
         VIEWER_MANAGER.addHandler("key-down", (e: any) => {
             if (!CONTEXTUAL_KEYS.has(e.key) || e.ctrlKey || e.metaKey || e.altKey) return;
             if (isEditableTarget(e.target)) return;
-            if (!this.interactive()) return;
+            if (!this.interactive) return;
             const layer = this.layerFor(e.focusCanvas) ?? (e.key === "Delete" ? this.activeLayer() : undefined);
             if (layer?.handleKey(e.key)) e.preventDefault?.();
         });
@@ -882,7 +920,7 @@ class AnnotationsGLModule extends (XOpatModuleSingleton as any) implements Layer
         });
         press("copy", ({viewer}) => this.copy(this.layerFor(viewer) ?? this.activeLayer()));
         press("paste", ({viewer}) => this.paste(this.layerFor(viewer) ?? this.activeLayer()));
-        press("toggleVisible", () => this.setVisible(!this._visible));
+        press("toggleVisible", () => this.setVisible(!this._switches.on("visible")));
         // Drawing tools hold the slide still; this key hands it back for as long
         // as it is down, without leaving the tool or dropping an unfinished shape.
         shortcuts.register({
@@ -908,7 +946,7 @@ class AnnotationsGLModule extends (XOpatModuleSingleton as any) implements Layer
 
     /** Copy the selection, then delete what of it may be deleted. */
     cut(layer: GLAnnotationLayer | undefined) {
-        if (!layer || !this._editing) return;
+        if (!layer || !this.editingEnabled) return;
         this.copy(layer);
         layer.removeSelection();
     }
@@ -917,7 +955,7 @@ class AnnotationsGLModule extends (XOpatModuleSingleton as any) implements Layer
 
     /** Paste the clipboard centred at `at` (image px), else offset from the original. */
     paste(layer: GLAnnotationLayer | undefined, at?: {x: number; y: number}) {
-        if (!layer || !this._clipboard.length || !this._editing) return;
+        if (!layer || !this._clipboard.length || !this.editingEnabled) return;
         let dx = 20, dy = 20;
         if (at) {
             let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
@@ -963,15 +1001,15 @@ class AnnotationsGLModule extends (XOpatModuleSingleton as any) implements Layer
         // this viewer's annotations (resolve them with `layerFor(viewer).get(id)`).
         cm.registerSelectionResolver?.(MODULE_ID, (viewer: any, ctx?: any) => {
             const layer = this.layerFor(viewer);
-            if (!layer || !this.interactive()) return [];
+            if (!layer || !this.interactive) return [];
             // A gesture in progress vetoes the menu (provider below); don't reselect under it.
-            if (!layer.tool.busy && !layer.secondaryClaimed) this._selectUnderMenu(layer, ctx);
+            if (!layer.busy) this._selectUnderMenu(layer, ctx);
             return layer.selectedIds();
         });
         cm.register(MODULE_ID, (ctx: any) => {
             const layer = this.layerFor(ctx.viewer);
-            if (!layer || !this.interactive()) return [];
-            if (layer.tool.busy || layer.secondaryClaimed) return false;
+            if (!layer || !this.interactive) return [];
+            if (layer.busy) return false;
             // A UI plugin brings its own menu; the veto above stays the module's.
             if (!this._contextMenu) return [];
             this._selectUnderMenu(layer, ctx);
@@ -982,12 +1020,12 @@ class AnnotationsGLModule extends (XOpatModuleSingleton as any) implements Layer
                 const recs = ids.map(id => layer.get(id)).filter(Boolean) as AnnotationRecord[];
                 const allLocked = recs.every(r => r.locked || r.readOnly);
                 const allPrivate = recs.every(r => r.private);
-                if (this._editing) {
+                if (this.editingEnabled) {
                     items.push({
                         title: this.t("menu.setClass"), icon: "ph-tag",
                         children: this.presets.all().map(pr => ({
                             title: this.presets.nameOf(pr),
-                            action: () => layer.updateMany(ids, r => ({...r, presetId: pr.presetID}), "preset", {source: "user"}),
+                            action: () => layer.updateMany(ids, r => ({...r, presetId: pr.presetID}), {label: "preset", source: "user"}),
                         })),
                     });
                     if (this.layersEnabled) {
@@ -995,7 +1033,7 @@ class AnnotationsGLModule extends (XOpatModuleSingleton as any) implements Layer
                             title: this.t("menu.moveToLayer"), icon: "ph-stack",
                             children: layer.layers.ordered().map(l => ({
                                 title: l.name,
-                                action: () => layer.updateMany(ids, r => ({...r, layerId: l.id}), "layer", {source: "user"}),
+                                action: () => layer.updateMany(ids, r => ({...r, layerId: l.id}), {label: "layer", source: "user"}),
                             })),
                         });
                     }
@@ -1008,11 +1046,14 @@ class AnnotationsGLModule extends (XOpatModuleSingleton as any) implements Layer
                 }
                 items.push({title: this.t("menu.copy"), icon: "ph-copy", action: () => this.copy(layer)});
                 if (ids.length === 1) items.push({title: this.t("menu.focus"), icon: "ph-crosshair", action: () => layer.focus(ids[0])});
-                if (this._editing) items.push({title: this.t("menu.delete"), icon: "ph-trash", action: () => layer.removeSelection()});
+                if (this.editingEnabled) items.push({title: this.t("menu.delete"), icon: "ph-trash", action: () => layer.removeSelection()});
             }
-            if (this._clipboard.length && this._editing && p) {
+            if (this._clipboard.length && this.editingEnabled) {
+                // Where the menu was opened (image px); without one, next to the originals.
+                const p = ctx.pixelPosition;
+                const at = p && Number.isFinite(p.x) && Number.isFinite(p.y) ? {x: p.x, y: p.y} : undefined;
                 items.push({title: this.t("menu.paste", {count: this._clipboard.length}), icon: "ph-clipboard",
-                    action: () => this.paste(layer, p)});
+                    action: () => this.paste(layer, at)});
             }
             return items;
         }, 18);
@@ -1065,7 +1106,7 @@ class AnnotationsGLModule extends (XOpatModuleSingleton as any) implements Layer
             color: c => this.policies.lockState(c.record).locked ? "#dc2626" : undefined,
             onClick: c => {
                 // An imposed lock is not the user's to lift.
-                if (!this._editing || !this.policies.lockState(c.record).releasable) return;
+                if (!this.editingEnabled || !this.policies.lockState(c.record).releasable) return;
                 c.layer.setFlags([c.id], {locked: !c.record.locked}, {source: "user"});
             },
         });
@@ -1485,13 +1526,6 @@ class AnnotationsGLModule extends (XOpatModuleSingleton as any) implements Layer
         this._panel.open(tab);
     }
 
-    // ------------------------------------------------------------ scripting-friendly helpers
-
-    /** Count annotations with a persistent flag across the active layer. */
-    countFlag(flag: "private" | "locked"): number {
-        const l = this.activeLayer();
-        return l ? l.countFlag(flag === "private" ? Flag.PRIVATE : Flag.LOCKED) : 0;
-    }
 
     static readonly Shape = Shape;
     /** Base classes for `registerTool` — other elements cannot import them. */

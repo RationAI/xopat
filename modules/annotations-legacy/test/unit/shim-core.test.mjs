@@ -123,7 +123,7 @@ test("an object reads the record and writes through the record API", async () =>
     expect(layers[0].bbox(id).minX).toBeCloseTo(500, 0);
 
     o.visible = false;
-    expect(layers[0].isFiltered(id)).toBe(true);
+    expect(layers[0].isHidden(id)).toBe(true);
     expect(o.visible).toBe(false);
 
     // identity while referenced

@@ -22,7 +22,7 @@ function layer(records, hidden = new Set()) {
     return {
         viewer: { uniqueId: "v1" },
         get: id => byId.get(id) ?? null,
-        isFiltered: id => hidden.has(id),
+        isHidden: id => hidden.has(id),
         idsWithProp: name => records.filter(r => r.props && name in r.props).map(r => r.id),
     };
 }

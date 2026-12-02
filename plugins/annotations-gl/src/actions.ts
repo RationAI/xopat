@@ -110,7 +110,7 @@ export class AnnotationActions {
         }));
         if (target !== undefined && editing) {
             items.push({title: this.t("context.changePreset"), icon: "ph-tag", children: classChoices(presetId => {
-                if (this.withinLimit(ids.length)) layer.updateMany(ids, r => ({...r, presetId}), "preset", {source: "user"});
+                if (this.withinLimit(ids.length)) layer.updateMany(ids, r => ({...r, presetId}), {label: "preset", source: "user"});
             })});
         } else if (target === undefined && presets.enabled) {
             items.push({title: this.t("context.selectPresetLeft"), icon: "ph-tag", children: classChoices(presetId => { presets.bind(presetId, "primary"); })});

@@ -996,11 +996,11 @@ class RecorderPlugin extends XOpatPlugin{
         if(!ids.length) return;
         // Bookkeeping of the recording, not a drawing edit: no undo step.
         layer.updateMany(ids,(r:any)=>({...r,props:{...(r.props||{}),presenterSids:fn(Array.isArray(r.props?.presenterSids)?r.props.presenterSids:[])}}),
-            "props",{history:false,source:"api"});
+            {label:"props",history:false,source:"api"});
     }
     private _glShowStep(stepId:string|undefined,visible:boolean):void{
         if(!stepId) return;
-        for(const [layer,ids] of this.glRefs.get(stepId)??[]) layer.setVisible(Array.from(ids),visible,"recorder");
+        for(const [layer,ids] of this.glRefs.get(stepId)??[]) { if(visible) layer.show(Array.from(ids),"recorder"); else layer.hide(Array.from(ids),"recorder"); }
     }
     private _initGLAnnotations():boolean{
         const gl=this._glEngine(); if(!gl) return false;
@@ -1020,7 +1020,7 @@ class RecorderPlugin extends XOpatPlugin{
         if(this.gl){
             const layer=this.gl.layerFor(VIEWER_MANAGER.getViewer(viewerId));
             if(!layer) return;
-            const ids=Array.from(layer.idsOf() as Uint32Array).filter(id=>!layer.isFiltered(id));
+            const ids=Array.from(layer.idsOf() as Uint32Array).filter(id=>!layer.isHidden(id));
             for(const id of ids) this._glAddRef(layer,id,stepId);
             this._glSetSids(layer,ids,sids=>sids.includes(stepId)?sids:[...sids,stepId]);
             return;

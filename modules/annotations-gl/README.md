@@ -93,15 +93,36 @@ layer.selectIds(ids); layer.selectedIds();           // modes: replace | add | t
 layer.selectWithin({ bounds });                      // everything entirely inside a rectangle → ids
 layer.selectWithin({ polygon: [x0, y0, x1, y1, …] }, "add");   // …or inside a closed outline
 layer.setFlags(ids, {locked: true, private: false});
-layer.setVisible(ids, false);               // transient filter
+layer.hide(ids, "my-plugin"); layer.show(ids, "my-plugin");   // transient, per owner
 layer.focus(id); layer.remove(ids);
 layer.exportModel(); layer.importModel(model, replace);
 ```
 
 Shape codes are in `src/types.ts` (`Shape`). Coordinates are image pixels.
 
-Undoable changes go through the application history, which applies them
-asynchronously. Read back after `await layer.whenSettled()`.
+Every edit is applied when the call returns: read it back right away. Edits
+return what was applied (`add` the new ids, `update` true/false, `updateMany`/
+`remove`/`setFlags` the ids) — a guard may refuse part of a change. All take
+`{history, source}` (`MutationOptions`); `updateMany` also `label`, the name of
+its undo step. The undo step is recorded afterwards; `await layer.whenSettled()`
+only when you need the history entry itself.
+
+The full contract — every member of the module, the layer and the statics,
+grouped by purpose — is [`src/api.ts`](src/api.ts). The classes `implements` it,
+and `annotations-gl.ext.d.ts` only aliases it, so it cannot drift.
+
+### Switches have owners
+
+`setEditingEnabled`, `setInteractionEnabled` and `setVisible` take an owner
+(default `"user"`, the user's own controls). A switch is on unless *some* owner
+turned it off, so a capability gate, an integration and the user never undo each
+other's decision. `switchedOffBy(name)` says who holds it off.
+
+```js
+gl.setEditingEnabled(false, "my-plugin");   // stays off until my-plugin turns it back on
+gl.editingEnabled;                          // false while any owner holds it off
+gl.switchedOffBy("editing");                // ["my-plugin"]
+```
 
 ### Finding annotations
 
@@ -230,7 +251,7 @@ because nothing here may cost a JS call per annotation per frame. Types:
 | `setActiveFactory` + `setMode(CUSTOM)` + wait for `annotation-create` + restore | `await armTool(id, {presetId})` |
 | `registerVisualPolicy(owner, obj => visuals)` | `defineStyle(id, spec)` + `layer.setStyle(ids, id)` |
 | `presets.updatePreset(id, {color})`, `setAnnotationCommonVisualProperty` | `presets.update(id, {color})`, `updateSettings({…})` |
-| `registerVisibilityGate(owner, predicate)` + `reapplyVisibility()` | `layer.setVisible(ids, visible, owner)` / `clearFilter(owner)` |
+| `registerVisibilityGate(owner, predicate)` + `reapplyVisibility()` | `layer.hide(ids, owner)` / `show(ids, owner)` / `showAll(owner)` |
 | `registerPersistedProperties(...names)` | `registerProps(owner, {name: type})` |
 | `IO_PIPELINE.registerGuard({resource: "annotation", …})` | `registerGuard(owner, change => …)` |
 | `setAnnotationReadOnly(obj, true)` | `layer.setFlags(ids, {readOnly: true}, {history: false})` |
@@ -245,7 +266,7 @@ because nothing here may cost a JS call per annotation per frame. Types:
 | `addHelperAnnotation` / `promoteHelperAnnotation` | `layer.setPreview` / `promotePreview` |
 | `AnnotationState.readViewportLayers`, `findSnapTarget` | `ToolHost.readViewport`, `ToolHost.snap` |
 | `getHistoryDelegate()` on a mode | `Tool.canUndo/undo/canRedo/redo` |
-| `startEditModeForObject`, `canvas.sendToBack` | `layer.edit(id)`, `layer.setOrder(ids, "back")` |
+| `startEditModeForObject`, `canvas.sendToBack` | `layer.edit(id)`, `layer.moveOrder(ids, "back")` |
 
 The pattern that changes most: the fabric module *asks* a callback about every
 object (`obj => visuals`, `obj => visible`); here the owner *tells* the layer
@@ -379,8 +400,8 @@ gl.registerGuard("my-plugin", change => {
     if (change.before?.props?.jobId && isRunning(change.before.props.jobId)) return { reason: $.t("my-plugin:jobRunning") };
 });
 
-layer.setVisible(ids, false, "my-plugin");   // hidden until *every* owner shows it
-layer.clearFilter("my-plugin");
+layer.hide(ids, "my-plugin");      // hidden until *every* owner shows it
+layer.showAll("my-plugin");        // take back everything this owner hid
 ```
 
 Properties are written at the top level of a native object and among a GeoJSON
@@ -414,7 +435,7 @@ switches layers off, as in the fabric module: no layer is created, annotations
 carry no `layerId`, files and per-record storage neither get nor yield layer
 data (a file's layers are ignored on import), the Layers tab and the "Layer"
 menu entry are hidden, and the scripting layer calls refuse. Draw order is then
-insertion order plus `setOrder`. Groups, class visibility and filters do not
+insertion order plus `moveOrder`. Groups, class visibility and filters do not
 depend on layers and keep working.
 
 ## Integrating a data source
@@ -440,6 +461,7 @@ layer.evict({ group: "job:42" });                        // or evict(ids)
 | slide marked unsaved | yes | no | no |
 | sent to a `crud:annotation` destination | yes | never | never |
 | event `origin` | `user` or `api` | `load` | `api` (`bookkeeping: true`) |
+| in a saved bundle / exported file | yes | yes (evict before, if it must not be) | yes |
 
 A **group** is a tag of whoever brought the annotations in — one small integer
 per annotation, so hiding, counting or dropping a result set costs a column
@@ -520,13 +542,18 @@ that already carry a foreign class stay editable.
 const specs = layer.setFilters([
     { id: "cls", type: "preset", values: [presetId] },
     { id: "roi", type: "rect", rect: { x, y, width, height } },
-]);                                   // types: preset, kind, author, id, uid, group, layer, rect
-layer.getFilters();                   // the same data — store it with a recording, restore it later
-layer.clearFilters();
+], "my-plugin");                      // types: preset, kind, author, id, uid, group, layer, rect
+layer.getFilters("my-plugin");        // the same data — store it with a recording, restore it later
+layer.clearFilters("my-plugin");
+layer.activeFilters();                // everything in force: page-wide + every owner's
 ```
 
 An annotation shows only while it passes every filter *and* no other owner hides
-it (`setVisible` owners, hidden groups, hidden classes, hidden layers).
+it (`hide` owners, hidden groups, hidden classes, hidden layers).
+
+Filters belong to an **owner** (default `"user"`, the user's own filter UI). An
+annotation must pass every owner's filters, so a recording restoring its filters
+and the user filtering in a panel never overwrite each other.
 
 ### Asking for an annotation; previews; masks
 
@@ -549,8 +576,9 @@ it suppresses the context menu), `canUndo` / `undo` / `canRedo` / `redo` for
 steps inside an unfinished drawing, and `hold: true` on the descriptor for a
 press-and-hold shortcut.
 
-Also: `layer.edit(id)` (edit tool + selection), `layer.isEditing`,
-`layer.setOrder(ids, "front" | "back")`, events `annotation-edit-start`,
+Also: `layer.edit(id)` (edit tool + selection), `layer.isEditing`, `layer.busy`
+(a gesture or unfinished drawing is in progress), `layer.finishDrawing()` /
+`layer.cancelDrawing()`, events `annotation-edit-start`,
 `annotation-edit-end` (`committed`), `annotation-hover`, `import`,
 `annotation-filter-change`, `vocabulary-changed`.
 
@@ -568,7 +596,7 @@ changes whenever any of that may have changed. None of these build a record per 
 **Stacking order.** `layer.moveOrder(ids, "up" | "down" | "front" | "back")` is undoable and
 kept: files carry the order as the order of their objects. Keys live in slot space and only
 moved annotations have one, so reordering a few among millions costs a few map entries and
-re-tessellates only their chunks. (`setOrder` stays the transient variant.) Per-item sinks are not
+re-tessellates only their chunks. Per-item sinks are not
 told about order: a destination that stores records one by one has nowhere to put it.
 
 **Layers.** `layer.setLayer(ids, layerId)`, `layer.removeLayer(id, {withAnnotations})` (undo
@@ -588,8 +616,8 @@ means for annotations an integration owns (`locked`, `mutable`, `releasable`, `r
 `layer.lockStateOf(id)` is what every reader asks. `registerPrivacyProvider(owner)` is what makes
 the private toggle appear at all.
 
-**Filters.** `module.setFilters / addFilter / removeFilter` apply to every viewer and to viewers
-opened later; a `rect` filter takes `mode: "contain"`; `layer.availableFilterValues()` lists what
+**Filters.** `module.setFilters / addFilter / removeFilter` (per owner, default `"user"`) apply to
+every viewer and to viewers opened later, on top of each layer's own; a `rect` filter takes `mode: "contain"`; `layer.availableFilterValues()` lists what
 is on the slide; `module.describeFilter(spec)` is the text of a badge.
 
 **Tools.** Next to the drawing tools: `brush-correct` (left paints, right erases), `magic-wand`,

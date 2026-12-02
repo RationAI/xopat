@@ -8,6 +8,7 @@
 import {AnnotationStore} from "./store";
 import {ChunkIndex} from "./chunks";
 import type {Chunk} from "./chunks";
+import type {AnnotationLayer} from "./api";
 import {GLRenderer} from "./gl/renderer";
 import type {RenderSettings, ViewState} from "./gl/renderer";
 import {GroupRegistry, LayerRegistry} from "./presets";
@@ -21,13 +22,14 @@ import {brushEngine, splitIslands} from "./brush-engine";
 import type {BrushSession} from "./brush-engine";
 import type {Mask} from "./brush";
 import type {AnnotationFilterSpec, FilterSubject} from "./filters";
-import {compileFilters, normalizeFilters, withFilter, withoutFilter} from "./filters";
+import {OwnedFilters, compileFilters, normalizeFilters} from "./filters";
 import {baseLockState} from "./policies";
 import type {PolicyRegistry} from "./policies";
 import {drawRecord, drawText, toScreen} from "./overlay";
 import type {ScreenView} from "./overlay";
 import {SelectTool} from "./tools";
 import {TextEditor} from "./text-editor";
+import {createToolHost} from "./tool-host";
 import type {CreateOptions, Pt, SelectMode, Tool, ToolHost} from "./tools";
 import type {ToolRegistry} from "./tool-registry";
 import type {Style, StyleRegistry} from "./styles";
@@ -58,7 +60,7 @@ export interface AnnotationRow {
     private: boolean;
     selected: boolean;
     /** Hidden by a filter or a visibility owner (not: by its layer or class). */
-    filtered: boolean;
+    hidden: boolean;
     created?: number;
     /** Live (not removed) comments. */
     comments: number;
@@ -111,6 +113,17 @@ export type LayerEventName = "annotation-create" | "annotation-delete" | "annota
  */
 export type ChangeOrigin = ChangeSource | "load" | "history";
 
+/**
+ * Options every edit takes. `history: false` applies without an undo step (a
+ * change that mirrors outside state); `source` says who asked — `"user"` for a
+ * gesture or a command the user gave, `"api"` (default) for code. Guards see
+ * it, and a refusal of a `"user"` change is shown to the user.
+ */
+export interface MutationOptions {
+    history?: boolean;
+    source?: ChangeSource;
+}
+
 /** Id lists above this size are reported as a count only. */
 export const EVENT_IDS_LIMIT = 10_000;
 
@@ -159,9 +172,9 @@ export interface LayerHost {
     /** The class new annotations get; `secondary` is the one bound to the other mouse button. */
     activePresetId(button?: "primary" | "secondary"): string;
     /** May the user create/modify annotations (capability + module switch). */
-    canEdit(): boolean;
+    readonly editingEnabled: boolean;
     /** Does the layer react to pointer input at all. */
-    interactive(): boolean;
+    readonly interactive: boolean;
     t(key: string, opts?: any): string;
     onLayerChanged(layer: GLAnnotationLayer, kind: string): void;
     markDirty(viewer: any): void;
@@ -203,7 +216,7 @@ function sameGeometry(store: AnnotationStore, slot: number, rec: AnnotationRecor
     return true;
 }
 
-export class GLAnnotationLayer implements ToolHost {
+export class GLAnnotationLayer implements AnnotationLayer {
     readonly store = new AnnotationStore();
     readonly layers = new LayerRegistry();
     readonly groups = new GroupRegistry();
@@ -279,7 +292,10 @@ export class GLAnnotationLayer implements ToolHost {
     private _secondaryDraw = false;
     private _secondaryPressed = false;
     private _button: "primary" | "secondary" = "primary";
+    /** Every filter in force: the module's page-wide ones, then each owner's. */
     private _filters: AnnotationFilterSpec[] = [];
+    private _pageFilters: AnnotationFilterSpec[] = [];
+    private readonly _filterOwners = new OwnedFilters();
     private _compiledFilters: ReturnType<typeof compileFilters> | null = null;
     /** 1 = rejected by the declarative filters. */
     private _filterHidden = new Uint8Array(0);
@@ -288,6 +304,8 @@ export class GLAnnotationLayer implements ToolHost {
     /** Tool instances of this layer, created on first use. */
     private readonly _toolInstances = new Map<string, Tool>();
     private _tool: Tool;
+    /** What this layer's tools are handed (slot-based); the layer's own API is id-based. @internal */
+    readonly toolHost: ToolHost = createToolHost(this);
 
     constructor(private host: LayerHost, readonly viewer: any) {
         const s = host.settings;
@@ -314,7 +332,7 @@ export class GLAnnotationLayer implements ToolHost {
         this.renderer.onBuilt = built => this._onBuilt(built);
 
         // `toolById` reads the map above; the fallback only serves a host without tools.
-        this._tool = this.toolById("select") ?? new SelectTool(this);
+        this._tool = this.toolById("select") ?? new SelectTool(this.toolHost);
         this._offs.push(host.tools.on((ev, desc) => {
             if (ev !== "removed") return;
             const inst = this._toolInstances.get(desc.id);
@@ -528,7 +546,7 @@ export class GLAnnotationLayer implements ToolHost {
             if (!p) return;
             const mode = this._tool.secondaryGesture;
             // The right button draws: with the class bound to it, or with the tool's own meaning for it.
-            if (e.button === 2 && !this._navHeld && this.host.canEdit() === true
+            if (e.button === 2 && !this._navHeld && this.host.editingEnabled === true
                 && (mode === "always" || (mode === "preset" && this.host.hasSecondaryPreset?.() === true))) {
                 this._closeTextEdit(true);
                 this._button = "secondary";
@@ -592,7 +610,7 @@ export class GLAnnotationLayer implements ToolHost {
     }
 
     private _enabled(): boolean {
-        return !this._destroyed && this.host.interactive();
+        return !this._destroyed && this.host.interactive;
     }
 
     /** The active tool keeps the slide from navigating. */
@@ -1173,7 +1191,9 @@ export class GLAnnotationLayer implements ToolHost {
             for (const c of this.chunks.update([slot], false)) c.dirty = true;
         }
         st.patchExtra(slot, {
-            uid: rec.uid, author: rec.author, created: rec.created,
+            // The persisted id is bookkeeping (`setUid`), not part of an edit: a
+            // snapshot taken before the destination answered must not erase it.
+            uid: rec.uid ?? st.extra(slot)?.uid, author: rec.author, created: rec.created,
             comments: rec.comments?.length ? rec.comments : undefined,
             meta: rec.meta && Object.keys(rec.meta).length ? rec.meta : undefined,
             label: rec.label, sessionID: rec.sessionID, foreign: rec.foreign,
@@ -1280,36 +1300,47 @@ export class GLAnnotationLayer implements ToolHost {
      * Apply a change as one undoable step. `before`/`after` map runtime id to
      * the full record (null = absent). Large changes skip the undo stack.
      * Guards (`module.registerGuard`) may take records out of the change first.
+     *
+     * The change is in the store when this returns: a caller reads it back at
+     * once. The undo step is recorded afterwards — the application history runs
+     * its queue asynchronously, and waiting for it is what used to make a fresh
+     * id unreadable and a follow-up `update` a silent no-op.
+     *
+     * @internal
      */
-    commit(name: string, before: State, after: State, options: {source?: ChangeSource; history?: boolean} = {}): Promise<void> {
+    commit(name: string, before: State, after: State, options: {source?: ChangeSource; history?: boolean} = {}): void {
         this._dropLayerIds(after);
         this._guard(before, after, options.source ?? "api");
-        if (!after.size) return Promise.resolve();
+        if (!after.size) return;
         const gen = this._generation;
-        // The first run is the change itself; every later run of either closure is undo/redo.
-        let first: ChangeOrigin | null = options.source ?? "api";
         const sync = this.host.sync;
-        const fwd = () => {
-            const origin = first ?? "history";
-            first = null;
+        const apply = (origin: ChangeOrigin) => {
             if (this._destroyed || gen !== this._generation) return;
             this._withPrior(before, () => this._applyState(after, origin));
             sync?.mirror(this, before, after, origin === "history" ? "redo" : "do");
+        };
+        apply(options.source ?? "api");
+        const history = (globalThis as any).APPLICATION_CONTEXT?.history;
+        if (options.history === false || !history?.push || history.isRecordingEnabled === false || after.size > HISTORY_LIMIT) return;
+        // `push` runs `forward` once on record: that run is the change already applied above.
+        let recorded = false;
+        const fwd = () => {
+            if (!recorded) { recorded = true; return; }
+            apply("history");
         };
         const back = () => {
             if (this._destroyed || gen !== this._generation) return;
             this._withPrior(after, () => this._applyState(before, "history"));
             sync?.mirror(this, after, before, "undo");
         };
-        const history = (globalThis as any).APPLICATION_CONTEXT?.history;
-        // `push` does not run `forward` at all while recording is suspended.
-        if (options.history !== false && history?.push && history.isRecordingEnabled !== false && after.size <= HISTORY_LIMIT) {
-            const done = Promise.resolve(history.push(fwd, back, {name: this.host.t("history." + name)})).then(() => undefined);
-            this._lastCommit = done.catch(() => undefined);
-            return done;
-        }
-        fwd();
-        return Promise.resolve();
+        this._record(history.push(fwd, back, {name: this.host.t("history." + name)}));
+    }
+
+    /** Track the history's bookkeeping of a change that is already applied (see `whenSettled`). */
+    private _record(pending: unknown) {
+        const done = Promise.resolve(pending).then(() => undefined, () => undefined);
+        const prev = this._lastCommit;
+        this._lastCommit = Promise.all([prev, done]).then(() => undefined);
     }
 
     /**
@@ -1323,9 +1354,9 @@ export class GLAnnotationLayer implements ToolHost {
     }
 
     /**
-     * Resolves once the changes requested so far are in the store. Undoable
-     * changes go through the application history, which applies them
-     * asynchronously: read back (`get`, `find`) only after awaiting this.
+     * Resolves once the undo steps of the changes made so far are recorded in
+     * the application history. Changes themselves are applied synchronously —
+     * reading back needs no wait; this is for code that drives undo/redo.
      */
     whenSettled(): Promise<void> {
         return this._lastCommit;
@@ -1405,7 +1436,7 @@ export class GLAnnotationLayer implements ToolHost {
     }
 
     isEditable(slot: number): boolean {
-        if (this.host.canEdit() !== true || !this.store.isLive(slot)) return false;
+        if (this.host.editingEnabled !== true || !this.store.isLive(slot)) return false;
         return this.host.policies?.hasLockPolicies ? this._lockState(slot).mutable : !this.store.isLocked(slot);
     }
 
@@ -1482,7 +1513,7 @@ export class GLAnnotationLayer implements ToolHost {
     }
 
     create(rec: Pick<AnnotationRecord, "type" | "rings" | "params">, options: boolean | CreateOptions = true): number {
-        if (this.host.canEdit() !== true) return -1;
+        if (this.host.editingEnabled !== true) return -1;
         const o: CreateOptions = typeof options === "boolean" ? {select: options} : (options || {});
         const presetId = o.presetId && this.host.presets.byId(o.presetId) ? o.presetId : this.host.activePresetId(this._button);
         const layer = (o.layerId && this.layers.byId(o.layerId)) || this.layers.ensureActive();
@@ -1495,15 +1526,17 @@ export class GLAnnotationLayer implements ToolHost {
         if (!full || !geometryOf(full)) return -1;
         const tool = this._tool.id;
         const after: State = new Map([[id, full]]);
-        const done = this.commit("create", new Map([[id, null]]), after, {source: "user"});
+        this.commit("create", new Map([[id, null]]), after, {source: "user"});
         if (!after.size) return -1;
-        done.then(() => {
+        // After the gesture that drew it has returned: a listener of `annotation-drawn`
+        // may switch tools (`armTool`), which must not cancel the tool mid-callback.
+        queueMicrotask(() => {
             const slot = this.store.slotOf(id);
-            if (slot < 0) return;
+            if (slot < 0 || this._destroyed) return;
             if (o.select !== false) this.select([slot], "replace");
             this.host.emit("annotation-drawn", {viewer: this.viewer, layer: this, id, tool});
             // A text placed with the text tool is typed straight away.
-            if (tool === "text" && full.type === Shape.TEXT && this._tool.id === tool) this.editText(slot, {selectAll: true});
+            if (tool === "text" && full.type === Shape.TEXT && this._tool.id === tool) this.editTextSlot(slot, {selectAll: true});
         });
         return id;
     }
@@ -1522,10 +1555,12 @@ export class GLAnnotationLayer implements ToolHost {
         this.removeSlots(slots, "user");
     }
 
-    removeSlots(slots: number[], source: ChangeSource = "api") {
+    /** @internal */
+    removeSlots(slots: number[], source: ChangeSource = "api", options: MutationOptions = {}): number[] {
         const before = this._snapshot(slots);
         const after: State = new Map(Array.from(before.keys()).map(id => [id, null]));
-        this.commit("delete", before, after, {source});
+        this.commit("delete", before, after, {...options, source});
+        return Array.from(after.keys());
     }
 
     setCursor(cursor: string) {
@@ -1542,7 +1577,7 @@ export class GLAnnotationLayer implements ToolHost {
 
     beginBrush(target: number, radius: number, mode: "add" | "remove", cell: number): boolean {
         this.cancelBrush();
-        if (this.host.canEdit() !== true) return false;
+        if (this.host.editingEnabled !== true) return false;
         if (target >= 0 && !this.store.isLive(target)) return false;
         let session: BrushSession | null = null;
         try {
@@ -1621,7 +1656,7 @@ export class GLAnnotationLayer implements ToolHost {
     }
 
     combine(target: number, rings: number[][], mode: "add" | "remove", cell: number) {
-        if (this.host.canEdit() !== true || !rings.length) return;
+        if (this.host.editingEnabled !== true || !rings.length) return;
         // A new annotation is the shape itself: nothing to combine it with.
         if (target < 0) {
             if (mode === "add") this._applyBoolean(-1, rings);
@@ -1709,7 +1744,7 @@ export class GLAnnotationLayer implements ToolHost {
         if (tool) return tool;
         const desc = this.host.tools.get(id);
         if (!desc) return undefined;
-        const made = desc.create(this);
+        const made = desc.create(this.toolHost);
         this._toolInstances.set(id, made);
         return made;
     }
@@ -1736,10 +1771,16 @@ export class GLAnnotationLayer implements ToolHost {
     /**
      * Type into a text annotation where it stands. Blur, a press on the slide or
      * Ctrl/Cmd+Enter commits (one undo step; emptied text removes the
-     * annotation), Escape leaves it as it was. False when the slot is not an
-     * editable text.
+     * annotation), Escape leaves it as it was. False when the annotation is not
+     * an editable text.
      */
-    editText(slot: number, options: {selectAll?: boolean} = {}): boolean {
+    editText(id: number, options: {selectAll?: boolean} = {}): boolean {
+        return this.editTextSlot(this.store.slotOf(id), options);
+    }
+
+    /** `editText` by slot — the tools' side (`ToolHost.editText`). @internal */
+    editTextSlot(slot: number, options: {selectAll?: boolean} = {}): boolean {
+        if (slot < 0) return false;
         if (this._destroyed || !this.isEditable(slot) || this.store.type[slot] !== Shape.TEXT) return false;
         if (this._textEdit?.slot === slot) return true;
         this._closeTextEdit(true);
@@ -1812,18 +1853,21 @@ export class GLAnnotationLayer implements ToolHost {
     // ================================================================ public record API
 
     /** Add records (untrusted input is validated). Returns the new ids. */
-    add(records: unknown[], options: {history?: boolean} = {}): number[] {
+    add(records: unknown[], options: MutationOptions = {}): number[] {
         const recs: AnnotationRecord[] = [];
+        const taken = new Set<number>();
         for (const raw of records) {
             const r = normalizeRecord(raw);
             if (!r || !geometryOf(r)) continue;
-            const id = r.id !== undefined && this.store.slotOf(r.id) < 0 ? r.id : this.store.allocateId();
+            // A caller's id is kept only when nobody on the page holds it: ids are page-unique.
+            const id = r.id !== undefined && this.store.isUnallocated(r.id) && !taken.has(r.id) ? r.id : this.store.allocateId();
+            taken.add(id);
             recs.push({...r, id, presetId: r.presetId || this.host.activePresetId(),
                 layerId: r.layerId ?? this.layers.ensureActive().id});
         }
         if (!recs.length) return [];
         const after: State = new Map(recs.map(r => [r.id!, r]));
-        this.commit("create", new Map(recs.map(r => [r.id!, null])), after, {history: options.history});
+        this.commit("create", new Map(recs.map(r => [r.id!, null])), after, options);
         // Guards may have refused some: report only what was accepted.
         return recs.map(r => r.id!).filter(id => after.has(id));
     }
@@ -1832,19 +1876,22 @@ export class GLAnnotationLayer implements ToolHost {
         return this.recordOf(this.store.slotOf(id));
     }
 
-    /** Patch fields of an annotation (geometry, preset, layer, flags, meta…), undoably. */
-    update(id: number, patch: Partial<AnnotationRecord>): boolean {
-        const prev = this.get(id);
-        if (!prev) return false;
-        const next = normalizeRecord({...prev, ...patch, id});
-        if (!next || !geometryOf(next)) return false;
-        this.commit("edit", new Map([[id, prev]]), new Map([[id, next]]));
-        return true;
+    /**
+     * Patch fields of an annotation (geometry, class, layer, flags, meta…) as
+     * one undo step. True when the change was applied — false for an unknown
+     * id, an invalid result, or a guard's refusal.
+     */
+    update(id: number, patch: Partial<AnnotationRecord>, options: MutationOptions = {}): boolean {
+        return this.updateMany([id], r => ({...r, ...patch}), {label: "edit", ...options}).length === 1;
     }
 
-    /** Patch many annotations with one undo step (`history: false` applies without one). */
-    updateMany(ids: number[], fn: (rec: AnnotationRecord) => AnnotationRecord, name = "edit",
-               options: {history?: boolean; source?: ChangeSource} = {}) {
+    /**
+     * Patch many annotations as one undo step. `fn` receives a copy of each
+     * record and returns the new one. Returns the ids the change was applied to
+     * (guards may refuse some). `label` names the undo step (`history.<label>`).
+     */
+    updateMany(ids: number[], fn: (rec: AnnotationRecord) => AnnotationRecord,
+               options: MutationOptions & {label?: string} = {}): number[] {
         const before: State = new Map(), after: State = new Map();
         for (const id of ids) {
             const prev = this.get(id);
@@ -1854,11 +1901,13 @@ export class GLAnnotationLayer implements ToolHost {
             before.set(id, prev);
             after.set(id, next);
         }
-        if (after.size) this.commit(name, before, after, options);
+        if (after.size) this.commit(options.label || "edit", before, after, options);
+        return Array.from(after.keys());
     }
 
-    remove(ids: number[]) {
-        this.removeSlots(ids.map(id => this.store.slotOf(id)).filter(s => s >= 0));
+    /** Delete annotations as one undo step. Returns the ids deleted (guards may refuse some). */
+    remove(ids: number[], options: MutationOptions = {}): number[] {
+        return this.removeSlots(ids.map(id => this.store.slotOf(id)).filter(s => s >= 0), options.source ?? "api", options);
     }
 
     query(b: Bounds, limit = Infinity): number[] {
@@ -1917,24 +1966,55 @@ export class GLAnnotationLayer implements ToolHost {
         return this.selectInRegion(region, mode, false).map(s => this.store.idOf(s));
     }
 
-    /**
-     * Transient visibility (not persisted). Each `ownerId` keeps its own set of
-     * hidden annotations and an annotation shows only while no owner hides it,
-     * so two extensions filtering at once cannot un-hide each other's.
+    /*
+     * Transient visibility by owner (not persisted, not undoable). Each owner
+     * keeps its own set of hidden annotations; an annotation shows only while
+     * no owner hides it — nor a filter, its group or its class/layer — so two
+     * integrations hiding at once never un-hide each other's.
      */
-    setVisible(ids: number[], visible: boolean, ownerId = "default") {
-        let set = this._hidden.get(ownerId);
+
+    /** Hide annotations on behalf of `owner`. */
+    hide(ids: number[], owner: string) {
+        this._setHidden(ids, true, owner);
+    }
+
+    /** Take back `owner`'s hiding of these annotations (another owner may still hide them). */
+    show(ids: number[], owner: string) {
+        this._setHidden(ids, false, owner);
+    }
+
+    /** Take back everything `owner` hid; without an owner, what every owner hid. */
+    showAll(owner?: string) {
+        const slots = new Set<number>();
+        for (const [key, set] of this._hidden) {
+            if (owner !== undefined && key !== owner) continue;
+            for (const s of set) slots.add(s);
+            this._hidden.delete(key);
+        }
+        for (const s of slots) this.renderer.setTransient(s, Flag.FILTERED, this._isHidden(s));
+        this.requestRender();
+    }
+
+    /** Is the annotation hidden — by an owner (`hide`), a filter or its group (not: its class or layer). */
+    isHidden(id: number): boolean {
+        const s = this.store.slotOf(id);
+        return s >= 0 && this._isHidden(s);
+    }
+
+    private _setHidden(ids: number[], hidden: boolean, owner: string) {
+        const key = typeof owner === "string" && owner ? owner : "default";
+        let set = this._hidden.get(key);
         if (!set) {
-            if (visible) return;
-            this._hidden.set(ownerId, set = new Set());
+            if (!hidden) return;
+            this._hidden.set(key, set = new Set());
         }
         for (const id of ids) {
             const s = this.store.slotOf(id);
             if (s < 0) continue;
-            if (visible) set.delete(s); else set.add(s);
+            if (hidden) set.add(s); else set.delete(s);
             this.renderer.setTransient(s, Flag.FILTERED, this._isHidden(s));
         }
-        if (!set.size) this._hidden.delete(ownerId);
+        if (!set.size) this._hidden.delete(key);
         this.requestRender();
     }
 
@@ -1945,38 +2025,18 @@ export class GLAnnotationLayer implements ToolHost {
         return false;
     }
 
-    /** Is the annotation hidden by a visibility owner (not: by its layer). */
-    isFiltered(id: number): boolean {
-        const s = this.store.slotOf(id);
-        return s >= 0 && this._isHidden(s);
-    }
-
-    /** Show again what one owner hid; without an owner, what every owner hid. */
-    clearFilter(ownerId?: string) {
-        if (ownerId === undefined) {
-            this._hidden.clear();
-            this.renderer.clearTransient(Flag.FILTERED);
-        } else {
-            const set = this._hidden.get(ownerId);
-            if (!set) return;
-            this._hidden.delete(ownerId);
-            for (const s of set) this.renderer.setTransient(s, Flag.FILTERED, this._isHidden(s));
-        }
-        this.requestRender();
-    }
-
     /**
      * Set persistent flags. `readOnly` is an imposed lock the user cannot lift;
      * pass `{history: false}` when it reflects outside state rather than a user action.
      */
     setFlags(ids: number[], flags: {locked?: boolean; private?: boolean; readOnly?: boolean},
-             options: {history?: boolean; source?: ChangeSource} = {}) {
-        this.updateMany(ids, r => ({
+             options: MutationOptions = {}): number[] {
+        return this.updateMany(ids, r => ({
             ...r,
             locked: flags.locked ?? r.locked,
             private: flags.private ?? r.private,
             readOnly: flags.readOnly ?? r.readOnly,
-        }), "flags", options);
+        }), {...options, label: "flags"});
     }
 
     private _emitEdit(name: "annotation-edit-start" | "annotation-edit-end", ids: number[], extra: Record<string, unknown> = {}) {
@@ -2092,36 +2152,72 @@ export class GLAnnotationLayer implements ToolHost {
 
     // ================================================================ declarative filters
 
-    /**
-     * Replace the declarative filters (see `filters.ts`): an annotation stays
-     * visible only when it passes every one. Returns the normalized specs — the
-     * same data `getFilters()` hands back for storing with a recording or session.
+    /*
+     * Declarative filters (see `filters.ts`), kept per owner: an annotation stays
+     * visible only when it passes every filter of every owner, and the module's
+     * page-wide filters (`module.setFilters`). `owner` defaults to `"user"`, the
+     * word of the user's filter UI; an integration passes its own id, and reads
+     * back (`getFilters(owner)`) exactly what it set — the data to store with a
+     * recording or session.
      */
-    setFilters(specs: unknown): AnnotationFilterSpec[] {
-        this._filters = normalizeFilters(specs).filter(f => this.layers.enabled || f.type !== "layer");
+
+    /** Replace one owner's filters. Returns them normalized. */
+    setFilters(specs: unknown, owner?: string): AnnotationFilterSpec[] {
+        const out = this._filterOwners.set(this._acceptFilters(specs), owner);
+        this._recompileFilters(owner);
+        return out;
+    }
+
+    /** Untrusted specs, normalized; a `layer` filter is refused while annotation layers are off (it would hide everything). */
+    private _acceptFilters(specs: unknown): AnnotationFilterSpec[] {
+        return normalizeFilters(specs).filter(f => this.layers.enabled || f.type !== "layer");
+    }
+
+    /** One owner's filters (default `"user"`). */
+    getFilters(owner?: string): AnnotationFilterSpec[] {
+        return this._filterOwners.get(owner);
+    }
+
+    /** Every filter in force on this viewer — the page-wide ones and every owner's. */
+    activeFilters(): AnnotationFilterSpec[] {
+        return JSON.parse(JSON.stringify(this._filters));
+    }
+
+    /** Drop one owner's filters (default `"user"`). */
+    clearFilters(owner?: string) {
+        if (this._filterOwners.clear(owner)) this._recompileFilters(owner);
+    }
+
+    /** Add one filter for an owner, replacing that owner's filter with the same id. */
+    addFilter(spec: unknown, owner?: string): AnnotationFilterSpec[] {
+        const [accepted] = this._acceptFilters([spec]);
+        if (!accepted) return this.getFilters(owner);
+        const out = this._filterOwners.add(accepted, owner);
+        this._recompileFilters(owner);
+        return out;
+    }
+
+    /** Remove one of an owner's filters by id. Returns that owner's remaining filters. */
+    removeFilter(id: string, owner?: string): AnnotationFilterSpec[] {
+        if (this._filterOwners.remove(id, owner)) this._recompileFilters(owner);
+        return this.getFilters(owner);
+    }
+
+    /** The module's page-wide filters for this viewer. @internal */
+    setPageFilters(specs: AnnotationFilterSpec[]) {
+        this._pageFilters = specs;
+        this._recompileFilters(undefined);
+    }
+
+    private _recompileFilters(owner: string | undefined) {
+        this._filters = [...this._pageFilters.filter(f => this.layers.enabled || f.type !== "layer"), ...this._filterOwners.all()];
         const compiled = compileFilters(this._filters);
         this._compiledFilters = compiled.empty ? null : compiled;
         this._refilter();
         this.requestRender();
-        this.host.emit("annotation-filter-change", {viewer: this.viewer, layer: this, filters: this.getFilters()});
-        return this.getFilters();
-    }
-
-    getFilters(): AnnotationFilterSpec[] {
-        return JSON.parse(JSON.stringify(this._filters));
-    }
-
-    clearFilters() {
-        if (this._filters.length) this.setFilters([]);
-    }
-
-    /** Add one filter, replacing the one with the same id. */
-    addFilter(spec: unknown): AnnotationFilterSpec[] {
-        return this.setFilters(withFilter(this._filters, spec));
-    }
-
-    removeFilter(id: string): AnnotationFilterSpec[] {
-        return this._filters.some(f => f.id === id) ? this.setFilters(withoutFilter(this._filters, id)) : this.getFilters();
+        // `filters`: everything in force now; `owner`: whose filters changed (null: page-wide, or every owner's).
+        this.host.emit("annotation-filter-change", {viewer: this.viewer, layer: this, owner: owner ?? null,
+            filters: this.activeFilters()});
     }
 
     private _filterSubject(slot: number): FilterSubject {
@@ -2159,6 +2255,7 @@ export class GLAnnotationLayer implements ToolHost {
 
     // ================================================================ tools: pixels, snapping, previews, masks
 
+    /** A right-button gesture holds the slide (part of `busy`). @internal */
     get secondaryClaimed(): boolean {
         return this._secondary;
     }
@@ -2322,21 +2419,24 @@ export class GLAnnotationLayer implements ToolHost {
     }
 
     /**
-     * Draw annotations above (`front`) or below (`back`) the others of their
-     * layer; it also decides which one a click picks. Transient, and exact only
-     * among annotations that share a render chunk — overlapping neighbours do.
+     * A gesture or an unfinished drawing is in progress in this viewer (a
+     * polygon being clicked out, a drag, a right-button stroke). A context menu
+     * or a command that would interrupt it waits — or calls `finishDrawing`.
      */
-    setOrder(ids: number[], where: "front" | "back") {
-        const slots: number[] = [];
-        for (const id of ids) {
-            const s = this.store.slotOf(id);
-            if (s < 0) continue;
-            this.store.setOrder(s, where === "front" ? this.store.frontKey() : this.store.backKey());
-            slots.push(s);
-        }
-        if (!slots.length) return;
-        for (const c of this.chunks.update(slots, false)) c.dirty = true;
-        this.requestRender();
+    get busy(): boolean {
+        return this._tool.busy || this._secondary;
+    }
+
+    /** Complete an unfinished drawing as Enter would. False when there was none to finish. */
+    finishDrawing(): boolean {
+        return this._tool.busy ? this._tool.onKey("Enter") : false;
+    }
+
+    /** Drop an unfinished drawing, an interactive edit or an open text editor, keeping nothing of it. */
+    cancelDrawing() {
+        this._closeTextEdit(false);
+        if (this._editing) this.cancelEdit();
+        this._tool.cancel();
     }
 
     // ================================================================ styles + highlight
@@ -2689,17 +2789,17 @@ export class GLAnnotationLayer implements ToolHost {
     /** Move annotations into a layer (one undo step). False when layers are off or the layer is unknown. */
     setLayer(ids: number[], layerId: string, options: {history?: boolean; source?: ChangeSource} = {}): boolean {
         if (!this.layers.enabled || !this.layers.byId(layerId)) return false;
-        this.updateMany(ids, r => ({...r, layerId}), "layer", options);
+        this.updateMany(ids, r => ({...r, layerId}), {...options, label: "layer"});
         return true;
     }
 
     /**
      * Remove a layer. Its annotations are deleted with it (one undo step; undo
      * brings the layer back with them) or, with `withAnnotations: false`, moved
-     * to another layer first. Resolves false when the layer is unknown or some
-     * of its annotations could not be taken out (a guard refused).
+     * to another layer first. False when the layer is unknown or some of its
+     * annotations could not be taken out (a guard refused).
      */
-    async removeLayer(layerId: string, options: {withAnnotations?: boolean; source?: ChangeSource} = {}): Promise<boolean> {
+    removeLayer(layerId: string, options: {withAnnotations?: boolean; source?: ChangeSource} = {}): boolean {
         const l = this.layers.byId(layerId);
         if (!l) return false;
         const slots = this._slotsOfLayer(l.index);
@@ -2707,11 +2807,10 @@ export class GLAnnotationLayer implements ToolHost {
             if (options.withAnnotations === false) {
                 const target = this.layers.ordered().find(x => x.id !== layerId);
                 if (!target) return false;
-                this.updateMany(slots.map(s => this.store.idOf(s)), r => ({...r, layerId: target.id}), "layer", {source: options.source});
+                this.updateMany(slots.map(s => this.store.idOf(s)), r => ({...r, layerId: target.id}), {label: "layer", source: options.source});
             } else {
                 this.removeSlots(slots, options.source ?? "api");
             }
-            await this.whenSettled();
             if (this._destroyed || this._slotsOfLayer(l.index).length) return false;
         }
         this.layers.remove(layerId);
@@ -2764,7 +2863,7 @@ export class GLAnnotationLayer implements ToolHost {
             if (target.collapsed) this.layers.setCollapsed(layer.id, true);
         }
         const layerId = layer.id;
-        this.updateMany(ids, r => ({...r, layerId}), "layer", {source: options.source});
+        this.updateMany(ids, r => ({...r, layerId}), {label: "layer", source: options.source});
         return {layerId, ids};
     }
 
@@ -2857,12 +2956,14 @@ export class GLAnnotationLayer implements ToolHost {
         const run = (keys: Map<number, number | undefined>) => () => {
             if (!this._destroyed && gen === this._generation) this._applyOrder(keys);
         };
+        // Applied now, recorded after (see `commit`).
+        run(after)();
         const history = (globalThis as any).APPLICATION_CONTEXT?.history;
         if (options.history !== false && history?.push && history.isRecordingEnabled !== false) {
-            const done = Promise.resolve(history.push(run(after), run(before), {name: this.host.t("history.order")})).then(() => undefined);
-            this._lastCommit = done.catch(() => undefined);
-        } else {
-            run(after)();
+            let recorded = false;
+            const redo = run(after);
+            this._record(history.push(() => { if (recorded) redo(); else recorded = true; }, run(before),
+                {name: this.host.t("history.order")}));
         }
         return true;
     }
@@ -3036,7 +3137,7 @@ export class GLAnnotationLayer implements ToolHost {
             readOnly: (f & Flag.READ_ONLY) !== 0,
             private: (f & Flag.PRIVATE) !== 0,
             selected: this._selection.has(s),
-            filtered: this._isHidden(s),
+            hidden: this._isHidden(s),
             created: ex?.created,
             comments,
             label: ex?.label,
@@ -3107,7 +3208,7 @@ export class GLAnnotationLayer implements ToolHost {
             author: input.author ?? (user?.id ? {id: user.id, name: user.name} : undefined),
         };
         if (typeof input.replyTo === "string") comment.replyTo = input.replyTo;
-        this.updateMany([id], r => ({...r, comments: [...(r.comments || []), comment]}), "comment");
+        this.updateMany([id], r => ({...r, comments: [...(r.comments || []), comment]}), {label: "comment"});
         return comment;
     }
 
@@ -3115,7 +3216,7 @@ export class GLAnnotationLayer implements ToolHost {
     removeComment(id: number, commentId: string): boolean {
         const rec = this.get(id);
         if (!rec?.comments?.some(c => c.id === commentId && !c.removed)) return false;
-        this.updateMany([id], r => ({...r, comments: (r.comments || []).map(c => c.id === commentId ? {...c, removed: true} : c)}), "comment");
+        this.updateMany([id], r => ({...r, comments: (r.comments || []).map(c => c.id === commentId ? {...c, removed: true} : c)}), {label: "comment"});
         return true;
     }
 
@@ -3193,7 +3294,7 @@ export class GLAnnotationLayer implements ToolHost {
             for (const raw of model.objects || []) {
                 const rec = normalizeRecord(raw);
                 if (!rec) continue;
-                if (rec.id !== undefined && this.store.slotOf(rec.id) >= 0) delete rec.id;
+                if (rec.id !== undefined && !this.store.isUnallocated(rec.id)) delete rec.id;
                 if (insertRecord(this.store, presets, this.layers, rec, hints[rec.presetId], this.groups) >= 0) added++;
             }
         });
@@ -3265,12 +3366,6 @@ export class GLAnnotationLayer implements ToolHost {
 
     get destroyed(): boolean { return this._destroyed; }
 
-    /** Annotations whose persistent flags match (for UI filters). */
-    countFlag(bit: number): number {
-        let n = 0;
-        for (const s of this.store.slots()) if (this.store.flags[s] & bit & PERSISTENT_FLAGS) n++;
-        return n;
-    }
 
     isArea(slot: number): boolean {
         return isAreaCode(this.store.type[slot]);

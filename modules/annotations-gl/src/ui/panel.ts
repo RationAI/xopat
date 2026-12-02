@@ -237,7 +237,7 @@ export class AnnotationsGLPanel {
         const tool = layer.toolById(this.m.toolId);
         if (!desc?.controls || !tool) return null;
         try {
-            const out: any = desc.controls({host: layer, tool, refresh: () => this._bump()});
+            const out: any = desc.controls({host: layer.toolHost, tool, refresh: () => this._bump()});
             const node = out instanceof Node ? out : typeof out?.create === "function" ? out.create() : null;
             if (!(node instanceof Node)) return null;
             const {div} = (globalThis as any).van.tags;
@@ -447,7 +447,7 @@ export class AnnotationsGLPanel {
             return div(
                 div({class: "mb-2"}, this.t("ui.selection.many", {count: ids.length})),
                 this._section(this.t("menu.setClass"),
-                    this._presetSelect("", id => layer.updateMany(ids, r => ({...r, presetId: id}), "preset", {source: "user"}), !m.editingEnabled)),
+                    this._presetSelect("", id => layer.updateMany(ids, r => ({...r, presetId: id}), {label: "preset", source: "user"}), !m.editingEnabled)),
                 div({class: "flex gap-1 flex-wrap"},
                     this._btn(this.t("menu.lock"), "ph-lock", () => layer.setFlags(ids, {locked: true}, {source: "user"}), {disabled: !m.editingEnabled}),
                     this._btn(this.t("menu.unlock"), "ph-lock-open", () => layer.setFlags(ids, {locked: false}, {source: "user"}), {disabled: !m.editingEnabled}),

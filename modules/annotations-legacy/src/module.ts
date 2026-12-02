@@ -419,7 +419,7 @@ export class LegacyOSDAnnotations extends Base {
         this.listening();
         return () => {
             this._gates.delete(ownerId);
-            for (const layer of gl()?.layers?.() ?? []) layer.clearFilter?.(`legacy-gate:${ownerId}`);
+            for (const layer of gl()?.layers?.() ?? []) layer.showAll(`legacy-gate:${ownerId}`);
         };
     }
 
@@ -433,7 +433,7 @@ export class LegacyOSDAnnotations extends Base {
             const w = LegacyFabricWrapper.instance(layer.viewer);
             if (!w) continue;
             const ids = layer.idsOf?.() ?? new Uint32Array(0);
-            if (ids.length > this.materializeCap) LOG.perf("visibility gates", `judged ${ids.length} annotations one by one; use layer.setVisible(ids, visible, owner) instead.`);
+            if (ids.length > this.materializeCap) LOG.perf("visibility gates", `judged ${ids.length} annotations one by one; use layer.hide(ids, owner) / layer.show(ids, owner) instead.`);
             for (const [owner, fn] of this._gates) {
                 const hide: number[] = [], show: number[] = [];
                 for (let i = 0; i < ids.length; i++) {
@@ -441,8 +441,8 @@ export class LegacyOSDAnnotations extends Base {
                     try { pass = fn(w.proxyFor(ids[i])) !== false; } catch { pass = false; }
                     (pass ? show : hide).push(ids[i]);
                 }
-                if (show.length) layer.setVisible(show, true, `legacy-gate:${owner}`);
-                if (hide.length) layer.setVisible(hide, false, `legacy-gate:${owner}`);
+                if (show.length) layer.show(show, `legacy-gate:${owner}`);
+                if (hide.length) layer.hide(hide, `legacy-gate:${owner}`);
             }
         }
     }
@@ -512,7 +512,7 @@ export class LegacyOSDAnnotations extends Base {
     getAnnotationFilterDisplayName(f: any): string { return this.describeAnnotationFilter(f).text; }
     isAnnotationFilteredOut(o: any): boolean {
         const l = unwrap(o);
-        return !!l?.boundHost && l.boundId !== undefined && !!l.boundHost.layer.isFiltered(l.boundId);
+        return !!l?.boundHost && l.boundId !== undefined && !!l.boundHost.layer.isHidden(l.boundId);
     }
     annotationMatchesFilters(o: any): boolean { return !this.isAnnotationFilteredOut(o); }
     getAvailableAnnotationFilterValues(viewerOrId?: any): any {
@@ -610,7 +610,7 @@ export class LegacyOSDAnnotations extends Base {
     // ---- edit-selection mode
     isEditSelectionModeActive(): boolean { return gl()?.toolId === "edit"; }
     hasOngoingEdit(): boolean { return (gl()?.layers?.() ?? []).some((l: any) => l.isEditing); }
-    finishSelectionEdit(_cancelOnly = false) { for (const l of gl()?.layers?.() ?? []) if (l.isEditing) l.handleKey("Escape"); }
+    finishSelectionEdit(_cancelOnly = false) { for (const l of gl()?.layers?.() ?? []) if (l.isEditing) l.cancelDrawing(); }
     getEditedFabricInstances(): LegacyFabricWrapper[] {
         return (gl()?.layers?.() ?? []).filter((l: any) => l.isEditing).map((l: any) => LegacyFabricWrapper.instance(l.viewer)!).filter(Boolean);
     }

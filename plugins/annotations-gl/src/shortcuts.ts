@@ -173,7 +173,7 @@ export class AnnotationShortcuts {
         const layer = viewer ? this.host.gl.layerFor(viewer) : undefined;
         if (!preset || !layer || !this.presets.enabled) return 0;
         const ids = layer.selectedIds().filter(id => layer.get(id)?.presetId !== preset.presetID);
-        if (ids.length) layer.updateMany(ids, r => ({...r, presetId: preset.presetID}), "preset", {source: "user"});
+        if (ids.length) layer.updateMany(ids, r => ({...r, presetId: preset.presetID}), {label: "preset", source: "user"});
         return ids.length;
     }
 

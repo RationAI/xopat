@@ -78,8 +78,8 @@ function makeLayer(extraHost = {}) {
         notify: (_viewer, text) => notices.push(text),
         requestTool: id => layer.setTool(id),
         activePresetId: () => a.presetID,
-        canEdit: () => true,
-        interactive: () => true,
+        editingEnabled: true,
+        interactive: true,
         t: key => key,
         onLayerChanged() {},
         markDirty() { state.dirty++; },
@@ -169,10 +169,10 @@ test("groups: tagged at load, found, counted, hidden as one — and never writte
 
     layer.setGroupVisible("job-1", false);
     expect(layer.hitTest(105, 5)).toEqual([]);
-    expect(layer.isFiltered(j1[0])).toBe(true);
+    expect(layer.isHidden(j1[0])).toBe(true);
     // Loaded later into a hidden group: hidden from the start.
     const late = layer.load([rect(400, 0)], { group: "job-1" });
-    expect(layer.isFiltered(late[0])).toBe(true);
+    expect(layer.isHidden(late[0])).toBe(true);
     expect(layer.hitTest(5, 5)).toEqual(own);
     layer.setGroupVisible("job-1", true);
     expect(layer.hitTest(105, 5)).toEqual([j1[0]]);
@@ -281,22 +281,22 @@ test("declarative filters: data in, same data out; every filter must pass; new a
     expect(specs.map(f => f.id)).toEqual(["cls", "where"]);
     expect(layer.getFilters()).toEqual(specs);
     expect(events.at(-1)).toMatchObject({ name: "annotation-filter-change" });
-    expect(layer.isFiltered(x)).toBe(false);
-    expect(layer.isFiltered(y)).toBe(true);
+    expect(layer.isHidden(x)).toBe(false);
+    expect(layer.isHidden(y)).toBe(true);
     // Changing the class changes the verdict; so does moving out of the rectangle.
     layer.update(y, { presetId: a.presetID });
-    expect(layer.isFiltered(y)).toBe(false);
+    expect(layer.isHidden(y)).toBe(false);
     layer.update(y, { params: { x: 100, y: 900, w: 10, h: 10, angle: 0 } });
-    expect(layer.isFiltered(y)).toBe(true);
+    expect(layer.isHidden(y)).toBe(true);
     const [z] = layer.add([rect(200, 0, 10, 10, { presetId: b.presetID })]);
-    expect(layer.isFiltered(z)).toBe(true);
+    expect(layer.isHidden(z)).toBe(true);
 
     layer.setFilters([{ id: "who", type: "author", values: ["Bob"] }]);
-    expect([x, y, z].map(id => layer.isFiltered(id))).toEqual([true, false, true]);
+    expect([x, y, z].map(id => layer.isHidden(id))).toEqual([true, false, true]);
     // Filters never un-hide what another owner hid.
-    layer.setVisible([y], false, "recorder");
+    layer.hide([y], "recorder");
     layer.clearFilters();
-    expect([x, y, z].map(id => layer.isFiltered(id))).toEqual([false, true, false]);
+    expect([x, y, z].map(id => layer.isHidden(id))).toEqual([false, true, false]);
     expect(layer.getFilters()).toEqual([]);
     expect(m.normalizeFilters("nope")).toEqual([]);
 });
@@ -379,7 +379,7 @@ test("snap finds the nearest vertex, a rect's corners, within the radius only", 
     expect(layer.snap(125, 125)).toBeNull();
     expect(layer.snap(125, 125, 100)).not.toBeNull();
     // A hidden annotation is not snapped to.
-    layer.setVisible([r], false);
+    layer.hide([r], "test");
     expect(layer.snap(103, 98)).toBeNull();
     // The polygon tool uses it when snapping is switched on.
     host.settings.snapEnabled = true;
@@ -417,13 +417,13 @@ test("edit(id) selects under the edit tool; locked annotations refuse", () => {
     expect(layer.edit(31337)).toBe(false);
 });
 
-test("setOrder decides which of two overlapping annotations is on top", () => {
+test("moveOrder decides which of two overlapping annotations is on top", () => {
     const { layer } = makeLayer();
     const [x, y] = layer.add([rect(0, 0, 50, 50), rect(10, 10, 50, 50)]);
     expect(layer.hitTest(20, 20)).toEqual([y, x]);
-    layer.setOrder([y], "back");
+    layer.moveOrder([y], "back");
     expect(layer.hitTest(20, 20)).toEqual([x, y]);
-    layer.setOrder([y], "front");
+    layer.moveOrder([y], "front");
     expect(layer.hitTest(20, 20)).toEqual([y, x]);
 });
 

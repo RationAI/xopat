@@ -203,7 +203,8 @@ export class BoardPanel implements ViewerPanel {
 
     private _paintBadges(layer: GLLayer) {
         const gl = this.host.gl;
-        const filters = layer.getFilters();
+        // The user's page-wide filters: the ones this panel's badges can take off.
+        const filters = gl.getFilters();
         if (!filters.length) {
             this._badges.replaceChildren(span({class: "text-xs opacity-50"}, this.t("filters.empty")));
             return;
@@ -393,18 +394,18 @@ export class BoardPanel implements ViewerPanel {
         const time = info.created ? new Date(info.created) : null;
         const kindIcon: HTMLElement = icon(kind?.icon ?? gl.tools.get(kind?.id ?? "")?.icon ?? "ph-shapes", "text-sm shrink-0");
         kindIcon.style.color = preset?.color ?? "";
-        const editing = gl.editingEnabled && !info.filtered;
+        const editing = gl.editingEnabled && !info.hidden;
         const node: HTMLElement = div({
                 "data-row": "annotation", "data-id": String(row.id),
-                class: `group flex items-center gap-1 pr-1 text-xs border-l-4 ${info.selected ? "bg-primary/20" : "hover:bg-base-200"} ${info.filtered ? "opacity-45 line-through" : "cursor-pointer"}`,
-                "aria-disabled": info.filtered ? "true" : undefined,
+                class: `group flex items-center gap-1 pr-1 text-xs border-l-4 ${info.selected ? "bg-primary/20" : "hover:bg-base-200"} ${info.hidden ? "opacity-45 line-through" : "cursor-pointer"}`,
+                "aria-disabled": info.hidden ? "true" : undefined,
                 "aria-selected": info.selected ? "true" : "false",
                 onclick: (e: MouseEvent) => this._pick(layer, row.id, index, e),
                 onmouseenter: () => layer.highlight(row.id),
                 onmouseleave: () => layer.highlight(null),
                 oncontextmenu: (e: MouseEvent) => {
                     e.preventDefault();
-                    if (info.filtered) return;
+                    if (info.hidden) return;
                     (globalThis as any).CanvasContextMenu.open({event: e, viewer: this.viewer, active: row.id, selection: [row.id], source: "board"});
                 },
             },
@@ -414,7 +415,7 @@ export class BoardPanel implements ViewerPanel {
             span({class: "flex-1"}),
             info.comments ? span({class: "flex items-center gap-0.5 opacity-60 shrink-0"}, icon("ph-chat-teardrop-dots", "text-xs"), String(info.comments)) : null,
             lock?.locked ? span({class: "badge badge-xs badge-warning shrink-0", title: lock.reason ?? ""}, this.t("lock.badge")) : null,
-            info.filtered ? span({class: "badge badge-xs badge-ghost shrink-0 no-underline"}, this.t("board.filtered")) : null,
+            info.hidden ? span({class: "badge badge-xs badge-ghost shrink-0 no-underline"}, this.t("board.filtered")) : null,
             label.text ? span({class: "flex items-center gap-0.5 opacity-70 shrink-0"}, icon(LABEL_ICON[label.source] ?? "ph-tag", "text-xs"), label.text) : null,
             time && !Number.isNaN(time.getTime()) ? span({class: "opacity-50 shrink-0 tabular-nums", title: time.toLocaleString()},
                 time.toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"})) : null,
@@ -430,12 +431,12 @@ export class BoardPanel implements ViewerPanel {
 
     private _pick(layer: GLLayer, id: number, index: number, e: MouseEvent) {
         const info = layer.rowOf(id);
-        if (!info || info.filtered) return;
+        if (!info || info.hidden) return;
         if (e.shiftKey && this._anchor !== null && layer.rowOf(this._anchor)) {
             const from = this.model.indexOf(this._anchor);
             let ids = from < 0 ? [id] : this.model.idsBetween(from, index);
             // Hidden annotations are not picked up by a range (checked only when something is hidden at all).
-            if (layer.getFilters().length) ids = ids.filter(x => !layer.rowOf(x)?.filtered);
+            ids = ids.filter(x => !layer.rowOf(x)?.hidden);
             layer.selectIds(ids);
         } else if (e.ctrlKey || e.metaKey) {
             layer.selectIds([id], "toggle");

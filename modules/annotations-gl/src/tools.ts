@@ -28,7 +28,18 @@ export type ToolNavigation = "on" | "zoom" | "off";
 
 export type SelectMode = "replace" | "add" | "toggle" | "remove";
 
+/**
+ * What a tool sees of the layer it works on. Tools are the one place that
+ * works in **slots** — the store's row indices, valid only until the next
+ * structural change — because hit-testing and interactive edits run per
+ * pointer move. Everything outside a tool speaks runtime **ids** (the layer's
+ * public API); `idOf`/`slotOf` cross between the two.
+ */
 export interface ToolHost {
+    /** Runtime id of a slot (what events, the layer API and integrations use). */
+    idOf(slot: number): number;
+    /** Slot of a runtime id, or -1. */
+    slotOf(id: number): number;
     view(): ScreenView | null;
     /** Slots under the point, topmost first. `reach` (image px) widens the point into a disc. */
     hitAll(x: number, y: number, reach?: number): number[];

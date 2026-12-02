@@ -1907,6 +1907,8 @@ class Recorder extends XOpatModuleSingleton implements RecorderModule {
                 .find(m => m && typeof m.layerFor === "function" && m.active !== false);
             if (gl) {
                 return {
+                    // The user's own filter set (the default owner): playback snapshots it, applies the
+                    // recorded one in its place and puts the snapshot back when it stops.
                     getAnnotationFilters: () => gl.getFilters(),
                     setAnnotationFilters: (filters) => gl.setFilters(filters),
                     clearAnnotationFilters: () => gl.clearFilters(),

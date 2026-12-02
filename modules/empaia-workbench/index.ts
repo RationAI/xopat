@@ -553,7 +553,7 @@ class EmpaiaWorkbench extends XOpatModuleSingleton {
      * ("holder unknown"): no visibility decision can honour it, so it stays.
      *
      * Implemented as this module's own visibility *owner* on the annotation layer
-     * (`layer.setVisible(ids, visible, owner)`): an annotation shows only while no
+     * (`layer.hide(ids, owner)` / `layer.show(ids, owner)`): an annotation shows only while no
      * owner hides it, so this never un-hides what a filter or a hidden class hid.
      * It is deliberately NOT an annotation filter — those are the user's own
      * selection, displayed and cleared as such.
@@ -614,8 +614,8 @@ class EmpaiaWorkbench extends XOpatModuleSingleton {
                 if (!view?.empaiaId || !this._lockedAnnotations.has(view.empaiaId)) continue;
                 (this._annotationVisibilityGate(view) ? show : hide).push(id);
             }
-            if (hide.length) layer.setVisible(hide, false, this.uid);
-            if (show.length) layer.setVisible(show, true, this.uid);
+            if (hide.length) layer.hide(hide, this.uid);
+            if (show.length) layer.show(show, this.uid);
         }
     }
 
@@ -3719,7 +3719,7 @@ class EmpaiaWorkbench extends XOpatModuleSingleton {
             // admitted, or the vocabulary guard would refuse its preset.
             annotations.extendVocabulary?.(this.uid, [{ value: classValue, label: label ?? classValue, color: hinted }]);
             const viaVocabulary = annotations.vocabulary?.active
-                ? annotations.addVocabularyPreset(classValue, { presetId: id, factoryID: "polygon", color: hinted })
+                ? annotations.addVocabularyPreset(classValue, { presetId: id, kind: "polygon", color: hinted })
                 : null;
             preset = viaVocabulary ? annotations.presets.byId(viaVocabulary) : undefined;
             if (!preset) {

@@ -19,7 +19,7 @@ export function registerContextMenu(host: Host, actions: AnnotationActions) {
         const layer = gl.layerFor(ctx?.viewer);
         if (!layer || !gl.visible || !gl.interactionEnabled) return null;
         // A drawing in progress, or a right button that draws: no menu at all.
-        if (layer.tool.busy || layer.secondaryClaimed) return false;
+        if (layer.busy) return false;
         const source: string = ctx.source ?? "canvas";
         const onCanvas = source === "canvas";
         const ev = ctx.event;

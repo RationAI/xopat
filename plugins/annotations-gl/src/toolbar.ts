@@ -133,7 +133,7 @@ export class AnnotationToolbar {
      */
     switchTool(id: string) {
         const gl = this.host.gl;
-        for (const layer of gl.layers()) if (layer.tool.busy) layer.handleKey("Enter");
+        for (const layer of gl.layers()) layer.finishDrawing();
         const slot = toolSlot(id, this.host.shapes);
         if (slot !== "select" && slot !== "edit") this.presets.ensureBound("primary");
         // A refused switch (editing is off, the tool said no) leaves the engine where it was: show that.
@@ -171,7 +171,7 @@ export class AnnotationToolbar {
         let node: Node | null = null;
         if (desc?.controls && layer && tool) {
             try {
-                const built = desc.controls({host: layer as any, tool, refresh: () => this._renderOptions(id, false)});
+                const built = desc.controls({host: (layer as any).toolHost, tool, refresh: () => this._renderOptions(id, false)});
                 node = built ? UI.BaseComponent.toNode(built) : null;
             } catch (e) {
                 this.host.log("warn", `controls of tool '${id}' failed:`, e);

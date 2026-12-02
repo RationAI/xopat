@@ -131,9 +131,9 @@ export class Vocabulary {
     /**
      * The class standing for a vocabulary value, created when missing. `opts`
      * shape a class that has to be created: a platform's own class id
-     * (`presetId`), its default shape (`factoryID`) and colour.
+     * (`presetId`), its default shape kind (`kind`) and colour.
      */
-    presetFor(value: string, opts: {presetId?: string; factoryID?: string; color?: string} = {}): Preset | null {
+    presetFor(value: string, opts: {presetId?: string; kind?: string; color?: string} = {}): Preset | null {
         const voc = this._active;
         if (!voc) return null;
         const entry = voc.values.find(v => v.value === value);
@@ -143,11 +143,11 @@ export class Vocabulary {
         const color = opts.color ?? entry.color ?? "#808080";
         let preset: Preset;
         if (typeof opts.presetId === "string" && opts.presetId && !this.presets.byId(opts.presetId)) {
-            this.presets.upsert({presetID: opts.presetId, color, factoryID: opts.factoryID ?? "polygon",
+            this.presets.upsert({presetID: opts.presetId, color, factoryID: opts.kind ?? "polygon",
                 meta: {category: {name: "Category", value: entry.label ?? entry.value}}});
             preset = this.presets.byId(opts.presetId)!;
         } else {
-            preset = this.presets.create(color, entry.label ?? entry.value, opts.factoryID ?? "polygon");
+            preset = this.presets.create(color, entry.label ?? entry.value, opts.kind ?? "polygon");
         }
         if (voc.metaKey !== "category") {
             this.presets.update(preset.presetID, {meta: {...preset.meta, [voc.metaKey]: {value: entry.value}}});

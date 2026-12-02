@@ -169,7 +169,7 @@ export class LegacyAnnotation {
             case "private": return !!rec.private;
             case "locked": return !!rec.locked;
             case "readOnly": return !!rec.readOnly;
-            case "visible": return this._dead ? false : !h!.layer.isFiltered?.(this._id);
+            case "visible": return this._dead ? false : !h!.layer.isHidden(this._id);
             case "selectable":
             case "evented": return !this._dead && h!.layer.lockStateOf?.(this._id)?.mutable !== false;
             case "color":
@@ -219,7 +219,7 @@ export class LegacyAnnotation {
             case "locked": L.setFlags([id], {locked: !!value}); break;
             case "private": L.setFlags([id], {private: !!value}); break;
             case "readOnly": L.setFlags([id], {readOnly: !!value}, {history: false}); break;
-            case "visible": L.setVisible([id], !!value, "annotations-legacy"); break;
+            case "visible": if (value) L.show([id], "annotations-legacy"); else L.hide([id], "annotations-legacy"); break;
             case "id": L.setUid(id, value === undefined || value === null ? null : value as any); break;
             case "displayValue": L.setDisplayValue?.([id], value === undefined ? null : value as any); break;
             case "dirty": case "selectable": case "evented": case "hasControls": case "hasBorders":
