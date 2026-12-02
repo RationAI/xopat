@@ -21,7 +21,7 @@ Only **workbench v3** is supported (`/v3/scopes/...`, EAD with `io` + `modes`).
 | Slide protocol | `empaia_wbs3` | Factory protocol producing the slide and pixelmap tile sources. |
 | Tile source | `OpenSeadragon.EmpaiaWorkbenchV3TileSource` | The examination's WSIs. |
 | Tile source | `OpenSeadragon.EmpaiaPixelmapTileSource` | Job result pixel maps, colour-mapped client-side. |
-| Annotation format | `OSDAnnotations.Convertor` `"empaia"` | xOpat annotations ⇄ EMPAIA annotation + class records. |
+| Annotation format | `IO_PIPELINE.formats` `annotations/empaia` | xOpat annotations ⇄ EMPAIA annotation + class records. Written in the native (fabric-shaped) model; the annotation engine's model adapter serves it to the WebGL engine unchanged. |
 | IO sink | `empaia-annotations` (`crud`, `bundle`) | Annotation traffic to `/annotations` + `/classes`. |
 | IO sink | `empaia-app-storage` (`bundle`) | Generic owner state in `/app-ui-storage`. |
 
@@ -499,9 +499,10 @@ emits `jobs-changed` per slide — and only when that slide's list actually chan
 Presence is **derived, never stored**. Job output is a projection of server records,
 so evicting it costs nothing and re-fetching it is one query — which means there is
 no hidden-set to persist, nothing to keep in sync across a reload, and no way for the
-canvas to disagree with the panel. Eviction goes through the annotations module's
-`dropAnnotations` (no IO dispatch, no guards, no history), and **nothing reaches the
-wire**: hiding an analysis issues no `DELETE`, and the record is untouched. The
+canvas to disagree with the panel. Job output is *loaded* into the viewer's
+annotation layer (`layer.load(model, {group: "empaia-job:<id>"})`) and taken off
+with `layer.evict(ids)` — data management, not edits: no IO dispatch, no guards,
+no history, no unsaved mark — and **nothing reaches the wire**: hiding an analysis issues no `DELETE`, and the record is untouched. The
 bundle sink is additive (`writeBundle` uploads only what is missing), so an evicted
 annotation is not deleted server-side either — do not copy this pattern to a
 destructive sink without re-checking that.
@@ -533,8 +534,8 @@ Consequences worth knowing:
   focus button could not frame it (no `empaiaJobId`), and hiding the analysis left
   it on the canvas — an eye that visibly did nothing.
 - **The regions an analysis consumed follow its eye.** They are the user's own
-  annotations, so they are never evicted — instead the module registers an
-  annotations-module *visibility gate* (`registerVisibilityGate`) that hides a
+  annotations, so they are never evicted — instead the module is a *visibility
+  owner* on the annotation layer (`layer.setVisible(ids, false, owner)`) and hides a
   locked ROI while no analysis using it is shown. Otherwise "Hide all" cleared
   the results and left the slide covered in ROIs the user cannot delete either.
   Three deliberate exceptions stay visible: a region no analysis has consumed
@@ -607,15 +608,19 @@ off the canvas unless the UI predicts them:
 - **`412`** for anything a job *produced*: `delete_annotation` compares
   `creator_id` with the scope id, and a job's output carries the job's id. Job
   output can never be deleted or edited from here. The convertor therefore imports
-  it with the annotations module's own **`readOnly`** flag set, which the module
-  enforces at `pre-update` / `pre-delete` and renders as a locked object. That is
+  it with the annotation engine's own **`readOnly`** flag set (an imposed lock), which
+  the engine enforces on every edit and renders as a locked object. That is
   a core mechanism, not an EMPAIA one — the plugin no longer duplicates the test.
   `empaiaCreatorType` is still imported (and registered as persisted) so the
   message can say *why* it is locked.
 
 The lock table is reachable through no route, but two things that *are* readable
 say the same thing, and the module records both in `_lockedAnnotations`
-(id → locking job), applying `setAnnotationReadOnly` to whatever is on the canvas:
+(id → locking job). A **lock policy** registered with the annotation engine
+(`registerLockPolicy`) answers from it whenever an annotation is about to be edited
+or its padlock is drawn — so a lock learned before hydration applies the moment the
+annotation arrives, and nothing is written onto the annotation (a write would be
+dispatched back to the workbench as an edit):
 
 - **`job.inputs`** of every job past `ASSEMBLY` — the very map the backend checks.
   Present in the polled list, so no extra request. Slide ids are skipped (the WSI
@@ -649,15 +654,50 @@ message, because `JSON.stringify(detail)` is how a pathologist came to read
 
 `inputs.ts` describes a mode's inputs once, and every other decision — can this
 run, what does the drawing tool produce, what does a job need wiring to — reads
-off that description. Five sources:
+off that description. Sources:
 
 | source | filled by | example |
 |---|---|---|
 | `wsi` | the open slide | `"my_wsi": {"type": "wsi"}` |
-| `roi` | one region the user draws | `"my_rectangle": {"type": "rectangle"}` |
+| `roi` | the selected region (the first region input) | `"my_rectangle": {"type": "rectangle"}` |
 | `roi-collection` | the staged batch | `{"type": "collection", "items": {"type": "rectangle"}}` |
+| `region` | a further single region, drawn for it in the input form | a second `rectangle` input |
+| `parameter` | a value typed in the input form | `{"type": "float"}` |
+| `class` | a class picked in the form, attached to the region it references | `{"type": "class", "reference": "io.my_rectangle"}` |
+| `pixelmap` | a pixel map of the scope, picked in the form | `{"type": "nominal_pixelmap", "reference": "io.my_wsi"}` |
+| `collection` | a list filled in the form (slides, parameters, classes, maps; nested ≤ 8) | `{"type": "collection", "items": {"type": "integer"}}` |
 | `from-job` | an earlier job's output | postprocessing's `my_cells` |
-| `unsupported` | nothing — the mode is blocked, with a reason | a `collection` of `wsi` |
+| `unsupported` | nothing — the mode is blocked, with a reason | a `fhir_questionnaire` |
+
+Region types are `rectangle`, `polygon`, `circle`, `point`, `line` and `arrow` —
+each drawn with the matching annotation tool.
+
+### The input form (`input-values.ts`)
+
+Everything beyond the slide and the region selection is a **form input**
+(`formInputs(ead, mode)`, in write order). Values are EAD-only: each starts empty
+and must be filled; there is no deployment config for labels, defaults or limits.
+
+- `validateValues` / `problems` read every value **before the job exists**:
+  numbers must be finite, integers whole, strings non-blank and ≤ 200 chars, a
+  class must be in the app's tree, a pixel map must be of its type and on the
+  slide it refers to. A value the backend would reject never leaves a
+  half-filled job behind.
+- `EAD reference` decides write order and `reference_id`: a parameter that
+  refers to a region is posted with that region's id. References are checked
+  (`ead.blocked.reference`): a parameter may refer to a slide, region or list;
+  a pixel map to a slide; a list to a slide or region; a region to a slide; a
+  class to a region. Cycles are refused (`ead.blocked.cyclicReference`).
+  Element-wise references (`io.x.items`, TA09) are refused (`ead.blocked.itemReference`).
+- A region input with EAD `classes: [...]` accepts each class and everything
+  under it. The writer posts the chosen class on the region (single option:
+  chosen silently) unless it already carries it — the ROI preset only adds the
+  global ROI class.
+- A pixel-map input with a single candidate is filled in; a choice no longer
+  offered (another slide opened) is cleared.
+- The job runner writes in order, binds each input, and **deletes the job** if
+  any write fails. A staged batch writes its form inputs at run time (the draft
+  exists before the form is filled) and keeps the draft on failure.
 
 **Provenance beats shape.** A `collection<polygon>` looks like something a user
 could draw, but if another mode of the same app declares it as an *output* it is a
@@ -685,15 +725,17 @@ sources this viewer can fill, or it names a blocker; never neither.
 | TA03, TA06 | outputs are `collection<collection<point>>` | runs; the points land on the slide and are **not** queried as values |
 | TA04, TA10 | one float/class per output point | runs; the value lands on the annotation (`meta`) |
 | TA05 | per-point classes | runs; classes arrive inlined and become presets |
-| TA09 | slide collection, depth-2 input collections, float inputs | **refused**, by name, before any job is created |
+| TA09 | slide collection only, depth-2 region collections, element-wise float inputs | **refused**, by name, before any job is created |
 | TA11 | pre + standalone + postprocessing (`containerized: false`) | standalone runs; postprocessing is listed and refused — the app computes that step in its own UI |
 | TA12 | pre + postprocessing, no standalone | postprocessing runs, consuming the preprocessing job's outputs |
 | TA13 | preprocessing, pixel map out | results shown; nothing to start |
 | TA14 | `fhir_questionnaire` io | listed, refused with the io type named |
 
-**Not supported, deliberately:** multi-slide jobs (`collection<wsi>`),
-non-containerized postprocessing, `fhir_*` io, and writing primitives,
-collections or pixel maps back.
+**Not supported, deliberately:** jobs whose only slide input is a list
+(`collection<wsi>` with no single `wsi` — the job would belong to no slide, and
+jobs are listed per slide), element-wise references between lists,
+non-containerized postprocessing, and `fhir_*` io. Apps declaring no slide at
+all stay refused for the same reason.
 
 ---
 
@@ -751,7 +793,7 @@ preprocessing results → user interacts → run postprocessing" — the patholo
 chooses by looking, so the eye in the analyses window *is* the choice, and the
 panel names what it resolved to. `containerized: false` is refused: that flag
 means the app computes the step inside its own interface and posts the result
-back, and this module writes no primitives or collections.
+back as the job's outputs, and there is no such interface here.
 
 `PREPROCESSING` jobs are listed read-only — nobody presses start on them, the
 platform schedules them when the examination opens. Read-only follows the **row's**
@@ -926,8 +968,8 @@ short-circuits on set equality.
   lives in `syncJobAnnotations`, behind a reconcile. So the button said "loading
   annotations" and then showed nothing until the user toggled the eye — which is
   what finally reconciled. Both it and the retry now queue a reconcile.
-- **Eviction yields.** `dropAnnotations` is a synchronous loop; taking a
-  ten-thousand-point analysis off the slide is chunked so the tab stays alive.
+- **Eviction is cheap.** `layer.evict(ids)` drops a ten-thousand-point analysis in
+  one column pass; it was a chunked synchronous loop under the fabric engine.
 - **Polling gives up.** Five consecutive `GET /jobs` failures stop it, and a
   hidden tab stops it too — it used to loop every 2 s for the life of the tab.
 - **And polling actually stops.** The done-check is `isJobTerminal &&
@@ -950,7 +992,19 @@ the overlay rides an ordinary `identity` shader layer instead of needing a
 bespoke GPU path.
 
 - nominal maps → `element_class_mapping` colours, seeded from the EAD's
-  `rendering.nominal_pixelmaps` hints, else a stable categorical palette;
+  `rendering.nominal_pixelmaps` hints, else a stable categorical palette; a
+  channel named in `channel_class_mapping` is a **mask** for that class (any
+  non-neutral value paints it), `neutral_value` is transparent, and channel `-1`
+  draws every channel at once;
+- only the levels a map declares (`levels[].slide_level`) are offered to OSD
+  (`osdLevelSpan`), so past the finest one OSD **upscales** it instead of
+  painting blank tiles; levels map against the *slide* pyramid;
+- a job's own output maps are read **by id** from `job.outputs` (`GET
+  /pixelmaps/{id}`) — `PUT /pixelmaps/query {jobs}` answers `[]` for them on some
+  platforms — and a declared map that cannot be read marks the result `failed`,
+  so it is re-read instead of cached as "no maps";
+- maps sharing a name (one per run) get their creation time in the layer name
+  (`pixelmapDisplayName`);
 - continuous / discrete maps → normalized by `min_value`/`max_value` through a
   selectable colour map; `neutral_value` renders fully transparent;
 - positions outside a level's `position_min/max_{x,y}` bounds are answered
@@ -1026,6 +1080,12 @@ wb.roiFactories();                      // xOpat factory ids the app accepts
 wb.roiTypeOf(annotation);               // the EMPAIA type it would be sent as
 
 wb.activateRoiTool(roiType);            // drives the annotation module
+await wb.activateRoiTool(roiType, { once: true });  // one region, then the user's tool comes back
+wb.regionSize(id, viewer); wb.areaWarningMp();      // large-region warning (static `areaWarningMp`)
+wb.getClassLabel(value);                // EAD/server class name, never the dotted id
+wb.getPixelmapName(map, maps);          // name · time when names clash
+wb.displayStatus(job); wb.jobSucceeded(job);  // validation-aware status
+wb.focusJobInputs(jobId);               // frame the regions a job consumed
 await wb.markAsRoi(annotations, viewer);// existing annotation → job input
 wb.empaiaIdOf(incrementId);             // local id → server id, once persisted
 wb.isEmpaiaViewer(viewer); wb.slideIdOfViewer(viewer);
@@ -1038,14 +1098,24 @@ wb.isEmpaiaViewer(viewer); wb.slideIdOfViewer(viewer);
 // used to double-post and to lose refusals.
 await wb.syncJobAnnotations(jobIds, viewer);   // job OUTPUT presence only
 
+// The input form (see "The input form").
+const plan = wb.getInputPlan(mode);      // {inputs, regionInputs, needsForm, hasRegionInput}
+const choices = await wb.getInputChoices();   // {slides, pixelmaps}
+let values = wb.emptyInputValues(choices);
+values = wb.refreshInputValues(values, choices);
+wb.inputProblems(values, choices);      // Map slot → InputValueError
+wb.describeInputProblem(error);
+wb.getClassChoices(); wb.getRegionClassOptions(input);
+// Validates, then writes in dependency order; the job is removed if a write fails.
+await wb.submitAnalysis({ roiIds, roiType, mode, values }, { autoRun: true });
+
 const runner = wb.getJobRunner();
-await runner.runStandalone({ roiIds, roiType }, { autoRun: true });
 await runner.loadResults(jobIds, slideId);
 
 // A multi-region run, staged as an ASSEMBLY job (see "Jobs").
 wb.getBatch(); wb.getBatchSize(); wb.orphanBatches();
 await wb.addRegionsToBatch(empaiaIds, "rectangle");   // creates the draft on first use
-await wb.runBatch();                                  // locks its members, forgets the draft
+await wb.runBatch(slideId, mode, values);             // writes form inputs, locks its members, forgets the draft
 await wb.discardBatch();                              // DELETE, legal only in ASSEMBLY
 
 const results = await wb.loadJobOutputs(jobId, slideId);   // resolves declared outputs
@@ -1061,7 +1131,25 @@ wb.getPixelmapSource(pixelmapId, channel);
 
 Events (`wb.addHandler(...)`): `ready`, `failed`, `slides-changed`,
 `slide-changed`, `mode-changed`, `jobs-changed`, `job-visibility-changed`,
-`batch-changed`, `pixelmaps-changed`, `annotation-linked`.
+`batch-changed`, `pixelmaps-changed`, `annotation-linked`,
+`job-finished` (`{slideId, job, status}` — a run that ended while this tab
+watched it; never history), `poll-failed` (`{error, message}` — polling gave up).
+
+### Regions with a run on them
+
+Each poll marks the regions of the slide's analyses (`region-status.ts`,
+newest job per region wins): a running one gets a marching dashed outline and a
+label `app: 42 %` (progress rewritten at most every 5 s), a failed one a dotted
+outline and `app: failed (job)`. Styles (`defineStyle`) and the label prop
+(`registerProps(..., {transient: true})` + `registerLabelProvider`) are
+transient — nothing is written to the region, which its job has locked.
+
+### A new result replaces the one it overlaps
+
+An analysis that finishes during the session replaces the shown analyses whose
+regions overlap its own (a run with no region input covers the whole slide);
+others stay. Areas that are not on the canvas never count as overlapping. See
+`resolveVisibleJobs({overlaps})` in `visibility.ts`.
 
 ---
 
@@ -1069,11 +1157,33 @@ Events (`wb.addHandler(...)`): `ready`, `failed`, `slides-changed`,
 
 - Workbench v1 / v2 (`/v1`, `/v2` scopes, EAD with top-level `inputs`/`outputs`).
 - `REPORT` job mode, and `fhir_questionnaire` / `fhir_questionnaire_response` io.
-- Multi-slide jobs — an app whose `wsi` input is a `collection` (TA09), and
-  input collections nested more than one deep.
+- Jobs whose only slide input is a list (TA09), element-wise references between
+  lists, and region collections nested more than one deep.
 - **Non-containerized** postprocessing: `containerized: false` means the app
   computes that step in its own interface and posts the result back.
-- Writing primitives, collections or pixel maps back to the workbench — this UI
-  consumes app output, it does not produce it.
+- Two region *collections* of the same type in one mode (the batch routes regions
+  by type). Two single regions of a type are fine — the second is a form field.
 - Standalone operation: without a workbench client embedding it, the module
   reports `notEmbedded` and stays inert by design.
+
+## Annotation engine
+
+The workbench addresses the WebGL annotation engine (`singletonModule("annotations")`;
+`annotations-gl` before the engine rename) through `annotation-engine.ts`:
+
+- The EMPAIA linkage (`empaiaId`, `empaiaJobId`, `empaiaCreatorType`, `nppCreated`, …)
+  is declared with `registerProps` and lives in each record's `props`. Annotations
+  are found by it with `layer.idsWithProp(name)` — the cost follows the annotations
+  that carry it, never the slide's total.
+- `annotationView(id)` / `annotationViewsOfPreset(presetId)` hand the app-ui a plain
+  snapshot (`incrementId`, `presetID`, `factoryID`, `empaiaId`, …, `hidden`, `layer`).
+  `incrementId` is the engine's id, unique on the page.
+- A drawing's server id becomes its `uid` (the engine sets it from the sink's create
+  result) and is linked here on `annotation-persisted`. It is not written into
+  `props`: that write would be dispatched to the workbench as an edit.
+- Per-annotation job values go to the label slot with `setDisplayValue` (transient).
+  The fabric engine also copied every value into `meta`; that write would be an edit
+  of a job's own, read-only output here, so the values are only displayed.
+- The ROI tool is `gl.setTool(<shape>, {presetId: "empaia:roi"})`.
+- The deprecated fabric engine (`annotations-fabric`) is not supported: without the
+  WebGL engine the workbench logs once and links nothing.

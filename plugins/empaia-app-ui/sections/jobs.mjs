@@ -1,4 +1,4 @@
-import { jobTime, modeOf, relativeTime, RUNNING_STATUSES, statusClass } from "./job-status.mjs";
+import { displayStatus, jobTime, modeOf, relativeTime, RUNNING_STATUSES, statusClass } from "./job-status.mjs";
 
 const van = globalThis.van;
 const { div, span, button, i, progress } = van.tags;
@@ -111,8 +111,9 @@ export function jobRow(plugin, job, opts) {
             ? span({ class: "badge badge-xs badge-outline shrink-0", title: t("jobs.latestHint") },
                 t("jobs.latest"))
             : span(),
-        span({ class: `badge badge-xs shrink-0 ${statusClass(job.status)}` },
-            t(`jobs.status.${job.status}`)),
+        // Validation-aware: a run whose outputs failed validation is not a success.
+        span({ class: `badge badge-xs shrink-0 ${statusClass(job)}` },
+            t(`jobs.status.${displayStatus(job)}`)),
     );
 }
 

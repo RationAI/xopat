@@ -34,6 +34,20 @@ and asserted by `test/unit/{inputs,outputs}.test.mjs`. That covers what an app
 | **TA13** | wsi | polygon^1, class^1, `integer`, `float`, **`nominal_pixelmap`** | pixel-map output | the map renders as an overlay layer; nothing to start (preprocessing only) |
 | **TA14** | `fhir_questionnaire` | `fhir_questionnaire_response` | an io type this viewer does not implement | listed, refused, **with the io type named** in the reason |
 
+No tutorial app declares a parameter, class or pixel-map **input**. Check those
+with an app of your own (the shapes in `modules/empaia-workbench/test/unit/typed-inputs.test.mjs`
+are a starting point):
+
+| in | look for |
+|---|---|
+| `float` / `integer` / `bool` / `string` | the *Analysis inputs* section appears; Run with it empty marks the field instead of starting; the job's primitive carries `reference_id` of the region when the EAD says `reference: io.<region>` |
+| `class` referencing the region | a class picker of the app's classes (names, not ids); the class is posted on the region |
+| region with `classes: [...]` | a class picker (or silent choice for a single option); the region carries that class in the job |
+| `*_pixelmap` referencing the slide | a picker of that type's maps on this slide; one candidate is pre-selected; switching slides clears it |
+| `collection<integer>` / `collection<wsi>` next to a slide | Add / remove rows; an empty list is refused before any job exists |
+| two single rectangles | the second is drawn from the form; your previous tool comes back after |
+| a failing input write (e.g. a value the backend rejects) | no job is left in *Not started* — the half-wired job is deleted |
+
 ## What to check on every app
 
 1. **ROI round trip.** Draw a region, stage it, run. After the job finishes the
@@ -79,6 +93,15 @@ and asserted by `test/unit/{inputs,outputs}.test.mjs`. That covers what an app
     and the region is stored with an id. A refusal to *run* belongs on the banner
     and the run button. A run-blocker sentence appearing on a region surface is
     the bug — check the wording actually matches what it is attached to.
+12. **A running region says so.** While a job runs, its regions have a marching
+    dashed outline and a label `app: N %` (the app must report progress); a
+    failed run leaves a dotted outline with `app: failed (id)`. Nothing is
+    posted to the region for it — it is locked.
+13. **Pixel maps upscale.** A map that declares only coarse `slide_level`s stays
+    visible (blurry) when zoomed past them, instead of vanishing.
+14. **A re-run replaces what it overlaps.** Run the same region twice: the
+    second result replaces the first on the slide; a run on a distant region
+    does not.
 
 ## Running them
 

@@ -1,6 +1,8 @@
 import { createRoiSection } from "./sections/roi.mjs";
 import { createBatchSection, createSelectionSection } from "./sections/batch.mjs";
-import { RUNNING_STATUSES } from "./sections/job-status.mjs";
+import { statusGroup } from "./sections/job-status.mjs";
+import { errorBanner, statusBanner } from "./sections/banners.mjs";
+import { createInputFormSection } from "./sections/input-form.mjs";
 
 const van = globalThis.van;
 const { div, span, p, h3, select, option, button, i } = van.tags;
@@ -18,13 +20,14 @@ export function createEmpaiaPanel(plugin) {
     const s = plugin.state;
 
     return div({ class: "flex flex-col gap-3 p-2 text-sm" },
-        statusBanner(),
+        statusBanner(plugin),
         // Everything below is meaningless until the session is up.
         () => s.status.val !== "ready" ? div() : div({ class: "flex flex-col gap-3" },
-            errorBanner(),
+            errorBanner(plugin),
             examinationHeader(plugin),
             slidesSection(plugin),
             modeSection(plugin),
+            createInputFormSection(plugin),
             createRoiSection(plugin),
             createSelectionSection(plugin),
             createBatchSection(plugin),
@@ -32,32 +35,6 @@ export function createEmpaiaPanel(plugin) {
         ),
     );
 
-    function statusBanner() {
-        return () => {
-            switch (s.status.val) {
-                case "loading":
-                    return div({ class: "alert alert-info py-2" },
-                        span({ class: "loading loading-spinner loading-sm" }),
-                        span(t("status.connecting")));
-                case "not-embedded":
-                    return div({ class: "alert alert-warning py-2 flex-col items-start" },
-                        span({ class: "font-semibold" }, t("status.notEmbeddedTitle")),
-                        span({ class: "text-xs" }, t("status.notEmbedded")));
-                case "failed":
-                    return div({ class: "alert alert-error py-2 flex-col items-start" },
-                        span({ class: "font-semibold" }, t("status.failedTitle")),
-                        span({ class: "text-xs break-words" }, s.statusMessage.val || ""));
-                default:
-                    return div();
-            }
-        };
-    }
-
-    function errorBanner() {
-        return () => s.error.val
-            ? div({ class: "alert alert-error py-2 text-xs break-words" }, s.error.val)
-            : div();
-    }
 }
 
 /**
@@ -75,7 +52,7 @@ function analysesSummary(plugin) {
         h3({ class: "font-semibold" }, t("jobs.title")),
         () => {
             const jobs = s.jobs.val;
-            const running = jobs.filter(job => RUNNING_STATUSES.has(job.status)).length;
+            const running = jobs.filter(job => statusGroup(job) === "running").length;
             const shown = plugin.visibleJobIds().length;
             return p({ class: "text-xs opacity-60" },
                 jobs.length

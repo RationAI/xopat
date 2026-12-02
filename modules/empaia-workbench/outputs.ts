@@ -394,3 +394,28 @@ export function soleAnnotationOutput(
     const spec = annotationOutputs[0];
     return { key: spec.key, label: spec.name?.trim() || spec.key };
 }
+
+// ── pixel map names ─────────────────────────────────────────────────────────
+
+/**
+ * A pixel map's name, told apart from same-named maps by when it was made.
+ *
+ * Every run of an app writes its maps under the same EAD name, so two runs on a
+ * slide give two layers (or two picker entries) both called "tumor map". The
+ * creation time is the one difference the user can relate to; the id prefix is
+ * the fallback when the record carries no time.
+ */
+export function pixelmapDisplayName(
+    map: { id?: unknown; name?: string; created_at?: number | null } | undefined,
+    maps: Array<{ id?: unknown; name?: string } | undefined> = [],
+    fallback = "",
+): string {
+    if (!map) return fallback;
+    const name = map.name || String(map.id ?? "") || fallback;
+    const twins = maps.filter(other => other && (other.name || String(other.id ?? "")) === name).length;
+    if (twins < 2) return name;
+    const when = typeof map.created_at === "number" && Number.isFinite(map.created_at)
+        ? new Date(map.created_at * 1000).toLocaleString([], { dateStyle: "short", timeStyle: "short" })
+        : String(map.id ?? "").slice(0, 8);
+    return when ? `${name} · ${when}` : name;
+}

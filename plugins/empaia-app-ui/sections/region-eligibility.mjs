@@ -49,7 +49,7 @@
  * exactly the inversion that produced the bug. Locked-ness is then reported as an
  * *attribute* (`lockedBy`), not as a refusal.
  *
- * @param {any} object a fabric annotation
+ * @param {any} object an annotation view (`workbench.annotationView`)
  * @param {RegionContext} ctx
  * @returns {RegionVerdict}
  */

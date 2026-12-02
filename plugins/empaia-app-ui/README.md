@@ -31,7 +31,8 @@ Two surfaces, split by how often they are used:
 | Examination | App, case and examination ids from the scope record. |
 | Slides | Every slide in the examination, with stain / tissue / block. Click opens it in the focused viewer. |
 | Mode | `standalone` ⇄ `preprocessing`, when the app declares both. Shows why an app cannot be driven from here (mixed single/multi inputs, nested collections, duplicate input types, no supported region type). |
-| Regions of interest | Start drawing, list what has been drawn, select what to analyse, run. |
+| Analysis inputs | Only when the app needs more than the slide and a region: one control per parameter, class, pixel map, list or further region (`sections/input-form.mjs`, state in `app-inputs.mjs`). Missing values are listed quietly ("Still needed: …") and marked only after Run is pressed. A pixel map with one candidate is pre-filled; maps sharing a name show their time. A further region is drawn with the app's shape and the user's own tool comes back afterwards. An app with no region input runs from here. |
+| Regions of interest | Start drawing, list what has been drawn, select what to analyse, run. A region larger than `areaWarningMp` (module, default 25 MP) is not run straight from the quick tool. |
 | Analyses | One line — how many exist, how many are running, how many are shown — and the way into the analyses window. |
 
 ## What the analyses window does
@@ -45,6 +46,10 @@ Two surfaces, split by how often they are used:
 | Row | **One line**: eye, short id, relative time, runtime (or live percent), a warning icon carrying the failure text as its tooltip, and the status badge. Scanning twenty runs is reading down a column, not scrolling past twenty cards. |
 | Detail | Expand one analysis for everything else, laid out as **one meta row** — what it produced (as chips) on the left, run / stop / delete on the right — preceded by the progress bar and full messages when there are any, and followed only by sections that have content: the primitives table, and the channel / colour-map / inversion controls for its pixel maps. One analysis at a time. |
 | Navigate | The annotations chip is a button while that analysis is **shown**: it frames its output in the viewport — the annotation itself when there is one, the union bounding box when there are several. Hidden analyses render it as a plain chip, since there would be nothing on screen to go to. |
+| Status | Validation-aware everywhere (badge, filter, search, "newest", running badge): a completed run whose output validation failed is a failure, one still validating is running. |
+| Banners | The session status and the last error also show inside the window — errors from its own buttons used to land in the panel only. |
+| Finished runs | A toast per run that ends while the tab watches it, coloured by its status, with **Open** (expands it here) and **Show regions** (frames the regions it used). |
+| Pixel maps | Channels and legends use the class *names*; the selected channel survives a refresh; class maps offer **All channels**. |
 
 Past 200 matching rows the list stops rendering and says so — the search box is
 the right tool at that point, not scrolling.
@@ -197,8 +202,9 @@ is what sent this surface back for rework.
 ### The selection *is* the region set
 
 There is no tick-box list in this panel. What the analysis acts on is what is
-selected on the **canvas**, read through `getSelectedAnnotations()` and mirrored
-into `state.selection` from a broadcast `annotation-selection-changed`.
+selected on the **canvas**, read through the annotation layer's `selectedIds()` and
+mirrored into `state.selection` from the engine's `annotation-selection-changed`
+(filtered to the viewer this panel describes).
 
 That is not a cosmetic change. A panel-only selection was invisible to a user
 working on the slide, so selecting two regions, right-clicking and asking to
@@ -333,3 +339,14 @@ on the module.
 The plugin deliberately does **not** `requires` any auth module: the workbench
 module declares an auth *context* and whichever broker owns it supplies the
 mechanism (AGENTS.md §7).
+
+## Annotation engine
+
+Written against the WebGL annotation engine through the workbench
+(`workbench.getAnnotations()`, `annotationView(id)`, `annotationViewsOfPreset(...)`).
+Regions are kept as plain views keyed by the engine's id (unique on the page).
+The quick-ROI tool (`quick-roi-mode.mjs`) is the engine's built-in drawing tool of
+the app's ROI shape registered under its own id with `registerTool`; a region drawn
+with it is recognised by `annotation-drawn`'s `tool`. Context-menu targets are the
+ids the engine's selection resolver hands every provider. The deprecated fabric
+engine is not supported.

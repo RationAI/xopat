@@ -81,7 +81,8 @@
         "noneUsable": "None of the selected regions can be analysed.",
         "notStoredCount": "{{count}} region(s) could not be stored in the workbench.",
         "createJobRoi": "Create job ROI",
-        "notAccepted": "Regions are stored, but this analysis cannot take them as input."
+        "notAccepted": "Regions are stored, but this analysis cannot take them as input.",
+        "large": "This region is {{width}} × {{height}} px ({{mp}} MP), larger than {{limit}} MP, so it was not analysed straight away. Run it from the panel if you mean to — it may take long."
     },
     "jobs": {
         "title": "Analyses",
@@ -165,7 +166,14 @@
             "standalone": "run",
             "preprocessing": "pre",
             "postprocessing": "post"
-        }
+        },
+        "pollFailed": "The analyses list stopped updating because the workbench did not answer. Any action starts it again.",
+        "noInputsToFocus": "This analysis has no regions on the slide to go to.",
+        "actionFailed": "That did not work.",
+        "finished": "Analysis {{id}} finished.",
+        "finishedFailed": "Analysis {{id}} {{status}}.",
+        "openAnalysis": "Open",
+        "focusInputs": "Show regions"
     },
     "results": {
         "title": "Results",
@@ -192,7 +200,8 @@
             "validating": "Output is still being checked",
             "validatingHint": "The workbench is validating what this analysis wrote. Its results appear once that finishes.",
             "namedPending": "{{name}}: not available yet",
-            "namedNone": "{{name}}: none"
+            "namedNone": "{{name}}: none",
+            "running": "Still running — results appear when it finishes."
         },
         "inputs": {
             "regions": "{{count}} input regions",
@@ -241,7 +250,8 @@
             "cool": "Cool",
             "grayscale": "Grayscale",
             "redblue": "Red–Blue"
-        }
+        },
+        "allChannels": "All channels"
     },
     "selection": {
         "title": "Selected on the slide",
@@ -259,5 +269,45 @@
         "addFailed": "The regions could not be added to the staged run.",
         "runFailed": "The staged run could not be started.",
         "discardFailed": "The staged run could not be discarded."
+    },
+    "input": {
+        "title": "Analysis inputs",
+        "hint": "Besides the selected region, this analysis needs the values below.",
+        "hintNoRegion": "This analysis needs no region. Fill in the values below and run it.",
+        "regionClassOf": "Class of {{name}}",
+        "regionClass": "Class",
+        "type": {
+            "integer": "whole number",
+            "float": "number",
+            "bool": "yes / no",
+            "string": "text",
+            "class": "class",
+            "wsi": "slide",
+            "collection": "list",
+            "continuous_pixelmap": "continuous map",
+            "discrete_pixelmap": "discrete map",
+            "nominal_pixelmap": "class map",
+            "rectangle": "rectangle",
+            "polygon": "polygon",
+            "circle": "circle",
+            "point": "point",
+            "line": "line",
+            "arrow": "arrow"
+        },
+        "choose": "Choose…",
+        "true": "Yes",
+        "false": "No",
+        "noMaps": "No map of this kind exists for this slide yet. Run the analysis that produces it first.",
+        "removeItem": "Remove",
+        "addItem": "Add",
+        "draw": "Draw {{type}}",
+        "redraw": "Draw again",
+        "drawCancel": "Cancel drawing",
+        "saving": "Saving…",
+        "focusRegion": "Show this region",
+        "regionReady": "Region ready",
+        "stillNeeded": "Still needed: {{names}}",
+        "run": "Run analysis",
+        "missingToast": "{{count}} analysis input(s) still need a value. They are marked in the panel."
     }
 }
