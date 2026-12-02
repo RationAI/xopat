@@ -392,3 +392,34 @@ export const activationClustersConfig = {
     },
   },
 };
+
+/**
+ * The notebook sessions as the docs embed them.
+ *
+ * `tutorial` picks how the session's tutorial starts:
+ *  - "offer" (default): as in the notebooks — on load, behind the
+ *    "Show me / Skip" dialog;
+ *  - "now": right away, no dialog (the page's restart button: the click
+ *    already was the consent);
+ *  - "off": only in the viewer's tutorials menu.
+ * The navigator is hidden and the side panels open regardless of what the
+ * reader's browser remembers, like the other visualization showcases.
+ *
+ * @param {object} config notebook session
+ * @param {{tutorial?: "offer"|"now"|"off"}} [options]
+ */
+export const embedded = (config, {tutorial = 'offer'} = {}) => {
+  const copy = JSON.parse(JSON.stringify(config));
+  copy.params = {...copy.params, ui: {...copy.params?.ui, navigator: false, sideMenuTabs: true}};
+  for (const entry of copy.plugins?.['extra-tutorials']?.data || []) {
+    entry.attach = true;
+    if (tutorial === 'off') {
+      delete entry.runDelay;
+      delete entry.confirm;
+    } else if (tutorial === 'now') {
+      delete entry.confirm;
+      entry.runDelay = entry.runDelay || 600;
+    }
+  }
+  return copy;
+};

@@ -876,6 +876,7 @@ const PUBLIC_HOSTS = new Set([
     "localhost", "127.0.0.1", "0.0.0.0", "::1", "__ORIGIN__",
     "llm.ai.e-infra.cz",                            // CERIT OpenAI-compatible endpoint, public
     "proxy.imaging.datacommons.cancer.gov",         // NCI Imaging Data Commons, public, no credentials
+    "rationai-vis.ics.muni.cz",                     // public demo wsi-service behind the docs Showcases
     "api.github.com", "github.com",
     "accounts.google.com", "www.googleapis.com", "oauth2.googleapis.com",
     "downloads.openmicroscopy.org",

@@ -1,0 +1,42 @@
+---
+title: Shader Gallery
+sidebar_label: Shader gallery
+---
+
+import DemoCards, {DemoCard} from '@site/src/components/DemoCards';
+import {shaderGallery} from '@site/src/data/visualizationShowcases';
+
+# Shader Gallery
+
+A shader decides how data become colour. The right one depends on what the data
+are: a probability map wants a different rendering than a signed importance map,
+and some shaders analyse the slide itself rather than a model output. The
+examples below run on the same H&amp;E slide and its model outputs; each shows one
+shader with as few settings as possible, so the session doubles as a template.
+
+<DemoCards deployment="visualization">
+  {shaderGallery.map((demo) => (
+    <DemoCard key={demo.key} id={demo.key} title={demo.title} group={demo.group} config={demo.config}>
+      <p>{demo.blurb}</p>
+    </DemoCard>
+  ))}
+</DemoCards>
+
+## Choosing a shader
+
+| Your data | Try |
+|---|---|
+| One probability or score per pixel | **Heatmap**; **Edge** to see only the boundary; **Pattern map** to keep the tissue readable |
+| Signed values (importance, difference) | **Bipolar heatmap** |
+| Values that fall into classes or bands | **Colormap** |
+| The slide itself | **Sobel** (edges), **Stain separation** (H&amp;E deconvolution) |
+| A reference for size and position | **Grid** |
+
+Every shader also takes the [common options](./visualization-common-options)
+(opacity, locked controls, gamma, channels, blending). The full, always-current
+list of shader types and their parameters is part of the session schema — see
+`visualization.getSchema()["x-shaderCatalog"]` or the `/scheme` page of a
+running viewer.
+
+Click **View session configuration** under the viewer to copy a session; it
+needs no plugin on your own server.

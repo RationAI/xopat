@@ -1,0 +1,54 @@
+---
+title: Common Layer Options
+sidebar_label: Common options
+---
+
+import DemoCards, {DemoCard} from '@site/src/components/DemoCards';
+import {commonOptions} from '@site/src/data/visualizationShowcases';
+
+# Common Layer Options
+
+Every visualization layer is a **shader** that turns data into colour on top of
+the slide. Whatever the shader type, a few options work the same way: how
+transparent the layer is, which of its controls the reader may change and how,
+and how the data are pre-processed before the shader reads them. Learn these
+once and they apply to every shader in the [shader gallery](./visualization-shaders).
+
+Pick an example to load it into the viewer. The **Layers** panel on the right
+shows the controls each session leaves to the reader.
+
+<DemoCards deployment="visualization">
+  {commonOptions.map((demo) => (
+    <DemoCard key={demo.key} id={demo.key} title={demo.title} group={demo.group} config={demo.config}>
+      <p>{demo.blurb}</p>
+    </DemoCard>
+  ))}
+</DemoCards>
+
+## What to set
+
+A layer is one entry of a visualization's `shaders` map. Its `params` take
+either a **plain value**, which sets the control's starting value, or a full
+**control definition** with a `type`, which replaces the control itself:
+
+```json
+"params": {
+  "opacity": 0.35,
+  "color": "#ff00ff",
+  "threshold": {"type": "range", "default": 30, "min": 1, "max": 100, "step": 1, "interactive": false}
+}
+```
+
+| Option | What it does |
+|---|---|
+| `opacity` | Starting opacity of the layer, `0`–`1`. |
+| `interactive: false` | Inside a control definition: keep the value, hide the control. |
+| `type` | Inside a control definition: which widget renders it (`range`, `range_input`, `color`, `bool`, `select`, …). |
+| `use_gamma` | Gamma applied to the data before the shader reads them (`value^(1/gamma)`): above `1` lifts faint values, below `1` suppresses them. |
+| `use_channel_base0` | Which channel of a multi-channel file the layer reads. |
+| `use_mode`, `use_blend` | How the layer composes with the layers below (`show`, `blend`, `clip`; blend functions such as `multiply`). |
+
+Ranges are the shader's own: the heatmap threshold, for example, is a
+percentage (`1`–`100`), not a `0`–`1` fraction.
+
+Layers are part of the core viewer: these sessions need no plugin on your own server.

@@ -27,9 +27,23 @@ export const byokChatConfig = {
     // disablePluginsUi / ui.globalMenu:false here the way the shader demos do).
     bypassCache: true,
     notificationsPosition: 'top',
+    // The chat is what this demo is about: keep the right-side dock (where the
+    // chat lives) open and docked, and the viewer's own side panels (layers,
+    // annotations) collapsed, whatever the reader's browser remembers.
+    ui: {globalMenu: true, globalMenuMode: 'docked', sideMenuTabs: {'*': false}},
   },
-  data: [SLIDE],
+  // The prediction heatmap gives the assistant a layer to work with
+  // ("set the prediction layer opacity to 30 %" on the page).
+  data: [SLIDE, 'Projects/demo/summer-school-coolab/heatmap_mask_precomputed.tiff'],
   background: [{dataReference: 0, visualizationIndex: 0}],
+  visualizations: [
+    {
+      name: 'Model prediction',
+      shaders: {
+        prediction: {name: 'Model prediction', type: 'heatmap', dataReferences: [1], params: {opacity: 0.6}},
+      },
+    },
+  ],
   plugins: {
     // Enable the chat plugin for this session. Its provider(s) still come from
     // the server; an empty-apiKey provider is what turns it into BYOK.
@@ -58,8 +72,8 @@ export const byokChatConfig = {
                 'whole-slide image. Pan with drag, zoom with the wheel.',
             },
             {
-              'click #viewer-container-menu-b-chat':
-                'Open the <b>AI chat</b> tab in the right-side dock.',
+              'next #viewer-container-menu-b-chat':
+                'The <b>AI chat</b> lives in the right-side dock — it is open already.',
             },
             {
               'next #viewer-container-menu-c-chat':

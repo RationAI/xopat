@@ -23,15 +23,27 @@ const sidebars = {
     {
       type: 'category',
       label: 'Showcases',
-      // Landing page for now; concrete showcase pages will be added under
-      // generated/showcases/ (mirror new entries in scripts/lib/manifest.mjs).
+      // Hand-authored site pages (docs/*.mdx): the overview links them with
+      // cards, which repo markdown cannot do.
+      // Every live demo runs in its own deployment of the demo instance
+      // (env/parts/demo/showcases.json), so demos never load each other's plugins.
       items: [
-        'generated/showcases/overview',
-        'summer-school-demo',
-        'visualization-flexibility',
-        'generated/showcases/demo-data',
-        'dev-setup-playground',
+        'showcases',
+        {
+          type: 'category',
+          label: 'Visualization',
+          items: [
+            'visualization-common-options',
+            'visualization-shaders',
+            'summer-school-demo',
+            'visualization-flexibility',
+          ],
+        },
+        'annotations-demo',
+        'dicom-demo',
         'byok-chat-demo',
+        'dev-setup-playground',
+        'generated/showcases/demo-data',
       ],
     },
     {

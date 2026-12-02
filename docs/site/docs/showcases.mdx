@@ -1,0 +1,60 @@
+---
+title: Showcases
+sidebar_label: Overview
+slug: /generated/showcases/overview
+---
+
+import ShowcaseCards from '@site/src/components/ShowcaseCards';
+
+# Showcases
+
+xOpat is server-agnostic and assembled from configuration, plugins, and modules,
+so the *same* viewer can be set up in very different ways. The showcases are
+live examples you can try right here in the browser: each runs on the public
+demo instance, and under every viewer **View session configuration** shows the
+session behind it, ready to copy into your own setup.
+
+<ShowcaseCards
+  items={[
+    {
+      to: '/visualization-common-options',
+      title: 'Visualization',
+      text: 'Layers and shaders over a whole-slide image: common options, a shader gallery and the summer-school explainability demos.',
+    },
+    {
+      to: '/annotations-demo',
+      title: 'Annotations',
+      text: 'Outline regions, sort them into classes, measure them and export the result.',
+    },
+    {
+      to: '/dicom-demo',
+      title: 'DICOM',
+      text: 'Whole-slide images and their segmentations straight from a public DICOMweb server.',
+    },
+    {
+      to: '/byok-chat-demo',
+      title: 'AI assistant',
+      text: 'Chat about the slide with your own provider key, and let the assistant drive the viewer.',
+    },
+    {
+      to: '/dev-setup-playground',
+      title: 'Developer Setup',
+      text: 'Write a session by hand in the live editor and launch the viewer with it.',
+    },
+  ]}
+/>
+
+Some showcases need data or services the public demo cannot host. They say so on
+the page and show how to run them locally instead —
+[Visualization Flexibility](./visualization-flexibility.mdx) is one.
+
+## Where to next
+
+- Run the viewer yourself: [Quick Start](./generated/getting-started/quick-start.md).
+- Host it for others, with your own image server and configuration: the
+  [Deployment overview](./generated/deployment/overview.md), and the
+  [`env/`](https://github.com/RationAI/xopat/tree/master/env) directory for
+  ready-made configuration fragments (DICOM, chat assistants, IO sinks,
+  authentication, and more).
+- Have a setup worth showcasing? [Open an issue](https://github.com/RationAI/xopat/issues)
+  or contribute one.

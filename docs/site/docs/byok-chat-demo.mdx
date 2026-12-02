@@ -1,12 +1,13 @@
 ---
-title: BYOK AI Chat Demo
-sidebar_label: BYOK AI Chat
+title: AI Assistant
+sidebar_label: AI assistant
 ---
 
 import DemoFrame from '@site/src/components/DemoFrame';
 import {byokChatConfig} from '@site/src/data/byokChatDemo';
+import {scriptingPrompts} from '@site/src/data/featureShowcases';
 
-# Bring-Your-Own-Key AI Chat
+# AI Assistant
 
 xOpat ships an AI assistant that can **see the current slide and drive the
 viewer** — describe tissue, jump to a region, list annotations — through the
@@ -20,17 +21,11 @@ safe scripting API. It runs in one of two key modes:
   through the viewer's proxy — never baked into the session or seen by other
   users.
 
-The demo below runs in **BYOK** mode: it opens a slide, enables the chat plugin,
-and launches a short guided tour showing where to paste your key.
+The demo below runs in **BYOK** mode: it opens a slide with a prediction layer,
+enables the chat plugin, and launches a short guided tour showing where to paste
+your key.
 
-:::info Requires a BYOK provider on the demo server
-The session enables the chat plugin, but the provider list comes from the
-server. This demo assumes the deployment registers a chat provider with an empty
-`apiKey` (and `requiresLogin: false`). If the remote viewer has not been updated
-with such a provider yet, the chat tab still opens but shows no model to pick.
-:::
-
-<DemoFrame config={byokChatConfig} height="640px" scale={0.75} />
+<DemoFrame config={byokChatConfig} deployment="scripting" height="640px" scale={0.75} />
 
 ## Add your key — step by step
 
@@ -40,14 +35,35 @@ with such a provider yet, the chat tab still opens but shows no model to pick.
 3. **Paste your key.** Use that link, or open **Plugins ▸ Chat provider keys**
    from the top app bar. Enter your key and save.
 4. **Chat.** The input unlocks once a key is stored. Ask *“Describe what you see
-   on this slide”*, or tell it to zoom to a region — it drives the viewer for
-   you.
+   on this slide”*, or try one of the prompts below.
 
 Your key never leaves the browser except as an upstream call to the model
 provider through the viewer proxy. Clearing it (same panel) removes it
 immediately.
 
-## Enabling it in your own session
+## Things to ask
+
+Modules and plugins publish **namespaces** to the scripting API — move the
+viewer, change a layer, draw an annotation — and the
+assistant writes and runs a short script against them under a permission check.
+
+<div className="overflow-x-auto">
+  <table>
+    <thead>
+      <tr><th>Prompt</th><th>Namespace</th></tr>
+    </thead>
+    <tbody>
+      {scriptingPrompts.map((p) => (
+        <tr key={p.prompt}>
+          <td><i>“{p.prompt}”</i></td>
+          <td><code>{p.namespace}</code></td>
+        </tr>
+      ))}
+    </tbody>
+  </table>
+</div>
+
+## What to set
 
 BYOK is a **server** decision — you register the provider with an empty key —
 plus a **session** that turns the plugin on. The session side is just:
@@ -62,12 +78,17 @@ plus a **session** that turns the plugin on. The session side is just:
 }
 ```
 
-Expand **View session configuration** under the viewer above for the full demo
+Click **View session configuration** under the viewer above for the full demo
 JSON (it adds the guided tour via the `extra-tutorials` plugin). Swap
 `chat-openai-compatible` for `chat-openai` or `chat-anthropic` to match whichever
 provider your deployment registers. On the server, leave that provider's
 `apiKey` empty to make it BYOK — see the chat plugin READMEs for the
-`providerDefaults` block.
+`providerDefaults` block. Ready-made env fragments: `env/parts/chat/byok.json`
+(users bring keys) or a server-held key such as
+`env/parts/chat/anthropic-server-key.json`.
+
+What the assistant may touch is the user's choice in the chat's **Consent &amp;
+settings** dialog; namespaces that expose patient data stay off unless granted.
 
 For authoring sessions interactively, see the
 [Developer Setup Playground](./dev-setup-playground); for shader-focused
