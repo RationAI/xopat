@@ -67,6 +67,7 @@ ring is the entire portability problem.
 | parent / overlay | tile payload | split |
 |---|---|---|
 | xOpat default, DZI | `rasterBlob` from a plain URL | works |
+| WSI-Service jpeg/png (`rationai-wsi-tile-source`, opts in via `supportsRegionCompositing`) | `rasterBlob` from a plain URL | works |
 | webtiff multi-channel TIFF | `gpuTextureSet`, synthetic tile ids | refused |
 | DICOM WSI / derived SEG, PMAP / radiology | WADO-RS, `gpuTextureSet` | refused |
 | MVT vector tiles (`rationai-wsi-tile-source`, `demo-vector-layers`) | `vector-mesh` from `.pbf` | refused |
@@ -80,7 +81,10 @@ the source still uses the base `downloadTileStart` rather than from a list of id
 both when the parent source is instantiated (covers a session authored straight into a split) and
 up front in `setVirtualizationMode` (covers the runtime toggle, while the un-split slide is still
 on screen). A source that overrides the download path but does serve plain image URLs opts in
-with `supportsRegionCompositing = true`.
+with `supportsRegionCompositing = true` — a getter when the verdict depends on runtime state
+(WSI-Service: raster transfer, not multiplex, not MVT). A session opened straight into a split of
+a refused parent shows the same warning once per parent slide and logs the reason on
+`core.virtual-region`; the tiles' own failure message carries the reason too.
 
 ### Follow-ups that remove the constraint
 
@@ -189,6 +193,14 @@ The slide-switcher shows children in `sidebyside`, the parent otherwise — neve
 > split across regions — the native object list is the supported virtual wire format. The per-item
 > CRUD/live-sync path (`defineResource("annotation")`) is **not** yet coordinate-translated;
 > live-collaboration writes would carry region-local coords. Both are follow-ups.
+
+> **`annotations-gl`** (the WebGL engine) needs none of the translation above: its store is
+> always in parent-global pixels and a region is only a *view* whose matrix includes the crop
+> origin (`modules/annotations-gl/src/region-views.ts`). In `sidebyside` it merges/demuxes the one
+> parent bundle by centre (`split-io.ts`); in `overlaid` it attributes each annotation to the
+> region containing its centre and draws one pass per region — no workspace selection is needed,
+> a gesture works in the region it starts in. Its per-item CRUD therefore carries global
+> coordinates, and every format (not just native) round-trips. See its README → *Split slides*.
 
 ### `overlaid` — annotations via WORKSPACES
 Overlaid stacks N regions on **one** fabric canvas, so "which region does this annotation belong to"
