@@ -11,7 +11,10 @@
 // The MLflow credential lives **server-side only**, under
 // `server.secure.proxies.<alias>.headers.Authorization`. See README.md.
 
-import { makeMlflowSink, normalizeTarget, type MlflowSinkConfig, type MlflowSessionTarget } from "./mlflow-sink-factory";
+import {
+    makeMlflowSink, normalizeTarget, OPT_IN_TARGET_PLACEHOLDER_NAMES,
+    type MlflowSinkConfig, type MlflowSessionTarget,
+} from "./mlflow-sink-factory";
 import { BUILT_IN_TEMPLATES, TEMPLATE_DESCRIPTIONS, type MlflowMapper } from "./templates";
 
 const HARDCODED_DEFAULTS: MlflowSinkConfig = {
@@ -177,7 +180,7 @@ class IOMlflowSink extends XOpatModuleSingleton {
                 // applies the operator's gate. Never read the raw session payload.
                 const raw = pipeline.sessionSinkConfig("mlflow")?.target;
                 if (raw != null) {
-                    this._target = normalizeTarget(raw, this._optInPlaceholders());
+                    this._target = normalizeTarget(raw, OPT_IN_TARGET_PLACEHOLDER_NAMES);
                     this._targetRejected = !this._target;
                     // The value may name a case or patient; say THAT it was rejected, not what it was.
                     if (!this._target) log()?.warn("invalid params.ioSinks.mlflow.target (expected {experiment, run?, artifact?} with plain names); dispatches will be refused");
@@ -228,25 +231,21 @@ class IOMlflowSink extends XOpatModuleSingleton {
     /**
      * Normalize an untrusted target without applying it (throws when invalid), so
      * a caller can show the user exactly what will be set before setting it.
+     *
+     * Validation here is SYNTAX only: an opt-in token (`{slideName}` …) passes,
+     * because whether it is honoured depends on the dispatch's own config — a
+     * binding may opt in where the deployment default does not. Each dispatch
+     * re-checks against its config and refuses (`W_MLFLOW_NO_TARGET`) when that
+     * config lacks the opt-in. Checking against the deployment default here made
+     * a binding-only opt-in unreachable and refused every binding's dispatches.
      */
     validateTarget(target: unknown): MlflowSessionTarget {
-        const normalized = normalizeTarget(target, this._optInPlaceholders());
+        const normalized = normalizeTarget(target, OPT_IN_TARGET_PLACEHOLDER_NAMES);
         if (!normalized) {
             throw new Error("setTarget: `experiment` is required, `run` and `artifact` optional; names may use only " +
                 "letters, digits, space and . _ - / : plus {placeholders}, at most 250 characters");
         }
         return normalized;
-    }
-
-    /**
-     * The operator's `allowUnsafeTargetPlaceholders` from the deployment-default
-     * layers (trusted config only). Input is validated against these; each
-     * dispatch re-checks against its own (per-binding) config.
-     */
-    private _optInPlaceholders(): string[] | undefined {
-        if (!this._pipeline) return undefined;
-        const extra = this._composeOptions(this._pipeline).allowUnsafeTargetPlaceholders;
-        return Array.isArray(extra) ? extra : undefined;
     }
 
     /** Forget the session target. With `sessionTarget: "required"` the sink then declines. */

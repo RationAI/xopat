@@ -173,9 +173,9 @@ export function registerActionsScriptingApi(getModule: () => any): void {
                 examples: [
                     "Count annotations per class as a top-bar button: `await actions.proposeAction({ id: 'count-per-class', " +
                     "label: 'Count by class', icon: 'ph-chart-bar', placements: [{ surface: 'quick', pinned: true }], " +
-                    "script: \"const names = Object.fromEntries((await annotationsRead.getPresets()).map(p => [p.presetID, " +
-                    "p.meta?.category?.value || p.presetID])); const counts = {}; for (const a of await annotationsRead.getAnnotations()) " +
-                    "{ const k = names[a.presetID] || 'unassigned'; counts[k] = (counts[k] || 0) + 1; } return counts;\" })`",
+                    "script: \"const counts = {}; for (const p of await annotationsRead.getPresets()) { " +
+                    "const n = await annotationsRead.count({ presetId: p.presetId }); if (n) counts[p.name || p.presetId] = n; } " +
+                    "return counts;\" })`",
                 ],
             },
         };

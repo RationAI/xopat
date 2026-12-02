@@ -1889,21 +1889,30 @@ class Recorder extends XOpatModuleSingleton implements RecorderModule {
         }
     }
 
+    /**
+     * The annotation filters of whichever annotation engine runs. The WebGL engine
+     * (`annotations`; `annotations-gl` before the engine rename) reads filters
+     * recorded under the fabric engine too (`presetName`, `factoryType`, …), so
+     * old recordings replay unchanged. The deprecated fabric engine is asked
+     * directly when it is the deployment's engine.
+     */
     private _getAnnotationsModule(): {
         getAnnotationFilters?: () => RecorderAnnotationFilter[];
         setAnnotationFilters?: (filters: RecorderAnnotationFilter[]) => void;
         clearAnnotationFilters?: () => void;
     } | null {
         try {
-            return (window as Window & {
-                OSDAnnotations?: {
-                    instance(): {
-                        getAnnotationFilters?: () => RecorderAnnotationFilter[];
-                        setAnnotationFilters?: (filters: RecorderAnnotationFilter[]) => void;
-                        clearAnnotationFilters?: () => void;
-                    };
+            const w = window as any;
+            const gl = ["annotations", "annotations-gl"].map(id => w.singletonModule?.(id))
+                .find(m => m && typeof m.layerFor === "function" && m.active !== false);
+            if (gl) {
+                return {
+                    getAnnotationFilters: () => gl.getFilters(),
+                    setAnnotationFilters: (filters) => gl.setFilters(filters),
+                    clearAnnotationFilters: () => gl.clearFilters(),
                 };
-            }).OSDAnnotations?.instance?.() || null;
+            }
+            return w.OSDAnnotations?.engine === "fabric" ? (w.OSDAnnotations.instance?.() || null) : null;
         } catch (_error) {
             return null;
         }
@@ -1965,6 +1974,7 @@ class Recorder extends XOpatModuleSingleton implements RecorderModule {
             id: filter.id,
             type: filter.type,
             values: Array.isArray(filter.values) ? [...filter.values] : undefined,
+            ...(filter.mode ? {mode: filter.mode} : {}),
             rect: filter.rect
                 ? {
                     x: filter.rect.x,
