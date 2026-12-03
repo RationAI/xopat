@@ -89,6 +89,9 @@
     "delete": "Smazat",
     "selectAll": "Vybrat vše",
     "selectAllInLayer": "Vybrat vše v této vrstvě",
+    "plane": "Ohnisková rovina",
+    "planeOnlyThis": "Jen v této rovině ({{plane}})",
+    "planeAll": "Ve všech rovinách",
     "deselect": "Zrušit výběr",
     "moveToLayer": "Přesunout do vrstvy",
     "moveSelectionToLayer": "Přesunout anotace ({{count}}) do vrstvy",
@@ -257,6 +260,8 @@
     },
     "densityHint": "Co kreslit tam, kde jsou anotace příliš malé a je jich příliš mnoho na rozlišení. Vybrané anotace se kreslí vždy.",
     "measurementLabels": "Zobrazit měření u všech anotací",
+    "ghostOtherPlanes": "Zobrazit anotace jiných ohniskových rovin zeslabeně",
+    "ghostOtherPlanesHint": "U z-stacku jsou anotace z jiných rovin skryté, pokud není zapnuto.",
     "measurementLabelsHint": "U každé anotace ukáže její plochu nebo délku. Skryje se, pokud je v záběru více než {{count}} anotací s popiskem."
   },
   "snapping": {

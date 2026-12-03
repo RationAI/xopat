@@ -200,15 +200,21 @@ export class PresetRegistry extends Emitter {
         return this.update(id, {meta});
     }
 
-    /** False when the class does not exist or a persistence guard refused. */
-    remove(id: string): boolean {
+    /**
+     * False when the class does not exist or a persistence guard refused.
+     * `bookkeeping`: take back a class that came in implicitly (`upsert`, an
+     * import) — like its arrival, the removal skips the persistence hooks, so no
+     * destination is asked to delete a class it never received.
+     */
+    remove(id: string, options: {bookkeeping?: boolean} = {}): boolean {
         const p = this._byId.get(id);
         if (!p || p.removed) return false;
         const before = this._record(p);
-        if (this.hooks.guard?.("delete", before) === false) return false;
+        const hooked = !options.bookkeeping;
+        if (hooked && this.hooks.guard?.("delete", before) === false) return false;
         p.removed = true;
         this._changed();
-        this.hooks.mirror?.("delete", before, before);
+        if (hooked) this.hooks.mirror?.("delete", before, before);
         return true;
     }
 

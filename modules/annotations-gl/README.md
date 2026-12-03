@@ -668,6 +668,50 @@ Interactive edits, creation, deletion and property changes are undoable through
 (imports, generation, clearing) are applied without an undo entry, because an
 undo snapshot of millions of records does not fit in memory.
 
+## Focal planes (z-stack)
+
+On a slide with a z-stack (`src/ZSTACK.md`), an annotation carries `zRange: [first, last]`
+(plane indices of the viewer's depth axis, inclusive); absent means *every plane*, which is
+what all data written before has, so nothing needs migrating.
+
+- **Drawing** pins a new annotation to the plane in view; so does `annotationsWrite.create`
+  unless it passes `zRange` (`null` = every plane). `layer.setZRange(ids, range | null)`
+  re-scopes (one undo step); the plugin offers it as *Focal plane* in the right-click menu.
+- **Off-plane** annotations are hidden and not pickable. With the setting
+  `zOffPlane: "ghost"` they are drawn faded instead (still not pickable).
+- **Cost.** The plane range is a texel of a per-slot `RGBA16UI` feature texture
+  (8 B per annotation, shared with the region index below). Changing the plane writes one
+  uniform — no geometry, buffer or texel is touched, whatever the annotation count. Chunks
+  are still culled in 2D: off-plane geometry is submitted and dropped in the vertex shader.
+- **Files.** Native writes `zRange` on the object, GeoJSON in `properties.zRange`, QuPath as
+  its `geometry.plane.z` (one plane: a range keeps its first). A `{type: "plane", values}`
+  filter keeps annotations on any of the listed planes.
+
+## Split slides (virtual regions)
+
+When the core shows one slide as cropped regions (`src/VIRTUAL_VIEWPORTS_SPLIT.md`), the
+store keeps **parent-global** pixels, exactly as on the un-split slide. A region is only a
+*view* through a core region frame (`viewer.regionFrames`, adapted in `src/region-views.ts`):
+its matrix is the region's own image→screen transform composed with the translation by its
+crop origin (and the mirror OSD applies to pixels only, for a flipped region). Rendering,
+picking, tools, IO and the scripting API therefore all stay in one coordinate system, and a
+file saved while split opens unchanged on the un-split slide. Attribution and the region under
+the pointer are the core's answers too, so every element placing things on a split slide agrees.
+
+Interaction is **upright on screen**: under a rotated region (or viewport rotation) a dragged
+rectangle, ellipse or selection box stays axis-aligned on screen and is stored rotated in the
+image (`angle` in its params), not tilted along the region's axes. `readRegion` takes global
+pixels and renders them from the region that holds them.
+
+- **`overlaid`** (regions stacked in one viewer): each annotation is attributed to the region
+  containing its bbox centre; the renderer draws one pass per region, each only over the chunks
+  overlapping that region and only that region's annotations. A gesture stays in the region it
+  was pressed in. Annotations whose centre is in no region are not shown (but are kept).
+- **`sidebyside`** (one viewer per region, one parent bundle): export merges every region
+  viewer's annotations; import is split by centre and each viewer claims its share once its
+  crop is known. Anything not yet claimed is exported with the rest (`src/split-io.ts`).
+- Without a split there is one view and none of this costs anything.
+
 ## Crowded views (density handling)
 
 Below `lodPx` an annotation draws as a dot of constant screen size, and a marker
@@ -769,7 +813,8 @@ EMPAIA Annotation Service model. None of it is built.
   and a GPU range filter: colour 100k cells by score, threshold with a slider.
 
 **Model**
-- Focal plane / time / channel scope per annotation (today an annotation shows on every plane).
+- Time / channel scope per annotation (focal planes are done, see *Focal planes*); true 3D
+  annotations (volumes) — `zRange` is already an interval for that reason.
 - Zoom range per annotation (`npp_viewing`).
 - Hierarchy: parent ROI ↔ results, nested collections, `find({within: id})`.
 - Per-annotation order beyond one render chunk.

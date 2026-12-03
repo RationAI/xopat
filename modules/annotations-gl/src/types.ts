@@ -129,6 +129,12 @@ export interface AnnotationRecord {
     order?: number;
     /** Original kind of an annotation imported as plain geometry (see `kinds.ts`). */
     foreign?: {kind: string; params?: Record<string, number | string>};
+    /**
+     * Focal planes the annotation lives on, `[first, last]` inclusive, as plane
+     * indices of the viewer's z-stack (see `src/ZSTACK.md`). Absent = every plane.
+     * An interval, so a future true-3D annotation is the same range plus depth.
+     */
+    zRange?: [number, number];
 }
 
 export interface PresetRecord {

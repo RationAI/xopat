@@ -104,6 +104,13 @@ export interface LayerRecords {
     setFlags(ids: number[], flags: {locked?: boolean; private?: boolean; readOnly?: boolean}, options?: MutationOptions): number[];
     /** Move annotations to an annotation layer. False when layers are off or the layer is unknown. */
     setLayer(ids: number[], layerId: string, options?: MutationOptions): boolean;
+    /**
+     * Pin annotations to focal planes `[first, last]` of the viewer's z-stack;
+     * `null` = every plane (one undo step). See `zRange` on the record.
+     */
+    setZRange(ids: number[], range: [number, number] | null, options?: MutationOptions): boolean;
+    /** Current focal plane of the viewer's z-stack, or -1 when it has none. */
+    currentPlane(): number;
     /** Restack within the annotation layer (saved with the data, undoable). False when nothing moved. */
     moveOrder(ids: number[], where: "up" | "down" | "front" | "back", options?: {history?: boolean}): boolean;
     /** Add a comment (undoable); the author defaults to the current user. */

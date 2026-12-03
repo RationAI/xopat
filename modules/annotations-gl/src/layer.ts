@@ -15,7 +15,7 @@ import {GroupRegistry, LayerRegistry} from "./presets";
 import type {PresetRegistry} from "./presets";
 import {boxQuery, hitTest, regionQuery} from "./hit-test";
 import type {Region} from "./hit-test";
-import {applyGeometry, flagsOf, geometryOf, insertRecord, normalizeRecord, recordOf} from "./records";
+import {applyGeometry, flagsOf, geometryOf, insertRecord, normalizeRecord, recordOf, zRangeOf} from "./records";
 import {PROPS} from "./props";
 import {maskToRings} from "./brush";
 import {brushEngine, splitIslands} from "./brush-engine";
@@ -35,7 +35,11 @@ import type {ToolRegistry} from "./tool-registry";
 import type {Style, StyleRegistry} from "./styles";
 import type {ChangeSource, GuardRegistry} from "./guards";
 import type {AnnotationSync} from "./sync";
-import {Extra} from "./gl/renderer";
+import {Extra, NO_REGION} from "./gl/renderer";
+import type {ViewPass} from "./gl/renderer";
+import {attributeBox, isSplit, regionViewsOf, splitParentOf, viewAt, viewMatrix} from "./region-views";
+import type {RegionView} from "./region-views";
+import {Z_ALL} from "./store";
 import {Suppress, isWithheld, planDensity} from "./density";
 import type {DensityPlan} from "./density";
 import type {LabelProviders, LabelValue, Metrics} from "./labels";
@@ -78,7 +82,17 @@ export interface FilterValues {
     groups: FilterValue[];
 }
 
-export interface LayerSettings extends RenderSettings {
+/**
+ * The renderer's own tuning (frame build budget, GPU memory budget): deployment
+ * config read from `include.json`/ENV, never a display setting — another
+ * renderer would have different knobs or none. Kept out of `LayerSettings`, so
+ * the public settings describe only what the user sees. @internal
+ */
+export type RenderTuningKey = "buildBudgetMs" | "gpuBudgetBytes";
+export type RenderTuning = Pick<RenderSettings, RenderTuningKey>;
+
+/** Display and interaction settings shared by every viewer (`module.settings`, `updateSettings`). */
+export interface LayerSettings extends Omit<RenderSettings, RenderTuningKey> {
     brushPx: number;
     /** The boolean behind the brush and the area tools: `"vector"` (default) or `"raster"`. See `brush-engine.ts`. */
     brushEngine?: "vector" | "raster";
@@ -98,7 +112,15 @@ export interface LayerSettings extends RenderSettings {
     showLabels: boolean;
     /** Comment slot of the toolbar pill and the comment mark of value pills. */
     commentsEnabled: boolean;
+    /**
+     * Annotations pinned to other focal planes of a z-stack: `"hide"` (default)
+     * or `"ghost"` (drawn faded, not pickable).
+     */
+    zOffPlane?: "hide" | "ghost";
 }
+
+/** Opacity factor of an off-plane annotation in `"ghost"` mode. */
+const Z_GHOST_ALPHA = 0.25;
 
 /** Events a layer raises on the module (see README, "Events"). */
 export type LayerEventName = "annotation-create" | "annotation-delete" | "annotation-update"
@@ -144,7 +166,7 @@ export interface AnnotationFilter {
 /** What a layer needs from the module (no import of the module class itself). */
 export interface LayerHost {
     readonly presets: PresetRegistry;
-    readonly settings: LayerSettings;
+    readonly settings: LayerSettings & RenderTuning;
     readonly chunkCapacity: number;
     readonly labelProviders: LabelProviders;
     readonly pillSlots: PillSlots;
@@ -177,6 +199,8 @@ export interface LayerHost {
     readonly interactive: boolean;
     t(key: string, opts?: any): string;
     onLayerChanged(layer: GLAnnotationLayer, kind: string): void;
+    /** The layer's region views changed (a split slide opened, or its crop became known). */
+    onRegionViewsChanged?(layer: GLAnnotationLayer): void;
     markDirty(viewer: any): void;
     log(level: "warn" | "error", ...args: any[]): void;
 }
@@ -256,6 +280,14 @@ export class GLAnnotationLayer implements AnnotationLayer {
     private _tracker: any = null;
     private readonly _handlers: [string, (e: any) => void][] = [];
     private _lastView: ScreenView | null = null;
+    /** What annotations are seen through: one view, or one per region of a split slide (`region-views.ts`). */
+    private _views: RegionView[] = [];
+    private _viewsKey = "";
+    /** Screen view per entry of `_views`, this frame. */
+    private _screenViews: (ScreenView | null)[] = [];
+    /** The view the pointer works in: picked under the pointer, held for a whole gesture. */
+    private _activeView = 0;
+    private _viewLocked = false;
     private _hoverPending: Pt | null | undefined = undefined;
     private _offPresets: (() => void) | null = null;
     private readonly _offs: (() => void)[] = [];
@@ -362,6 +394,7 @@ export class GLAnnotationLayer implements AnnotationLayer {
         st.on("added", slots => {
             this.chunks.insert(slots);
             this.renderer.markSlots(slots);
+            if (this.split) this._attributeRegions(slots);
             for (const s of slots) {
                 if (st.type[s] === Shape.TEXT) this._textSlots.add(s);
                 if (st.group[s] && this.groups.hidden[st.group[s]]) this.renderer.setTransient(s, Flag.FILTERED, true);
@@ -396,6 +429,7 @@ export class GLAnnotationLayer implements AnnotationLayer {
         st.on("updated", slots => {
             this.chunks.update(slots, true);
             this.renderer.markSlots(slots);
+            if (this.split) this._attributeRegions(slots);
             for (const s of slots) {
                 if (st.type[s] === Shape.TEXT) this._textSlots.add(s); else this._textSlots.delete(s);
                 this._labelCache.delete(s);
@@ -425,6 +459,7 @@ export class GLAnnotationLayer implements AnnotationLayer {
             this.renderer.transient.fill(0);
             this.renderer.style.fill(0);
             this.renderer.extra.fill(0);
+            this.renderer.region.fill(NO_REGION);
             this._styleCount.fill(0);
             this._hidden.clear();
             this._highlight = -1;
@@ -453,7 +488,9 @@ export class GLAnnotationLayer implements AnnotationLayer {
         this._on("update-viewport", () => this.render());
         this._on("resize", () => this.requestRender());
         // A new slide may bring another scale, hence other units.
-        this._on("open", () => { this._labelCache.clear(); this.requestRender(); });
+        this._on("open", () => { this._labelCache.clear(); this._syncPlane(); this.requestRender(); });
+        // The focal plane is a uniform: switching it touches no geometry (see renderer.ts).
+        this._on("z-depth-changed", () => this._syncPlane());
         this._on("canvas-press", e => {
             this._gestureHeld = false;
             this._pressAt = null;
@@ -472,7 +509,10 @@ export class GLAnnotationLayer implements AnnotationLayer {
             this._button = "primary";
             this._secondaryDraw = false;
             this._pressAt = e.position ? {x: e.position.x, y: e.position.y} : null;
+            // A gesture stays in the region it started in.
+            this._viewLocked = false;
             const p = this._toImage(e.position);
+            this._viewLocked = this.split;
             this._pressed = !!p && this._tool.onPress(p, e);
             // A tool that holds the slide still does so for the whole gesture,
             // whether or not it has a use for this particular press.
@@ -502,9 +542,10 @@ export class GLAnnotationLayer implements AnnotationLayer {
         }, GESTURE_GATE_PRIORITY);
         this._on("canvas-release", e => {
             this._pillPressed = false;
-            if (!this._pressed) return;
+            if (!this._pressed) { this._viewLocked = false; return; }
             this._pressed = false;
             const p = this._toImage(e.position);
+            this._viewLocked = false;
             if (p) this._tool.onRelease(p, e);
         });
         this._on("canvas-click", e => {
@@ -645,20 +686,54 @@ export class GLAnnotationLayer implements AnnotationLayer {
         return this.viewer.scalebar?.getReferencedTiledImage?.() || this.viewer.world?.getItemAt?.(0);
     }
 
-    /** image px → viewer CSS px affine, from three image points (handles rotation). */
-    private _matrix(): number[] | null {
-        const ti = this._referenceImage();
-        const OSD = (globalThis as any).OpenSeadragon;
-        if (!ti || !OSD) return null;
-        const px = (x: number, y: number) =>
-            this.viewer.viewport.pixelFromPoint(ti.imageToViewportCoordinates(new OSD.Point(x, y)), true);
-        const o = px(0, 0), bx = px(1, 0), by = px(0, 1);
-        const m = [bx.x - o.x, bx.y - o.y, by.x - o.x, by.y - o.y, o.x, o.y];
-        return m.every(Number.isFinite) ? m : null;
+    /**
+     * Re-read the views (a handful of world items: cheap enough per frame, and it
+     * follows a split, a reopen or a region whose size arrived late without any
+     * event wiring). A changed set re-attributes annotations to regions.
+     */
+    private _syncViews() {
+        const views = regionViewsOf(this.viewer);
+        const key = views.map(v => v.rect ? `${v.index}:${v.rect.minX},${v.rect.minY},${v.rect.maxX},${v.rect.maxY}` : "-").join("|");
+        this._views = views;
+        if (key === this._viewsKey) return;
+        this._viewsKey = key;
+        if (this._activeView >= views.length) this._activeView = 0;
+        this._attributeRegions(this.store.slots());
+        this.host.onRegionViewsChanged?.(this);
     }
 
-    view(): ScreenView | null {
-        const m = this._matrix();
+    /**
+     * The parent slide's id when this viewer shows split regions of it (also
+     * before the crop is known), else null.
+     */
+    splitParent(): string | null {
+        return this._views[0]?.parentId ?? splitParentOf(this.viewer);
+    }
+
+    /** Whether the slide is shown split into regions. */
+    get split(): boolean {
+        return isSplit(this._views);
+    }
+
+    /** The views annotations are shown through (parent-global coordinates). */
+    regionViews(): readonly RegionView[] {
+        return this._views;
+    }
+
+    private _attributeRegions(slots: Iterable<number>) {
+        const split = isSplit(this._views), bb = this.store.bbox, r = this.renderer;
+        // One region per viewer (`sidebyside`): everything this viewer holds is its region's.
+        if (split && this._views.length === 1) {
+            for (const s of slots) r.setRegion(s, this._views[0].index);
+            return;
+        }
+        for (const s of slots) {
+            const b = s * 4;
+            r.setRegion(s, split ? attributeBox(this.viewer, bb[b], bb[b + 1], bb[b + 2], bb[b + 3]) : NO_REGION);
+        }
+    }
+
+    private _screenView(m: number[] | null): ScreenView | null {
         if (!m) return null;
         return {
             m, scale: Math.hypot(m[0], m[1]),
@@ -667,14 +742,118 @@ export class GLAnnotationLayer implements AnnotationLayer {
         };
     }
 
+    /** The screen view of the view the pointer works in (the only one when not split). */
+    view(): ScreenView | null {
+        this._syncViews();
+        this._screenViews = this._views.map(v => this._screenView(viewMatrix(this.viewer, v)));
+        return this._screenViews[this._activeView] ?? this._screenViews.find(Boolean) ?? null;
+    }
+
+    /** Image box the overlay covers: every region's on a split slide. */
+    private _overlayBounds(v: ScreenView, marginPx: number) {
+        const one = (sv: ScreenView) => GLRenderer.viewBounds({matrix: sv.m, cssW: sv.cssW, cssH: sv.cssH, dpr: sv.dpr}, marginPx);
+        if (this._screenViews.length < 2) return one(v);
+        let out: Bounds | null = null;
+        for (const sv of this._screenViews) {
+            const b = sv && one(sv);
+            if (!b) continue;
+            out = out ? {minX: Math.min(out.minX, b.minX), minY: Math.min(out.minY, b.minY),
+                maxX: Math.max(out.maxX, b.maxX), maxY: Math.max(out.maxY, b.maxY)} : b;
+        }
+        return out;
+    }
+
+    /** Screen view an annotation is drawn through: its region's on a split slide. */
+    private _viewOfSlot(slot: number, fallback: ScreenView): ScreenView {
+        if (this._screenViews.length < 2) return fallback;
+        const r = this.renderer.region[slot];
+        const i = this._views.findIndex(v => v.index === r);
+        return (i >= 0 && this._screenViews[i]) || fallback;
+    }
+
+    /** Region index the pointer works in, or -1 when the slide is not split. */
+    private _activeRegion(): number {
+        return this.split ? this._views[this._activeView]?.index ?? -1 : -1;
+    }
+
+    /** On a split slide, make the view under a screen point the active one. */
+    private _pickView(pos: any) {
+        if (!pos || !this.split || this._viewLocked) return;
+        const hit = viewAt(this.viewer, this._views, pos.x, pos.y);
+        if (!hit) return;
+        const i = this._views.indexOf(hit.view);
+        if (i !== this._activeView) {
+            this._activeView = i;
+            this._lastView = this._screenViews[i] ?? this._lastView;
+        }
+    }
+
     private _toImage(pos: any): Pt | null {
-        const v = this._lastView ?? this.view();
+        if (!this._lastView) this._lastView = this.view();
+        this._pickView(pos);
+        const v = this._lastView;
         if (!v || !pos) return null;
         const [a, b, c, d, e, f] = v.m;
         const det = a * d - b * c;
         if (!det) return null;
         const X = pos.x - e, Y = pos.y - f;
         return {x: (d * X - c * Y) / det, y: (-b * X + a * Y) / det};
+    }
+
+    /** Image (parent-global) box → OSD viewport rectangle, through the view that shows it. */
+    private _viewportRect(b: Bounds): any {
+        const OSD = (globalThis as any).OpenSeadragon;
+        if (!OSD) return null;
+        this._syncViews();
+        const r = attributeBox(this.viewer, b.minX, b.minY, b.maxX, b.maxY);
+        const view = this._views.find(v => v.index === r) ?? this._views[this._activeView] ?? this._views[0];
+        const m = view && viewMatrix(this.viewer, view);
+        if (!m) return null;
+        // Through the region's screen matrix, so its offset, rotation and flip all count.
+        let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+        for (const [x, y] of [[b.minX, b.minY], [b.maxX, b.minY], [b.maxX, b.maxY], [b.minX, b.maxY]]) {
+            const p = this.viewer.viewport.pointFromPixel(new OSD.Point(m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]), true);
+            minX = Math.min(minX, p.x); maxX = Math.max(maxX, p.x);
+            minY = Math.min(minY, p.y); maxY = Math.max(maxY, p.y);
+        }
+        return new OSD.Rect(minX, minY, maxX - minX, maxY - minY);
+    }
+
+    // ================================================================ focal plane (z-stack)
+
+    /** Current focal plane of the viewer's z-stack, or -1 when it has none. */
+    currentPlane(): number {
+        const r = this.viewer.__depthController?.getRange?.();
+        return r && r.count > 1 && Number.isInteger(r.index) ? r.index : -1;
+    }
+
+    private _syncPlane() {
+        const z = this.currentPlane();
+        if (this.renderer.zPlane === z) return;
+        this.renderer.zPlane = z;
+        // Every chunk's drawable count (density) changes with the plane.
+        for (const c of this.chunks.chunks) c.drawn = -1;
+        // Nothing hidden by the plane may stay selected or hovered.
+        if (z >= 0) {
+            const off = Array.from(this._selection).filter(s => !this._onPlane(s));
+            if (off.length) this.select(off, "remove", false);
+            if (this._hover >= 0 && !this._onPlane(this._hover)) this.setHover(-1);
+        }
+        this.requestRender();
+    }
+
+    /** Whether an annotation is on the current focal plane (always, without a z-stack). */
+    private _onPlane(slot: number): boolean {
+        const z = this.renderer.zPlane;
+        if (z < 0) return true;
+        const a = this.store.zMin[slot];
+        return a === Z_ALL || (z >= a && z <= this.store.zMax[slot]);
+    }
+
+    /** The plane range a new annotation gets: the current plane, or every plane without a z-stack. */
+    private _newZRange(): [number, number] | undefined {
+        const z = this.currentPlane();
+        return z >= 0 ? [z, z] : undefined;
     }
 
     /** Image point under a client (page) position, through this layer's transform. */
@@ -686,6 +865,9 @@ export class GLAnnotationLayer implements AnnotationLayer {
     /** Image size of the referenced slide, when known. */
     imageSize(): {w: number; h: number} | null {
         const ti = this._referenceImage();
+        // A region's own size is a crop: annotations live in the parent slide's pixels.
+        const parent = ti?.source?.getParentId?.() ? ti.source.getParentDimensions?.() : null;
+        if (parent && parent.x > 0 && parent.y > 0) return {w: parent.x, h: parent.y};
         const d = ti?.source?.dimensions;
         return d && d.x > 0 && d.y > 0 ? {w: d.x, h: d.y} : null;
     }
@@ -718,7 +900,16 @@ export class GLAnnotationLayer implements AnnotationLayer {
             this.renderer.draw({matrix: [0, 0, 0, 0, 0, 0], cssW: 1, cssH: 1, dpr: 1});
             return;
         }
+        this.renderer.zGhost = this.host.settings.zOffPlane === "ghost" ? Z_GHOST_ALPHA : 0;
         const view: ViewState = {matrix: v.m, cssW: v.cssW, cssH: v.cssH, dpr: v.dpr};
+        if (this.split) {
+            const passes: ViewPass[] = [];
+            this._views.forEach((rv, i) => {
+                const sv = this._screenViews[i];
+                if (sv && rv.rect) passes.push({matrix: sv.m, region: rv.index, rect: rv.rect});
+            });
+            view.passes = passes;
+        }
         this._density = this._planDensity(v, view);
         this.renderer.draw(view, this._density, this._density ? this._markedChunks() : null);
         if (ctx) {
@@ -732,7 +923,7 @@ export class GLAnnotationLayer implements AnnotationLayer {
     private _drawOverlay(ctx: CanvasRenderingContext2D, v: ScreenView) {
         const s = this.host.settings;
         // Text annotations (their glyphs are not GPU geometry).
-        const vb = GLRenderer.viewBounds({matrix: v.m, cssW: v.cssW, cssH: v.cssH, dpr: v.dpr}, 64);
+        const vb = this._overlayBounds(v, 64);
         if (vb && this._textSlots.size) {
             let n = 0;
             for (const slot of this._textSlots) {
@@ -742,7 +933,7 @@ export class GLAnnotationLayer implements AnnotationLayer {
                 if (bb[b + 2] < vb.minX || bb[b] > vb.maxX || bb[b + 3] < vb.minY || bb[b + 1] > vb.maxY) continue;
                 const rec = recordOf(this.store, this.host.presets, this.layers, slot, this.groups);
                 if (!rec) continue;
-                drawText(ctx, v, rec, this._color(rec.presetId));
+                drawText(ctx, this._viewOfSlot(slot, v), rec, this._color(rec.presetId));
                 n++;
             }
         }
@@ -757,16 +948,20 @@ export class GLAnnotationLayer implements AnnotationLayer {
                 dashed: !!rec.private || !!st?.dash,
             };
         };
-        for (const rec of this._ghosts.values()) drawRecord(ctx, v, rec, style(rec, this._isSelectedId(rec.id)));
+        const viewOf = (rec: AnnotationRecord) => {
+            const slot = rec.id === undefined ? -1 : this.store.slotOf(rec.id);
+            return slot >= 0 ? this._viewOfSlot(slot, v) : v;
+        };
+        for (const rec of this._ghosts.values()) drawRecord(ctx, viewOf(rec), rec, style(rec, this._isSelectedId(rec.id)));
         if (this._editing) {
             const many = this._editing.size > 2000;
             for (const rec of this._editing.values()) {
                 if (many) {
                     const b = rec.rings[0];
                     if (!b?.length) continue;
-                    drawRecord(ctx, v, {...rec, type: Shape.POLYLINE, rings: [b.slice(0, 4)]}, style(rec, true));
+                    drawRecord(ctx, viewOf(rec), {...rec, type: Shape.POLYLINE, rings: [b.slice(0, 4)]}, style(rec, true));
                 } else {
-                    drawRecord(ctx, v, rec, style(rec, true));
+                    drawRecord(ctx, viewOf(rec), rec, style(rec, true));
                 }
             }
         }
@@ -861,7 +1056,7 @@ export class GLAnnotationLayer implements AnnotationLayer {
     private _drawValuePills(ctx: CanvasRenderingContext2D, v: ScreenView, primary: number, alpha: number) {
         const s = this.host.settings;
         const max = s.labelMaxCount;
-        const vb = GLRenderer.viewBounds({matrix: v.m, cssW: v.cssW, cssH: v.cssH, dpr: v.dpr}, 0);
+        const vb = this._overlayBounds(v, 0);
         if (!vb || !(v.scale > 0) || max <= 0) return;
         const st = this.store, bb = st.bbox;
         const minImg = s.labelMinPx / v.scale;
@@ -897,7 +1092,7 @@ export class GLAnnotationLayer implements AnnotationLayer {
             const bmp = this._pills.get(doc, text, this._tintOfSlot(slot), commented, v.dpr);
             if (!bmp) continue;
             const b = slot * 4;
-            const [cx, cy] = toScreen(v, (bb[b] + bb[b + 2]) / 2, (bb[b + 1] + bb[b + 3]) / 2);
+            const [cx, cy] = toScreen(this._viewOfSlot(slot, v), (bb[b] + bb[b + 2]) / 2, (bb[b + 1] + bb[b + 3]) / 2);
             // A point's pill sits above its marker instead of covering it.
             drawPillBitmap(ctx, bmp, cx, isMarkerCode(st.type[slot]) ? cy - s.pointPx - bmp.h / 2 - 2 : cy, v.dpr);
         }
@@ -923,9 +1118,10 @@ export class GLAnnotationLayer implements AnnotationLayer {
         if (!layout.zones.length) return;
         // Top-middle of the annotation's box as seen on screen (the view may be rotated).
         const b = this.store.bounds(slot);
+        const sv = this._viewOfSlot(slot, v);
         let minX = Infinity, maxX = -Infinity, minY = Infinity;
         for (const [ix, iy] of [[b.minX, b.minY], [b.maxX, b.minY], [b.maxX, b.maxY], [b.minX, b.maxY]]) {
-            const [sx, sy] = toScreen(v, ix, iy);
+            const [sx, sy] = toScreen(sv, ix, iy);
             if (sx < minX) minX = sx;
             if (sx > maxX) maxX = sx;
             if (sy < minY) minY = sy;
@@ -1041,8 +1237,15 @@ export class GLAnnotationLayer implements AnnotationLayer {
         if (t & Flag.FILTERED) return false;
         if ((t & Flag.HIDDEN) && !(committed && this._pendingReveal.get(this.store.idOf(slot)) === true)) return false;
         if (this.host.presets.byIndex(this.store.preset[slot])?.visible === false) return false;
+        if (!this._onPlane(slot)) return false;
         const l = this.layers.byIndex(this.store.layer[slot]);
         return !l || (l.visible && !l.removed);
+    }
+
+    /** On a split slide the pointer reaches only annotations of the region it works in. */
+    private _inActiveRegion(slot: number): boolean {
+        const r = this._activeRegion();
+        return r < 0 || this.renderer.region[slot] === r;
     }
 
     // ================================================================ density
@@ -1098,7 +1301,7 @@ export class GLAnnotationLayer implements AnnotationLayer {
 
     /** Drawable and not withheld by density handling: what the pointer can reach. */
     private _pickable(slot: number): boolean {
-        if (!this._drawable(slot, true)) return false;
+        if (!this._drawable(slot, true) || !this._inActiveRegion(slot)) return false;
         const plan = this._density;
         if (!plan || this._selection.has(slot)) return true;
         const c = this.chunks.chunkOf(slot);
@@ -1184,6 +1387,7 @@ export class GLAnnotationLayer implements AnnotationLayer {
         st.setPreset(slot, this.host.presets.indexFor(rec.presetId || undefined));
         st.setLayer(slot, this.layers.indexFor(rec.layerId));
         st.setGroup(slot, this.groups.indexFor(rec.group));
+        st.setZ(slot, rec.zRange ?? null);
         const f = flagsOf(rec);
         for (const bit of [Flag.PRIVATE, Flag.LOCKED, Flag.READ_ONLY]) st.setFlag(slot, bit, (f & bit) !== 0);
         if (st.explicitOrder(slot) !== rec.order) {
@@ -1417,7 +1621,7 @@ export class GLAnnotationLayer implements AnnotationLayer {
 
     /** Select the visible annotations lying entirely within the region. Returns their slots. */
     selectInRegion(region: Region, mode: "replace" | "add" | "remove", fromCanvas = true): number[] {
-        const hits = regionQuery(this.store, this.chunks, region, s => this._drawable(s));
+        const hits = regionQuery(this.store, this.chunks, region, s => this._drawable(s) && this._inActiveRegion(s));
         this.select(hits, mode, fromCanvas);
         return hits;
     }
@@ -1521,6 +1725,8 @@ export class GLAnnotationLayer implements AnnotationLayer {
         const user = (globalThis as any).XOpatUser?.instance?.();
         const full = normalizeRecord({
             ...rec, id, presetId, layerId: layer.id, created: Date.now(), props: o.props,
+            // Drawn on a focal plane: it belongs to that plane (re-scope with `setZRange`).
+            zRange: this._newZRange(),
             author: user?.id ? {id: user.id, name: user.name} : undefined,
         });
         if (!full || !geometryOf(full)) return -1;
@@ -1836,6 +2042,7 @@ export class GLAnnotationLayer implements AnnotationLayer {
         if (!t || !v) return;
         const p: any = this.recordOf(t.slot)?.params;
         if (!p) return;
+        v = this._viewOfSlot(t.slot, v);
         const [x, y] = toScreen(v, p.x, p.y);
         t.editor.place(x, y, p.fontSize * v.scale);
     }
@@ -2231,6 +2438,7 @@ export class GLAnnotationLayer implements AnnotationLayer {
             layerId: this.layers.byIndex(st.layer[slot])?.id,
             author: ex?.author,
             bbox: st.bounds(slot),
+            zRange: st.zRange(slot) ?? undefined,
         };
     }
 
@@ -2292,7 +2500,29 @@ export class GLAnnotationLayer implements AnnotationLayer {
     readRegion(options: Record<string, unknown>): Promise<{width: number; height: number; data: Uint8ClampedArray; isComplete: boolean; stalled: boolean; scale: number}> {
         const api = this._pixelApi("region");
         if (!api?.renderRegionPixels) return Promise.reject(new Error("The visualization API is not available."));
-        return api.renderRegionPixels({...options, pixelFormat: "typed"});
+        return api.renderRegionPixels({...options, ...this._localRegion(options.region), pixelFormat: "typed"});
+    }
+
+    /**
+     * A global (parent-pixel) region → what the core render takes: the pixels of
+     * one world item. On a split slide that is the region holding the box centre,
+     * cropped and, when mirrored, flipped. Nothing to change otherwise.
+     */
+    private _localRegion(region: unknown): {region?: unknown; refIndex?: number} {
+        const r = region as {x?: number; y?: number; width?: number; height?: number} | undefined;
+        if (!this.split || !r || typeof r !== "object" || !(Number(r.width) > 0) || !(Number(r.height) > 0)) return {};
+        const x = Number(r.x) || 0, y = Number(r.y) || 0, w = Number(r.width), h = Number(r.height);
+        const idx = attributeBox(this.viewer, x, y, x + w, y + h);
+        const view = this._views.find(v => v.index === idx);
+        const rect = view?.rect;
+        if (!view || !rect) return {};
+        const world = this.viewer.world;
+        let refIndex = -1;
+        for (let i = 0, n = world?.getItemCount?.() ?? 0; i < n; i++) if (world.getItemAt(i) === view.ti) { refIndex = i; break; }
+        if (refIndex < 0) return {};
+        let lx = x - rect.minX;
+        if (typeof view.ti.getFlip === "function" && view.ti.getFlip() === true) lx = (rect.maxX - rect.minX) - lx - w;
+        return {region: {x: lx, y: y - rect.minY, width: w, height: h}, refIndex};
     }
 
     snap(x: number, y: number, radiusPx = this.host.settings.snapPx): {x: number; y: number; id: number} | null {
@@ -2549,18 +2779,16 @@ export class GLAnnotationLayer implements AnnotationLayer {
                 ? {minX: Math.min(r.x, r.x + r.width), minY: Math.min(r.y, r.y + r.height),
                     maxX: Math.max(r.x, r.x + r.width), maxY: Math.max(r.y, r.y + r.height)}
                 : null;
-        const ti = this._referenceImage();
-        if (!b || !ti) return;
+        if (!b) return;
         if (options.zoom === false) {
-            const OSD = (globalThis as any).OpenSeadragon;
-            if (!OSD) return;
-            this.viewer.viewport.panTo(ti.imageToViewportCoordinates(new OSD.Point((b.minX + b.maxX) / 2, (b.minY + b.maxY) / 2)));
+            const rect = this._viewportRect(b);
+            if (rect) this.viewer.viewport.panTo(rect.getCenter());
             return;
         }
         const factor = typeof options.padding === "number" && options.padding >= 0 ? options.padding : 0.5;
         const pad = Math.max(b.maxX - b.minX, b.maxY - b.minY) * factor + 20;
-        const rect = ti.imageToViewportRectangle(b.minX - pad, b.minY - pad, b.maxX - b.minX + 2 * pad, b.maxY - b.minY + 2 * pad);
-        this.viewer.viewport.fitBoundsWithConstraints(rect);
+        const rect = this._viewportRect({minX: b.minX - pad, minY: b.minY - pad, maxX: b.maxX + pad, maxY: b.maxY + pad});
+        if (rect) this.viewer.viewport.fitBoundsWithConstraints(rect);
     }
 
     // ================================================================ measurements + labels
@@ -2790,6 +3018,23 @@ export class GLAnnotationLayer implements AnnotationLayer {
     setLayer(ids: number[], layerId: string, options: {history?: boolean; source?: ChangeSource} = {}): boolean {
         if (!this.layers.enabled || !this.layers.byId(layerId)) return false;
         this.updateMany(ids, r => ({...r, layerId}), {...options, label: "layer"});
+        return true;
+    }
+
+    /**
+     * Pin annotations to focal planes `[first, last]` of the z-stack, or with
+     * `null` show them on every plane (one undo step). The range is clamped to
+     * the stack when the viewer has one. False when the range is invalid.
+     */
+    setZRange(ids: number[], range: [number, number] | null, options: {history?: boolean; source?: ChangeSource} = {}): boolean {
+        let z: [number, number] | undefined;
+        if (range !== null) {
+            z = zRangeOf(range);
+            if (!z) return false;
+            const count = this.viewer.__depthController?.getRange?.()?.count;
+            if (Number.isInteger(count) && count > 0) z = [Math.min(z[0], count - 1), Math.min(z[1], count - 1)];
+        }
+        this.updateMany(ids, r => ({...r, zRange: z}), {...options, label: "plane"});
         return true;
     }
 
@@ -3322,6 +3567,10 @@ export class GLAnnotationLayer implements AnnotationLayer {
         const lIdx = this.layers.ensureActive().index;
         const st = this.store;
         st.ensureCapacity(st.used + n);
+        // Like drawn ones, generated annotations belong to the plane in view. Written
+        // straight into the columns: the batch defers "added", whose listeners read them.
+        const plane = this._newZRange();
+        const from = st.used;
         st.batch(() => {
             for (let i = 0; i < n; i++) {
                 const cx = rnd() * size.w, cy = rnd() * size.h;
@@ -3342,6 +3591,10 @@ export class GLAnnotationLayer implements AnnotationLayer {
                     }
                     st.add({type: Shape.POLYGON, rings: [ring]}, pIdx, lIdx, 0);
                 }
+            }
+            if (plane) {
+                st.zMin.fill(plane[0], from, st.used);
+                st.zMax.fill(plane[1], from, st.used);
             }
         });
     }

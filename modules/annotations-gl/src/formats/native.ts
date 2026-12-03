@@ -104,6 +104,7 @@ export function decodeNative(data: unknown): DecodeResult {
             label: obj.label,
             sessionID: obj.sessionID,
             foreign,
+            zRange: obj.zRange,
             // Custom properties sit on the object itself, like the fabric module writes them.
             props: obj,
             // …and whatever no owner on this page declared is carried, not lost.
@@ -185,6 +186,7 @@ export function encodeNativeObject(rec: AnnotationRecord, ctx: EncodeContext): R
     if (rec.private) o.private = true;
     if (rec.locked) o.locked = true;
     if (rec.readOnly) o.readOnly = true;
+    if (rec.zRange) o.zRange = [rec.zRange[0], rec.zRange[1]];
     const persisted = PROPS.persisted(rec.props);
     if (persisted) for (const [k, v] of Object.entries(persisted)) if (!(k in o)) o[k] = v;
     if (rec.carry) for (const [k, v] of Object.entries(rec.carry)) if (!(k in o)) o[k] = v;

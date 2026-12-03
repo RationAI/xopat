@@ -5,7 +5,7 @@
  * `properties.xopatParams` so they round-trip without fitting.
  */
 import {normalizeColor, sanitizeMeta} from "../presets";
-import {normalizeRecord, sanitizeComments} from "../records";
+import {normalizeRecord, sanitizeComments, zRangeOfPlane} from "../records";
 import {isFiniteRing} from "../geometry";
 import type {AnnotationRecord, GLAnnotationModel, LayerRecord, PresetRecord, ShapeCode} from "../types";
 import {Shape} from "../types";
@@ -76,6 +76,7 @@ export function encodeGeoJSON(model: GLAnnotationModel, withPresets = true): str
         if (rec.private) props.private = true;
         if (rec.locked) props.locked = true;
         if (rec.readOnly) props.readOnly = true;
+        if (rec.zRange) props.zRange = [rec.zRange[0], rec.zRange[1]];
         const persisted = PROPS.persisted(rec.props);
         if (persisted) for (const [k, v] of Object.entries(persisted)) if (!(k in props)) props[k] = v;
         features.push({type: "Feature", geometry, properties: props});
@@ -207,7 +208,8 @@ export function decodeGeoJSON(data: unknown): DecodeResult {
             meta: props.meta, label: props.label,
             private: props.private === true, locked: props.locked === true || props.isLocked === true,
             readOnly: props.readOnly === true,
-            // Custom properties sit among the feature properties.
+            // A QuPath-style single plane is read too (see qupath.ts).
+            zRange: props.zRange ?? zRangeOfPlane(f.geometry?.plane ?? f.plane ?? props.plane),
             props,
         };
         const xp = props.xopatParams && typeof props.xopatParams === "object" ? props.xopatParams : undefined;

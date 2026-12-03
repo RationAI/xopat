@@ -5,6 +5,8 @@
  */
 import { test, expect, stubDocument } from "@xopat/test-harness";
 import { makeBuilder } from "./build-helper.mjs";
+// The core's region frames (`viewer.regionFrames`), as the loader attaches them.
+const { RegionFrames } = await import("../../../../src/classes/app/viewer-region-frames.ts");
 
 const { buildFrom, cleanup } = makeBuilder("pixel-tools");
 // Assigned, not defaulted: a suite earlier in this worker may have left a manually
@@ -87,6 +89,7 @@ function makeLayer({ shaders = ["bg", "heat"] } = {}) {
         world: { getItemAt: () => ({ imageToViewportCoordinates: p => p }) },
         drawer: { renderer: { getShaderLayerOrder: () => shaders, getShaderLayerConfig: id => ({ name: `Layer ${id}`, visible: 1 }) } },
     };
+    viewer.regionFrames = new RegionFrames(viewer);
     const notes = [];
     const presets = new m.PresetRegistry();
     const tumor = presets.create("#ff0000", "Tumor");

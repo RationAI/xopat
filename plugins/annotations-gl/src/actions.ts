@@ -149,6 +149,16 @@ export class AnnotationActions {
                 {title: this.t("context.bringToFront"), icon: "ph-arrow-line-up", action: () => { if (this.withinLimit(ids.length)) layer.moveOrder(ids, "front"); }},
                 {title: this.t("context.sendToBack"), icon: "ph-arrow-line-down", action: () => { if (this.withinLimit(ids.length)) layer.moveOrder(ids, "back"); }},
             );
+            const plane = layer.currentPlane();
+            if (plane >= 0) {
+                // On a z-stack: pin to the plane in view, or show on every plane.
+                items.push({title: this.t("context.plane"), icon: "ph-stack-simple", children: [
+                    {title: this.t("context.planeOnlyThis", {plane: plane + 1}), icon: "ph-square-half-bottom",
+                        action: () => { if (this.withinLimit(ids.length)) layer.setZRange(ids, [plane, plane], {source: "user"}); }},
+                    {title: this.t("context.planeAll"), icon: "ph-stack",
+                        action: () => { if (this.withinLimit(ids.length)) layer.setZRange(ids, null, {source: "user"}); }},
+                ]});
+            }
             const lock = this._lockItem(layer, ids);
             if (lock) items.push(lock);
             if (gl.isPrivacySupported()) {

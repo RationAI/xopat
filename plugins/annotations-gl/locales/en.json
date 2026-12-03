@@ -89,6 +89,9 @@
     "delete": "Delete",
     "selectAll": "Select all",
     "selectAllInLayer": "Select all in this layer",
+    "plane": "Focal plane",
+    "planeOnlyThis": "Only on this plane ({{plane}})",
+    "planeAll": "On all planes",
     "deselect": "Deselect",
     "moveToLayer": "Move to layer",
     "moveSelectionToLayer": "Move {{count}} annotations to layer",
@@ -257,6 +260,8 @@
     },
     "densityHint": "What to draw where annotations are too small and too many to tell apart. Selected annotations are always drawn.",
     "measurementLabels": "Show measurements on all annotations",
+    "ghostOtherPlanes": "Show other focal planes' annotations faded",
+    "ghostOtherPlanesHint": "On a z-stack, annotations drawn on other planes are hidden unless this is on.",
     "measurementLabelsHint": "Shows each annotation's area or length on it. Hidden while more than {{count}} labelled annotations are in view."
   },
   "snapping": {

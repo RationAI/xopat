@@ -12,7 +12,7 @@
 import type {AnnotationFilter, GLAnnotationLayer} from "../layer";
 import type {AnnotationRecord} from "../types";
 import {KINDS, kindTitle} from "../kinds";
-import {geometryOf, normalizeRecord} from "../records";
+import {geometryOf, normalizeRecord, zRangeOf} from "../records";
 import type {Preset} from "../presets";
 import {
     BULK_CONSENT_ABOVE, MAX_PAGE, boxFromWire, geometryFromWire, layerToWire, mergeMeta, metricsToWire, pageOf,
@@ -304,8 +304,13 @@ export function registerScripting(module: ScriptingHost, moduleId: string) {
                 throw new Error(`Layer '${String(input.layerId)}' does not exist. See annotationsRead.getLayers().`);
             }
             const user = g.XOpatUser?.instance?.();
+            // Like a drawn one, a new annotation sits on the current focal plane unless told otherwise.
+            const plane = layer.currentPlane();
+            const zRange = input.zRange === null ? undefined
+                : input.zRange !== undefined ? zRangeOf(input.zRange) : plane >= 0 ? [plane, plane] : undefined;
+            if (input.zRange && !zRange) throw new Error("`zRange` must be [first, last] plane indices, first <= last.");
             const rec = {
-                ...geometry, presetId, layerId: input.layerId,
+                ...geometry, presetId, layerId: input.layerId, zRange,
                 label: input.label, meta: input.meta, private: input.private === true, locked: input.locked === true,
                 created: Date.now(), author: user?.id ? {id: user.id, name: user.name} : undefined,
             };
@@ -385,6 +390,11 @@ export function registerScripting(module: ScriptingHost, moduleId: string) {
             if (patch.label !== undefined) next.label = patch.label === null ? undefined : patch.label;
             if (patch.meta !== undefined) next.meta = mergeMeta(rec.meta, patch.meta) as any;
             if (patch.private !== undefined) next.private = patch.private === true;
+            if (patch.zRange !== undefined) {
+                const z = patch.zRange === null ? undefined : zRangeOf(patch.zRange);
+                if (patch.zRange !== null && !z) throw new Error("`zRange` must be [first, last] plane indices, first <= last.");
+                next.zRange = z;
+            }
             // A locked annotation takes no change except being unlocked first.
             const lockedAfterUnlock = patch.locked === false ? false : !!rec.locked;
             if (lockedAfterUnlock && Object.keys(next).length) {

@@ -18,6 +18,7 @@ import type {AnnotationRecord, GLAnnotationModel, PresetRecord} from "../types";
 import {Shape} from "../types";
 import {KINDS} from "../kinds";
 import {normalizeColor} from "../presets";
+import {zRangeOfPlane} from "../records";
 import type {DecodeResult} from "./native";
 
 const MAX_FEATURES = 5_000_000;
@@ -94,6 +95,8 @@ export function encodeQuPath(model: GLAnnotationModel, options: QuPathOptions = 
             if (kind.id === "ellipse") properties.isEllipse = true;
             if (rec.locked || rec.readOnly) properties.isLocked = true;
             if (rec.layerId) properties.layer = rec.layerId;
+            // QuPath's ROIs sit on one plane; a range keeps its first.
+            if (rec.zRange) (geometry as any).plane = {c: -1, z: rec.zRange[0], t: 0};
             features.push({type: "Feature", geometry, properties});
         }
     }
@@ -172,6 +175,8 @@ export function decodeQuPath(data: unknown, options: QuPathOptions = {}): Decode
             if (!shape) { result.skipped++; continue; }
             const rec: AnnotationRecord = {...shape, presetId};
             if (props.isLocked === true) rec.locked = true;
+            const z = zRangeOfPlane(feature?.geometry?.plane ?? feature?.plane ?? props.plane);
+            if (z) rec.zRange = z;
             result.objects.push(rec);
             if (presetId && own && !result.colorHints[presetId]) result.colorHints[presetId] = own;
         }

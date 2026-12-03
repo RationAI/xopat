@@ -7,6 +7,7 @@
  * dropped.
  */
 import type {AnnotationStore, SlotExtra, StoreGeometry} from "./store";
+import {Z_MAX_PLANE} from "./store";
 import type {GroupRegistry, LayerRegistry, PresetRegistry} from "./presets";
 import {sanitizeMeta} from "./presets";
 import {KINDS, normalizeKind, paramsOfKind, sanitizeForeign} from "./kinds";
@@ -102,7 +103,23 @@ export function normalizeRecord(raw: unknown): AnnotationRecord | null {
     if (carry) rec.carry = carry;
     if (typeof r.group === "string" && r.group.length && r.group.length <= 128) rec.group = r.group;
     if (fin(r.order)) rec.order = r.order;
+    const z = zRangeOf(r.zRange);
+    if (z) rec.zRange = z;
     return rec;
+}
+
+/** A valid `[first, last]` plane range, or undefined (= every plane). */
+export function zRangeOf(v: unknown): [number, number] | undefined {
+    if (!Array.isArray(v) || v.length !== 2) return undefined;
+    const a = v[0], b = v[1];
+    if (!Number.isInteger(a) || !Number.isInteger(b) || a < 0 || b < a || b > Z_MAX_PLANE) return undefined;
+    return [a, b];
+}
+
+/** QuPath's `ImagePlane` (`{c, z, t}`) as a single-plane range, or undefined. */
+export function zRangeOfPlane(plane: unknown): [number, number] | undefined {
+    const z = (plane as any)?.z;
+    return Number.isInteger(z) && z >= 0 ? zRangeOf([z, z]) : undefined;
 }
 
 export function extraOf(rec: AnnotationRecord): SlotExtra {
@@ -134,6 +151,7 @@ export function insertRecord(store: AnnotationStore, presets: PresetRegistry, la
     const li = layers.indexFor(rec.layerId);
     const slot = store.add(g, pi, li, flagsOf(rec), extraOf(rec), rec.id, groups ? groups.indexFor(rec.group) : 0);
     if (rec.order !== undefined) store.setOrder(slot, rec.order);
+    if (rec.zRange) store.setZ(slot, rec.zRange);
     return slot;
 }
 
@@ -186,6 +204,8 @@ export function recordOf(store: AnnotationStore, presets: PresetRegistry, layers
     if (ex.foreign) rec.foreign = {kind: ex.foreign.kind, params: ex.foreign.params ? {...ex.foreign.params} : undefined};
     const order = store.explicitOrder(slot);
     if (order !== undefined) rec.order = order;
+    const z = store.zRange(slot);
+    if (z) rec.zRange = z;
     return rec;
 }
 

@@ -5,6 +5,8 @@
  */
 import { test, expect, stubDocument } from "@xopat/test-harness";
 import { makeBuilder } from "./build-helper.mjs";
+// The core's region frames (`viewer.regionFrames`), as the loader attaches them.
+const { RegionFrames } = await import("../../../../src/classes/app/viewer-region-frames.ts");
 
 const { buildFrom, cleanup } = makeBuilder("ui-support");
 // Assigned, not defaulted: a suite earlier in this worker may have left a manually
@@ -64,6 +66,7 @@ function makeLayer() {
         viewport: { pixelFromPoint: p => p },
         world: { getItemAt: () => ({ imageToViewportCoordinates: p => p }) },
     };
+    viewer.regionFrames = new RegionFrames(viewer);
     const events = [], kinds = [];
     const presets = new m.PresetRegistry();
     const tumor = presets.create("#ff0000", "Tumor");

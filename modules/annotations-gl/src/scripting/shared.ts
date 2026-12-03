@@ -26,6 +26,7 @@ export interface WireAnnotation {
     kind: string;
     presetId: string;
     layerId?: string;
+    zRange?: [number, number];
     geometry?: Record<string, unknown>;
     bbox?: WireBox;
     private: boolean;
@@ -103,6 +104,7 @@ export function recordToWire(rec: AnnotationRecord, extra: {bbox?: Bounds | null
     };
     if (rec.uid !== undefined) out.uid = rec.uid;
     if (rec.layerId !== undefined) out.layerId = rec.layerId;
+    if (rec.zRange) out.zRange = [rec.zRange[0], rec.zRange[1]];
     if (includeGeometry) out.geometry = geometryToWire(rec);
     if (extra.bbox) out.bbox = boxToWire(extra.bbox);
     if (rec.label !== undefined) out.label = rec.label;

@@ -651,6 +651,11 @@ test("class edits pass a guard and are mirrored; implicit classes are not", () =
     presets.revertSync(p.presetID, { presetID: p.presetID, color: "#0000ff", factoryID: "polygon", meta: {} });
     expect(presets.byId(p.presetID)).toBeTruthy();
     expect(seen).toEqual([]);
+    // A class that came in implicitly leaves the same way: no guard, no delete mirrored.
+    allow = false;
+    expect(presets.remove("imported", { bookkeeping: true })).toBe(true);
+    expect(presets.all().some(x => x.presetID === "imported")).toBe(false);
+    expect(seen).toEqual([]);
 });
 
 test("item codecs: one record there and back in both formats", () => {

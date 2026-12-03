@@ -238,7 +238,11 @@ export function createSettingsMenu(host: Host, o: SettingsOptions): Node {
             p({class: "text-xs opacity-60"}, t("display.densityHint"))),
         gl.settings.labelMaxCount > 0 ? div({class: "flex flex-col gap-1 pt-2 border-t border-base-300/60"},
             toggleRow(t("display.measurementLabels"), () => (stateTick.val, gl.settings.showLabels), on => gl.updateSettings({showLabels: on})),
-            p({class: "text-xs opacity-60"}, t("display.measurementLabelsHint", {count: gl.settings.labelMaxCount}))) : null);
+            p({class: "text-xs opacity-60"}, t("display.measurementLabelsHint", {count: gl.settings.labelMaxCount}))) : null,
+        div({class: "flex flex-col gap-1 pt-2 border-t border-base-300/60"},
+            toggleRow(t("display.ghostOtherPlanes"), () => (stateTick.val, gl.settings.zOffPlane === "ghost"),
+                on => gl.updateSettings({zOffPlane: on ? "ghost" : "hide"})),
+            p({class: "text-xs opacity-60"}, t("display.ghostOtherPlanesHint"))));
 
     const snappingCard = fs.card(t("snapping.title"),
         toggleRow(t("snapping.enable"), () => (stateTick.val, gl.settings.snapEnabled), on => gl.updateSettings({snapEnabled: on})),

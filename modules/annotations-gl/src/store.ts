@@ -50,6 +50,11 @@ type Listener = (slots: number[]) => void;
 
 const PARAMS = 6;
 
+/** `zMin`/`zMax` sentinel: the annotation is on every focal plane. */
+export const Z_ALL = 0xFFFF;
+/** Highest plane index a range may name (one below the sentinel). */
+export const Z_MAX_PLANE = Z_ALL - 1;
+
 function grow<T extends {length: number; set(a: ArrayLike<number>): void}>(
     arr: T, n: number, Ctor: new (n: number) => T): T {
     const out = new Ctor(n);
@@ -73,6 +78,9 @@ export class AnnotationStore {
     flags = new Uint8Array(0);
     /** Group index per slot (0 = none), see `GroupRegistry`. */
     group = new Uint16Array(0);
+    /** First / last focal plane per slot; both {@link Z_ALL} = every plane. */
+    zMin = new Uint16Array(0);
+    zMax = new Uint16Array(0);
     bbox = new Float32Array(0);
     params = new Float32Array(0);
     goff = new Uint32Array(0);
@@ -161,6 +169,11 @@ export class AnnotationStore {
         this.layer = grow(this.layer, cap, Uint8Array);
         this.flags = grow(this.flags, cap, Uint8Array);
         this.group = grow(this.group, cap, Uint16Array);
+        const prev = this.zMin.length;
+        this.zMin = grow(this.zMin, cap, Uint16Array);
+        this.zMax = grow(this.zMax, cap, Uint16Array);
+        this.zMin.fill(Z_ALL, prev);
+        this.zMax.fill(Z_ALL, prev);
         this.bbox = grow(this.bbox, cap * 4, Float32Array);
         this.params = grow(this.params, cap * PARAMS, Float32Array);
         this.goff = grow(this.goff, cap, Uint32Array);
@@ -321,6 +334,7 @@ export class AnnotationStore {
         this.layer[slot] = layerIdx;
         this.flags[slot] = flags & PERSISTENT_FLAGS;
         this.group[slot] = groupIdx;
+        this.zMin[slot] = this.zMax[slot] = Z_ALL;
         if (extra && Object.keys(extra).length) {
             this.extras.set(slot, extra);
             if (extra.uid !== undefined) this._uidToSlot.set(String(extra.uid), slot);
@@ -367,6 +381,22 @@ export class AnnotationStore {
     setGroup(slot: number, groupIdx: number) {
         if (!this.isLive(slot) || this.group[slot] === groupIdx) return;
         this.group[slot] = groupIdx;
+        this._emit("flags", [slot]);
+    }
+
+    /** Focal-plane range of a slot, or null for every plane. */
+    zRange(slot: number): [number, number] | null {
+        const a = this.zMin[slot];
+        return a === Z_ALL ? null : [a, this.zMax[slot]];
+    }
+
+    /** Pin a slot to planes `[min, max]`; `null` = every plane. */
+    setZ(slot: number, range: readonly [number, number] | null | undefined) {
+        if (!this.isLive(slot)) return;
+        const a = range ? range[0] : Z_ALL, b = range ? range[1] : Z_ALL;
+        if (this.zMin[slot] === a && this.zMax[slot] === b) return;
+        this.zMin[slot] = a;
+        this.zMax[slot] = b;
         this._emit("flags", [slot]);
     }
 

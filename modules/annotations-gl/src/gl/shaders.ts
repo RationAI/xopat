@@ -27,6 +27,11 @@ uniform vec2 u_res;
 uniform float u_scale;
 uniform float u_lod;
 uniform int u_featW;
+// Focal plane and split-slide region (see renderer.ts): -1 disables each test.
+uniform usampler2D u_feat3;
+uniform int u_z;
+uniform float u_zGhost;
+uniform int u_region;
 
 const uint F_HIDDEN = 1u;
 const uint F_SELECTED = 2u;
@@ -35,6 +40,7 @@ const uint F_PRIVATE = 8u;
 const uint F_FILTERED = 32u;
 const uint F_POINT = 64u;
 const uint X_HIGHLIGHT = 1u;
+const uint Z_ALL = 65535u;
 
 struct Feature {
     uint flags;
@@ -50,6 +56,9 @@ struct Feature {
     float dashOn;
     float dashOff;
     float dashSpeed;
+    // 1 on the current plane (or every plane), u_zGhost on another, 0 = not drawn.
+    float planeAlpha;
+    bool otherRegion;
 };
 
 Feature feature(uint slot) {
@@ -78,11 +87,17 @@ Feature feature(uint slot) {
     o.dashOn = s1.a;
     o.dashOff = s2.r;
     o.dashSpeed = s2.g;
+    uvec4 h = texelFetch(u_feat3, p, 0);
+    o.planeAlpha = 1.0;
+    if (u_z >= 0 && h.r != Z_ALL && (uint(u_z) < h.r || uint(u_z) > h.g)) o.planeAlpha = u_zGhost;
+    o.otherRegion = u_region >= 0 && h.b != uint(u_region);
+    o.layerOpacity *= o.planeAlpha;
     return o;
 }
 
 bool culled(Feature f) {
-    return (f.flags & (F_HIDDEN | F_FILTERED)) != 0u || f.layerVisible < 0.5;
+    return (f.flags & (F_HIDDEN | F_FILTERED)) != 0u || f.layerVisible < 0.5
+        || f.planeAlpha <= 0.0 || f.otherRegion;
 }
 
 vec2 toPixel(vec2 p) {

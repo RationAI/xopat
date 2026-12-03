@@ -13,8 +13,8 @@ import type {AnnotationRecord, RectParams} from "./types";
 import {Shape} from "./types";
 import {KINDS, dragKind, handlesOfKind, isAreaCode, isVertexKind, minVerticesOf, translateKind} from "./kinds";
 import type {Handle, ScreenView} from "./overlay";
-import {HANDLE_PX, drawBox, drawBrush, drawHandles, drawLasso, drawRecord, toScreen} from "./overlay";
-import {rectFromCorners} from "./geometry";
+import {HANDLE_PX, drawBox, drawBrush, drawHandles, drawLasso, drawRecord, toImage, toScreen} from "./overlay";
+import {ellipseRing, rectFromCorners} from "./geometry";
 import type {Region} from "./hit-test";
 import type {ToolDescriptor} from "./tool-registry";
 
@@ -560,7 +560,20 @@ export class MarqueeTool extends PickTool {
             if (path[i + 1] > maxY) maxY = path[i + 1];
         }
         if (Math.hypot(maxX - minX, maxY - minY) * this.px() < MARQUEE_MIN_PX) return null;
-        if (this.shape === "rect") return {minX, minY, maxX, maxY};
+        if (this.shape === "rect") {
+            // Upright on screen: under a rotated view that is a tilted rectangle in the image.
+            const v = this.host.view();
+            if (!v || (v.m[1] === 0 && v.m[2] === 0)) return {minX, minY, maxX, maxY};
+            const [sx, sy] = toScreen(v, this._start.x, this._start.y);
+            const [ex, ey] = toScreen(v, this._now.x, this._now.y);
+            const ring = screenBoxCorners(v, sx, sy, ex - sx, ey - sy);
+            let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+            for (let i = 0; i < 8; i += 2) {
+                x0 = Math.min(x0, ring[i]); x1 = Math.max(x1, ring[i]);
+                y0 = Math.min(y0, ring[i + 1]); y1 = Math.max(y1, ring[i + 1]);
+            }
+            return {minX: x0, minY: y0, maxX: x1, maxY: y1, ring};
+        }
         return path.length >= 6 ? {minX, minY, maxX, maxY, ring: path} : null;
     }
 
@@ -733,7 +746,29 @@ export class PathTool extends CreateTool {
     }
 }
 
-/** Press-drag-release shapes: rect, ellipse, line, arrow. */
+const NO_VIEW: ScreenView = {m: [1, 0, 0, 1, 0, 0], scale: 1, cssW: 0, cssH: 0, dpr: 1};
+const DEG = Math.PI / 180;
+
+/**
+ * Image corners of a box that is axis-aligned ON SCREEN, from its screen corner
+ * (sx, sy) and signed screen extent (w, h), in `rectRing` order: p0, p0+u, p0+u+v,
+ * p0+v with v = u turned +90° in image space. Under a rotated view (viewport
+ * rotation, a rotated split region) this is a rotated rectangle in the image, so
+ * what the user drags stays upright on screen; a mirrored view reverses the turn,
+ * so the corners are taken the other way round.
+ */
+export function screenBoxCorners(v: ScreenView, sx: number, sy: number, w: number, h: number): number[] {
+    const x0 = Math.min(sx, sx + w), x1 = Math.max(sx, sx + w);
+    const y0 = Math.min(sy, sy + h), y1 = Math.max(sy, sy + h);
+    const s = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+    const m = v.m;
+    const order = m[0] * m[3] - m[1] * m[2] < 0 ? [1, 0, 3, 2] : [0, 1, 2, 3];
+    const out: number[] = [];
+    for (const i of order) out.push(...toImage(v, s[i][0], s[i][1]));
+    return out;
+}
+
+/** Press-drag-release shapes: rect, ellipse, line, arrow. Rect and ellipse are upright on screen. */
 export class DragShapeTool extends CreateTool {
     private _start: Pt | null = null;
     private _now: Pt | null = null;
@@ -748,7 +783,11 @@ export class DragShapeTool extends CreateTool {
     private _record(): AnnotationRecord | null {
         const a = this._start, b = this._now;
         if (!a || !b) return null;
-        let w = b.x - a.x, h = b.y - a.y;
+        // Sized on screen, so a rotated or mirrored view does not tilt the shape.
+        const v = this.host.view() ?? NO_VIEW;
+        const [sx, sy] = toScreen(v, a.x, a.y);
+        const [ex, ey] = toScreen(v, b.x, b.y);
+        let w = ex - sx, h = ey - sy;
         if (this._square && (this.id === "rect" || this.id === "ellipse")) {
             const m = Math.max(Math.abs(w), Math.abs(h));
             w = Math.sign(w || 1) * m;
@@ -756,19 +795,18 @@ export class DragShapeTool extends CreateTool {
         }
         switch (this.id) {
             case "rect": {
-                const x = Math.min(a.x, a.x + w), y = Math.min(a.y, a.y + h);
-                return {type: Shape.RECT, presetId: "", rings: [[x, y, x + Math.abs(w), y, x + Math.abs(w), y + Math.abs(h), x, y + Math.abs(h)]],
-                    params: {x, y, w: Math.abs(w), h: Math.abs(h), angle: 0}};
+                const ring = screenBoxCorners(v, sx, sy, w, h);
+                return {type: Shape.RECT, presetId: "", rings: [ring], params: rectFromCorners(ring)};
             }
             case "ellipse": {
                 // The press point is the centre, as in the fabric module: the shape grows around it.
-                const params = {cx: a.x, cy: a.y, rx: Math.abs(w), ry: Math.abs(h), angle: 0};
-                const n = 64, ring: number[] = [];
-                for (let i = 0; i < n; i++) {
-                    const t = i / n * Math.PI * 2;
-                    ring.push(params.cx + params.rx * Math.cos(t), params.cy + params.ry * Math.sin(t));
-                }
-                return {type: Shape.ELLIPSE, presetId: "", rings: [ring], params};
+                // Its x radius runs along the screen's x axis, wherever that points in the image.
+                const [dx, dy] = toImage(v, sx + 1, sy);
+                const angle = Math.atan2(dy - a.y, dx - a.x) / DEG;
+                const scale = v.scale || 1;
+                const params = {cx: a.x, cy: a.y, rx: Math.abs(w) / scale, ry: Math.abs(h) / scale,
+                    angle: Math.abs(angle) < 1e-9 ? 0 : angle};
+                return {type: Shape.ELLIPSE, presetId: "", rings: [ellipseRing(params, 64)], params};
             }
             case "line":
                 return {type: Shape.LINE, presetId: "", rings: [[a.x, a.y, b.x, b.y]]};

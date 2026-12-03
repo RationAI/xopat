@@ -13,13 +13,16 @@
  */
 import type {Bounds} from "./types";
 
-export type FilterType = "preset" | "kind" | "author" | "id" | "uid" | "group" | "layer" | "rect";
+export type FilterType = "preset" | "kind" | "author" | "id" | "uid" | "group" | "layer" | "rect" | "plane";
 
 export interface AnnotationFilterSpec {
     /** Caller's handle for the filter; a later spec with the same id replaces it. */
     id: string;
     type: FilterType;
-    /** Accepted values (class ids, kind ids, author ids or names, annotation ids, group names, layer ids). */
+    /**
+     * Accepted values (class ids, kind ids, author ids or names, annotation ids, group names, layer ids,
+     * focal-plane indices — an annotation on every plane passes a `plane` filter).
+     */
     values?: (string | number)[];
     /** `rect` only: the rectangle, image px. */
     rect?: {x: number; y: number; width: number; height: number};
@@ -30,7 +33,7 @@ export interface AnnotationFilterSpec {
     mode?: "intersect" | "contain";
 }
 
-const TYPES = new Set<FilterType>(["preset", "kind", "author", "id", "uid", "group", "layer", "rect"]);
+const TYPES = new Set<FilterType>(["preset", "kind", "author", "id", "uid", "group", "layer", "rect", "plane"]);
 const MAX_VALUES = 100_000;
 const fin = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
 
@@ -92,6 +95,8 @@ export interface FilterSubject {
     layerId?: string;
     author?: {id?: string | number; name?: string};
     bbox: Bounds;
+    /** Focal planes `[first, last]`; absent = every plane. */
+    zRange?: readonly [number, number];
 }
 
 /** Compiled filters: `passes(subject)` is false when any filter rejects it. */
@@ -108,6 +113,11 @@ export function compileFilters(specs: AnnotationFilterSpec[]): {passes(s: Filter
             } else {
                 tests.push(s => !(s.bbox.maxX < minX || s.bbox.minX > maxX || s.bbox.maxY < minY || s.bbox.minY > maxY));
             }
+            continue;
+        }
+        if (f.type === "plane") {
+            const planes = (f.values || []).filter((v): v is number => Number.isInteger(v));
+            tests.push(s => !s.zRange || planes.some(z => z >= s.zRange![0] && z <= s.zRange![1]));
             continue;
         }
         const set = new Set((f.values || []).map(String));

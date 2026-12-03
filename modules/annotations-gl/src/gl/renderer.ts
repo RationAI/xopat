@@ -31,7 +31,25 @@ export interface ViewState {
     cssW: number;
     cssH: number;
     dpr: number;
+    /**
+     * Split slide (see `region-views.ts`): one pass per region, each with its own
+     * matrix, drawing only the annotations attributed to that region and only the
+     * chunks overlapping its rectangle. Absent = one pass over everything with `matrix`.
+     */
+    passes?: ViewPass[];
 }
+
+export interface ViewPass {
+    /** image px (parent-global) → CSS px affine of this region. */
+    matrix: number[];
+    /** Region index the annotations must carry (`GLRenderer.region`). */
+    region: number;
+    /** The region's rectangle in image px; chunks outside it are skipped. */
+    rect: {minX: number; minY: number; maxX: number; maxY: number};
+}
+
+/** `GLRenderer.region` sentinel: attributed to no region. */
+export const NO_REGION = 0xFFFF;
 
 export interface RenderSettings {
     fillOpacity: number;
@@ -87,7 +105,7 @@ type Program = {prog: WebGLProgram; u: Record<string, WebGLUniformLocation | nul
 
 const UNIFORMS = ["u_feat", "u_size", "u_preset", "u_layer", "u_mat", "u_res", "u_scale", "u_lod", "u_featW",
     "u_fillOpacity", "u_strokePx", "u_strokeOpacity", "u_dashPx", "u_dotPx", "u_pointPx", "u_forceDots",
-    "u_feat2", "u_style", "u_time", "u_dpr", "u_cull", "u_suppress"];
+    "u_feat2", "u_style", "u_time", "u_dpr", "u_cull", "u_suppress", "u_feat3", "u_z", "u_zGhost", "u_region"];
 
 /** Bits of the second per-slot byte (`extra`). */
 export const Extra = {HIGHLIGHT: 1} as const;
@@ -107,6 +125,15 @@ export class GLRenderer {
     style = new Uint8Array(0);
     /** Viewer-owned extra bits per slot (`Extra.*`). */
     extra = new Uint8Array(0);
+    /** Region index per slot on a split slide ({@link NO_REGION} = none), see `region-views.ts`. */
+    region = new Uint16Array(0);
+    /**
+     * Current focal plane, or -1 when the viewer has no z-stack (every annotation
+     * draws). Changing it is a uniform: no texel, buffer or chunk is touched.
+     */
+    zPlane = -1;
+    /** Opacity factor of annotations on other planes; 0 hides them. */
+    zGhost = 0;
     /** Called after chunks finished (re)building, with the chunks. */
     onBuilt: ((chunks: Chunk[]) => void) | null = null;
     /** Set when a frame left work for later; the owner schedules another frame. */
@@ -120,6 +147,8 @@ export class GLRenderer {
     private _texPreset: WebGLTexture | null = null;
     private _texLayer: WebGLTexture | null = null;
     private _texFeat2: WebGLTexture | null = null;
+    private _texFeat3: WebGLTexture | null = null;
+    private _feat3Cpu = new Uint16Array(0);
     private _texStyle: WebGLTexture | null = null;
     private _feat2Cpu = new Uint8Array(0);
     private _styleRev = -1;
@@ -182,6 +211,7 @@ export class GLRenderer {
         this._texFeat = null;
         this._texSize = null;
         this._texFeat2 = null;
+        this._texFeat3 = null;
         this._texStyle = gl.createTexture();
         this._styleRev = -1;
         this._texPreset = gl.createTexture();
@@ -243,6 +273,9 @@ export class GLRenderer {
         const feat2 = new Uint8Array(rows * FEAT_W * 2);
         feat2.set(this._feat2Cpu.subarray(0, Math.min(this._feat2Cpu.length, feat2.length)));
         this._feat2Cpu = feat2;
+        const feat3 = new Uint16Array(rows * FEAT_W * 4);
+        feat3.set(this._feat3Cpu.subarray(0, Math.min(this._feat3Cpu.length, feat3.length)));
+        this._feat3Cpu = feat3;
         const feat = new Uint8Array(rows * FEAT_W * 4);
         feat.set(this._featCpu.subarray(0, Math.min(this._featCpu.length, feat.length)));
         const size = new Float32Array(rows * FEAT_W);
@@ -268,6 +301,11 @@ export class GLRenderer {
         gl.bindTexture(gl.TEXTURE_2D, this._texFeat2);
         this._nearest();
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RG8UI, FEAT_W, rows, 0, gl.RG_INTEGER, gl.UNSIGNED_BYTE, feat2);
+        if (this._texFeat3) gl.deleteTexture(this._texFeat3);
+        this._texFeat3 = gl.createTexture();
+        gl.bindTexture(gl.TEXTURE_2D, this._texFeat3);
+        this._nearest();
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16UI, FEAT_W, rows, 0, gl.RGBA_INTEGER, gl.UNSIGNED_SHORT, feat3);
         // Re-compose the rows that did not exist before.
         if (rows > prevRows) this._markRange(prevRows * FEAT_W, Math.min(rows * FEAT_W, this.store.used) - 1);
     }
@@ -297,6 +335,10 @@ export class GLRenderer {
         }
         this._feat2Cpu[slot * 2] = alive ? (this.style[slot] ?? 0) : 0;
         this._feat2Cpu[slot * 2 + 1] = alive ? (this.extra[slot] ?? 0) : 0;
+        const z = slot * 4;
+        this._feat3Cpu[z] = alive ? s.zMin[slot] : 0xFFFF;
+        this._feat3Cpu[z + 1] = alive ? s.zMax[slot] : 0xFFFF;
+        this._feat3Cpu[z + 2] = alive ? (this.region[slot] ?? NO_REGION) : NO_REGION;
     }
 
     private _growSideArrays(n: number) {
@@ -310,6 +352,20 @@ export class GLRenderer {
             t.set(this.extra);
             this.extra = t;
         }
+        if (this.region.length < n) {
+            const t = new Uint16Array(n);
+            t.set(this.region);
+            t.fill(NO_REGION, this.region.length);
+            this.region = t;
+        }
+    }
+
+    /** Attribute a slot to a region ({@link NO_REGION} clears). */
+    setRegion(slot: number, index: number) {
+        this._growSideArrays(Math.max(this.store.capacity, slot + 1));
+        if (this.region[slot] === index) return;
+        this.region[slot] = index;
+        this._markRange(slot, slot);
     }
 
     /** Assign a style table index to a slot (0 clears). Returns the previous index. */
@@ -397,6 +453,11 @@ export class GLRenderer {
         gl.bindTexture(gl.TEXTURE_2D, this._texFeat2);
         gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, r0, FEAT_W, r1 - r0 + 1, gl.RG_INTEGER, gl.UNSIGNED_BYTE,
             this._feat2Cpu.subarray(r0 * FEAT_W * 2, (r1 + 1) * FEAT_W * 2));
+        gl.pixelStorei(gl.UNPACK_ALIGNMENT, 2);
+        gl.bindTexture(gl.TEXTURE_2D, this._texFeat3);
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, r0, FEAT_W, r1 - r0 + 1, gl.RGBA_INTEGER, gl.UNSIGNED_SHORT,
+            this._feat3Cpu.subarray(r0 * FEAT_W * 4, (r1 + 1) * FEAT_W * 4));
+        gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
         this._dirtyMin = Infinity;
         this._dirtyMax = -1;
     }
@@ -631,12 +692,36 @@ export class GLRenderer {
         this._flushTables();
         this._flushFeatures();
 
-        const [a, b, c, d, e, f] = view.matrix;
         const dpr = view.dpr;
-        const scale = Math.hypot(a, b) * dpr;
-        const vb = GLRenderer.viewBounds(view, 32);
-        if (!vb || !Number.isFinite(scale) || scale <= 0) return;
-        const visible = this.chunks.query(vb.minX, vb.minY, vb.maxX, vb.maxY, this._visible);
+        // A split slide shares one pixel scale across its regions, so the first pass's is everyone's.
+        const passes: {m: number[]; region: number; chunks: Chunk[]}[] = [];
+        let vb: {minX: number; minY: number; maxX: number; maxY: number} | null = null;
+        let visible: Chunk[];
+        if (!view.passes) {
+            vb = GLRenderer.viewBounds(view, 32);
+            if (!vb) return;
+            visible = this.chunks.query(vb.minX, vb.minY, vb.maxX, vb.maxY, this._visible);
+            passes.push({m: view.matrix, region: -1, chunks: visible});
+        } else {
+            const all = new Set<Chunk>();
+            for (const p of view.passes) {
+                const pb = GLRenderer.viewBounds({...view, matrix: p.matrix}, 32);
+                if (!pb) continue;
+                const minX = Math.max(pb.minX, p.rect.minX), minY = Math.max(pb.minY, p.rect.minY);
+                const maxX = Math.min(pb.maxX, p.rect.maxX), maxY = Math.min(pb.maxY, p.rect.maxY);
+                if (minX > maxX || minY > maxY) continue;
+                const list = this.chunks.query(minX, minY, maxX, maxY, []);
+                for (const ch of list) all.add(ch);
+                passes.push({m: p.matrix, region: p.region, chunks: list});
+                vb = vb ? {minX: Math.min(vb.minX, minX), minY: Math.min(vb.minY, minY),
+                    maxX: Math.max(vb.maxX, maxX), maxY: Math.max(vb.maxY, maxY)} : {minX, minY, maxX, maxY};
+            }
+            visible = this._visible = Array.from(all);
+            if (!vb) { this._finishStats(0, t0); return; }
+        }
+        const m0 = passes[0]?.m ?? view.matrix;
+        const scale = Math.hypot(m0[0], m0[1]) * dpr;
+        if (!Number.isFinite(scale) || scale <= 0) return;
         const s = this.settings;
         const lod = s.lodPx * dpr;
 
@@ -679,12 +764,20 @@ export class GLRenderer {
             gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, this._texLayer); gl.uniform1i(p.u.u_layer, 3);
             gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D, this._texFeat2); gl.uniform1i(p.u.u_feat2, 4);
             gl.activeTexture(gl.TEXTURE5); gl.bindTexture(gl.TEXTURE_2D, this._texStyle); gl.uniform1i(p.u.u_style, 5);
+            gl.activeTexture(gl.TEXTURE6); gl.bindTexture(gl.TEXTURE_2D, this._texFeat3); gl.uniform1i(p.u.u_feat3, 6);
+            gl.uniform1i(p.u.u_z, this.zPlane);
+            gl.uniform1f(p.u.u_zGhost, this.zGhost);
             gl.uniform1f(p.u.u_time, time);
             gl.uniform1f(p.u.u_dpr, dpr);
             gl.uniform2f(p.u.u_res, W, H);
             gl.uniform1f(p.u.u_scale, scale);
             gl.uniform1f(p.u.u_lod, lod);
             gl.uniform1i(p.u.u_featW, FEAT_W);
+        };
+        let a = 0, b = 0, c = 0, d = 0, e = 0, f = 0;
+        const usePass = (p: Program, pass: {m: number[]; region: number}) => {
+            [a, b, c, d, e, f] = pass.m;
+            gl.uniform1i(p.u.u_region, pass.region);
         };
         const setMatrix = (p: Program, ox: number, oy: number) => {
             // local → device px; the chunk origin is folded in at float64 precision
@@ -700,12 +793,15 @@ export class GLRenderer {
         if (s.fillOpacity > 0 || this.styles?.forcesFill) {
             bindCommon(this._fill);
             gl.uniform1f(this._fill.u.u_fillOpacity, s.fillOpacity);
-            for (const ch of visible) {
-                const sh = (ch.gpu as ChunkGpu | null)?.shapes;
-                if (!sh || !sh.vaoFill || !needsShapes(ch)) continue;
-                setMatrix(this._fill, sh.ox, sh.oy);
-                gl.bindVertexArray(sh.vaoFill);
-                gl.drawElements(gl.TRIANGLES, sh.fillCount, gl.UNSIGNED_INT, 0);
+            for (const pass of passes) {
+                usePass(this._fill, pass);
+                for (const ch of pass.chunks) {
+                    const sh = (ch.gpu as ChunkGpu | null)?.shapes;
+                    if (!sh || !sh.vaoFill || !needsShapes(ch)) continue;
+                    setMatrix(this._fill, sh.ox, sh.oy);
+                    gl.bindVertexArray(sh.vaoFill);
+                    gl.drawElements(gl.TRIANGLES, sh.fillCount, gl.UNSIGNED_INT, 0);
+                }
             }
         }
 
@@ -714,12 +810,15 @@ export class GLRenderer {
             gl.uniform1f(this._stroke.u.u_strokePx, s.strokePx * dpr);
             gl.uniform1f(this._stroke.u.u_strokeOpacity, s.strokeOpacity);
             gl.uniform1f(this._stroke.u.u_dashPx, s.dashPx * dpr);
-            for (const ch of visible) {
-                const sh = (ch.gpu as ChunkGpu | null)?.shapes;
-                if (!sh || !sh.vaoStroke || !needsShapes(ch)) continue;
-                setMatrix(this._stroke, sh.ox, sh.oy);
-                gl.bindVertexArray(sh.vaoStroke);
-                gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, sh.segCount);
+            for (const pass of passes) {
+                usePass(this._stroke, pass);
+                for (const ch of pass.chunks) {
+                    const sh = (ch.gpu as ChunkGpu | null)?.shapes;
+                    if (!sh || !sh.vaoStroke || !needsShapes(ch)) continue;
+                    setMatrix(this._stroke, sh.ox, sh.oy);
+                    gl.bindVertexArray(sh.vaoStroke);
+                    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, sh.segCount);
+                }
             }
         }
 
@@ -728,37 +827,43 @@ export class GLRenderer {
         gl.uniform1f(this._dot.u.u_pointPx, s.pointPx * dpr);
         // Never above the level-of-detail size: past it a shape is real geometry.
         gl.uniform1f(this._dot.u.u_cull, plan?.mode === "cull" ? Math.min(s.cullPx ?? 0, s.lodPx) * dpr : 0);
-        for (const ch of visible) {
-            const dots = (ch.gpu as ChunkGpu | null)?.dots;
-            if (!dots) continue;
-            const withheld = plan?.suppressed.get(ch) ?? Suppress.NONE;
-            // Nothing of this chunk would survive the vertex shader: spare the instances.
-            if (withheld === Suppress.ALL && marked && !marked.has(ch) && !needsShapes(ch)) continue;
-            gl.uniform1i(this._dot.u.u_suppress, withheld);
-            const shapesMissing = needsShapes(ch) && !(ch.gpu as ChunkGpu).shapes;
-            gl.uniform1i(this._dot.u.u_forceDots, shapesMissing ? 1 : 0);
-            setMatrix(this._dot, dots.ox, dots.oy);
-            gl.bindVertexArray(dots.vao);
-            gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, dots.count);
+        for (const pass of passes) {
+            usePass(this._dot, pass);
+            for (const ch of pass.chunks) {
+                const dots = (ch.gpu as ChunkGpu | null)?.dots;
+                if (!dots) continue;
+                const withheld = plan?.suppressed.get(ch) ?? Suppress.NONE;
+                // Nothing of this chunk would survive the vertex shader: spare the instances.
+                if (withheld === Suppress.ALL && marked && !marked.has(ch) && !needsShapes(ch)) continue;
+                gl.uniform1i(this._dot.u.u_suppress, withheld);
+                const shapesMissing = needsShapes(ch) && !(ch.gpu as ChunkGpu).shapes;
+                gl.uniform1i(this._dot.u.u_forceDots, shapesMissing ? 1 : 0);
+                setMatrix(this._dot, dots.ox, dots.oy);
+                gl.bindVertexArray(dots.vao);
+                gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, dots.count);
+            }
         }
         gl.bindVertexArray(null);
 
+        this._finishStats(pending, t0, visible.length);
+        if (built.length) this.onBuilt?.(built);
+    }
+
+    private _finishStats(pending: number, t0: number, visibleChunks = 0) {
         const st = this.stats;
         st.chunks = this.chunks.chunks.length;
-        st.visibleChunks = visible.length;
+        st.visibleChunks = visibleChunks;
         st.builtChunks = this.chunks.chunks.reduce((n, ch) => n + ((ch.gpu as ChunkGpu | null)?.shapes ? 1 : 0), 0);
         st.pendingBuilds = pending;
         st.gpuBytes = this._gpuBytes;
         st.lastFrameMs = performance.now() - t0;
-
-        if (built.length) this.onBuilt?.(built);
     }
 
     destroy() {
         for (const c of this.chunks.chunks) this.freeChunk(c);
         const gl = this.gl;
         if (gl) {
-            for (const t of [this._texFeat, this._texSize, this._texPreset, this._texLayer, this._texFeat2, this._texStyle]) if (t) gl.deleteTexture(t);
+            for (const t of [this._texFeat, this._texSize, this._texPreset, this._texLayer, this._texFeat2, this._texFeat3, this._texStyle]) if (t) gl.deleteTexture(t);
             if (this._corner) gl.deleteBuffer(this._corner);
             for (const p of [this._fill, this._stroke, this._dot]) if (p) gl.deleteProgram(p.prog);
             gl.getExtension("WEBGL_lose_context")?.loseContext();

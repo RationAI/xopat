@@ -7,7 +7,7 @@
  * loaded at once, each keeps its own data, IO bundle and UI. See README.md.
  */
 import {GLAnnotationLayer} from "./layer";
-import type {LayerEventName, LayerHost, LayerSettings} from "./layer";
+import type {LayerEventName, LayerHost, LayerSettings, RenderTuning, RenderTuningKey} from "./layer";
 import type {AnnotationsEngine} from "./api";
 import {PresetRegistry} from "./presets";
 import {LabelProviders} from "./labels";
@@ -56,6 +56,7 @@ import {BRUSH_ENGINES, splitIslands} from "./brush-engine";
 import type {AnnotationRecord, GLAnnotationModel} from "./types";
 import {Flag, Shape, SHAPE_FACTORY_ID, FACTORY_ID_SHAPE} from "./types";
 import {AnnotationsGLPanel} from "./ui/panel";
+import {SplitDemux, mergeModels} from "./split-io";
 
 const MODULE_ID = "annotations-gl";
 const PILL_MENU_SOURCE = `${MODULE_ID}:pill`;
@@ -99,7 +100,8 @@ class AnnotationsGLModule extends (XOpatModuleSingleton as any) implements Layer
     readonly vocabulary = new Vocabulary(this.presets);
     /** Per-item persistence; undefined when `ioEnabled` is off. */
     sync?: AnnotationSync;
-    readonly settings: LayerSettings;
+    /** Public read type is `LayerSettings` (see api.ts); the renderer tuning rides along for the layers. */
+    readonly settings: LayerSettings & RenderTuning;
     readonly chunkCapacity: number;
     /** Layers can be switched off per deployment: `"layers": false` in include.json / ENV. */
     readonly layersEnabled: boolean;
@@ -169,6 +171,8 @@ class AnnotationsGLModule extends (XOpatModuleSingleton as any) implements Layer
             // Display preferences of the user, not policy: session options are the right home.
             showLabels: this.getOption("showLabels", true) !== false,
             commentsEnabled: this.getOption("commentsEnabled", meta("commentsEnabled", true) !== false) !== false,
+            // A display preference: annotations of other focal planes hidden, or ghosted.
+            zOffPlane: this.getOption("zOffPlane", meta("zOffPlane", "hide")) === "ghost" ? "ghost" : "hide",
         };
         this.chunkCapacity = clamp(meta("chunkCapacity"), 256, 65536, 2048);
         this.layersEnabled = meta("layers", true) !== false;
@@ -287,6 +291,31 @@ class AnnotationsGLModule extends (XOpatModuleSingleton as any) implements Layer
 
     onLayerChanged(layer: GLAnnotationLayer, kind: string) {
         this.raiseEvent("change", {viewer: layer.viewer, layer, kind});
+    }
+
+    // ------------------------------------------------------------ split slides (split-io.ts)
+
+    private readonly _splitDemux = new SplitDemux();
+
+    /** Region viewers of the same split parent (`sidebyside`), or just this layer. */
+    private _splitSiblings(layer: GLAnnotationLayer): GLAnnotationLayer[] {
+        const parent = layer.splitParent();
+        if (!parent) return [layer];
+        const out: GLAnnotationLayer[] = [];
+        for (const l of this._layers.values()) if (l.splitParent() === parent) out.push(l);
+        return out.length ? out : [layer];
+    }
+
+    /** A region viewer takes its share of the parent's restored payload, once its crop is known. */
+    onRegionViewsChanged(layer: GLAnnotationLayer) {
+        const parent = layer.splitParent();
+        if (!parent || !this._splitDemux.has(parent) || !layer.split) return;
+        const views = layer.regionViews();
+        // Several regions in one viewer (`overlaid`) show the whole slide: it takes everything.
+        const rect = views.length === 1 ? views[0].rect : null;
+        const key = rect ? `${rect.minX},${rect.minY},${rect.maxX},${rect.maxY}` : "*";
+        const share = this._splitDemux.claim(parent, key, rect);
+        if (share) layer.importModel(share.model as any, true, {format: share.format, source: "restore"});
     }
 
     emit(name: LayerEventName, payload: Record<string, unknown>) {
@@ -815,6 +844,8 @@ class AnnotationsGLModule extends (XOpatModuleSingleton as any) implements Layer
     /** Apply a settings patch to every layer (render settings are shared by reference). */
     updateSettings(patch: Partial<LayerSettings> & {showMeasurements?: boolean}) {
         const {showMeasurements, ...rest} = patch;
+        // Renderer tuning is deployment config, not a setting: a caller passing it (untyped JS) changes nothing.
+        for (const key of ["buildBudgetMs", "gpuBudgetBytes"] satisfies RenderTuningKey[]) delete (rest as Record<string, unknown>)[key];
         // Former name of `showLabels`.
         if (showMeasurements !== undefined && rest.showLabels === undefined) rest.showLabels = !!showMeasurements;
         // The fill the user chose survives an "outlines only" spell.
@@ -822,6 +853,10 @@ class AnnotationsGLModule extends (XOpatModuleSingleton as any) implements Layer
         Object.assign(this.settings, rest);
         if (rest.snapPx !== undefined) this.settings.snapPx = clamp(rest.snapPx, 2, 64, 10);
         if (rest.outlineOnly !== undefined) this.settings.outlineOnly = !!rest.outlineOnly;
+        if (rest.zOffPlane !== undefined) {
+            this.settings.zOffPlane = rest.zOffPlane === "ghost" ? "ghost" : "hide";
+            this.setOption("zOffPlane", this.settings.zOffPlane);
+        }
         if (rest.densityMode !== undefined) {
             this.settings.densityMode = densityModeOf(rest.densityMode);
             this.setOption("densityMode", this.settings.densityMode);
@@ -1482,8 +1517,16 @@ class AnnotationsGLModule extends (XOpatModuleSingleton as any) implements Layer
                 const layer = this.layerFor(io().viewerFor(ctx));
                 if (!layer) return undefined;
                 const format = ctx.format?.id || this.defaultFormat();
-                return io().formats.encode(MODULE_ID, format, layer.exportModel(undefined, !this.privacyExcludesExport()),
-                    {options: ctx.format?.options, io: ctx});
+                const withPrivate = !this.privacyExcludesExport();
+                // A slide split side by side is one bundle: every region viewer's
+                // annotations, plus what no region has claimed yet.
+                const siblings = this._splitSiblings(layer);
+                const parent = layer.splitParent();
+                const model = siblings.length > 1 || (parent && this._splitDemux.leftovers(parent).length)
+                    ? mergeModels(siblings.map(l => l.exportModel(undefined, withPrivate)),
+                        parent ? this._splitDemux.leftovers(parent) : [])
+                    : layer.exportModel(undefined, withPrivate);
+                return io().formats.encode(MODULE_ID, format, model, {options: ctx.format?.options, io: ctx});
             },
             importBundle: async (ctx: any, data: unknown) => {
                 if (!ctx.viewerId) return;
@@ -1491,12 +1534,20 @@ class AnnotationsGLModule extends (XOpatModuleSingleton as any) implements Layer
                 if (!layer) return;
                 // Slide-aware restore: no payload means "this slide has nothing" — wipe,
                 // or the previous slide's annotations stay on screen.
+                const parent = layer.splitParent();
                 if (data === undefined || data === null || data === "") {
-                    layer.clearAll();
+                    if (parent) this._splitDemux.clear(parent);
+                    for (const l of this._splitSiblings(layer)) l.clearAll();
                     return;
                 }
                 const {model, format} = await io().formats.decode(MODULE_ID, ctx.format?.id || "auto", data, {io: ctx});
-                layer.importModel(model as any, true, {format, source: "restore"});
+                if (!parent) {
+                    layer.importModel(model as any, true, {format, source: "restore"});
+                    return;
+                }
+                // A split slide: every region viewer claims its share when its crop is known.
+                this._splitDemux.stash(parent, model as any, format);
+                for (const l of this._splitSiblings(layer)) this.onRegionViewsChanged(l);
             },
         });
     }

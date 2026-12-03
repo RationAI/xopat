@@ -194,9 +194,31 @@ The slide-switcher shows children in `sidebyside`, the parent otherwise — neve
 > CRUD/live-sync path (`defineResource("annotation")`) is **not** yet coordinate-translated;
 > live-collaboration writes would carry region-local coords. Both are follow-ups.
 
+### Region frames — placing anything on a split slide
+
+`viewer.regionFrames` (`src/classes/app/viewer-region-frames.ts`) is the one coordinate contract
+for elements that put content on the slide (annotations, measurements, overlays, tool gestures):
+
+- **Store in parent-global pixels.** Export then needs no translation and a file opens in any mode.
+- **Draw and interact through a frame.** `list()` gives the frames (one unbounded frame, index
+  `-1`, when the slide is not split); `matrix(frame)` maps global pixels to viewer CSS pixels,
+  with the crop origin, the region transform, viewport rotation and the flip OSD applies only
+  when drawing; `frameAt(screenPt)` is the topmost region under a pointer, with the global point.
+- **Attribute with `attribute(box)`** — the one rule: the region containing the box centre
+  (`-1` when none). `partition(items, boxOf)` groups by it, which is what a `sidebyside` region
+  viewer takes of the parent's shared payload.
+- `toGlobal` / `toLocal` / `globalSize()` / `parentId()`; `region-frames-changed` fires on the
+  viewer when the set of frames changes.
+- **Keep interaction upright on screen.** A frame's matrix may rotate or mirror; a tool that drags
+  an axis-aligned box builds it in screen space and maps the corners back (a rotated rectangle in
+  the image), never on the image axes.
+
+The canvas context menu reports `pixelPosition` in global pixels through it (plus `frame`), and
+the scripting viewer API's image conversions are flip-aware through the same rules.
+
 > **`annotations-gl`** (the WebGL engine) needs none of the translation above: its store is
-> always in parent-global pixels and a region is only a *view* whose matrix includes the crop
-> origin (`modules/annotations-gl/src/region-views.ts`). In `sidebyside` it merges/demuxes the one
+> always in parent-global pixels and a region is only a *view* through a region frame
+> (`modules/annotations-gl/src/region-views.ts` adapts `viewer.regionFrames`). In `sidebyside` it merges/demuxes the one
 > parent bundle by centre (`split-io.ts`); in `overlaid` it attributes each annotation to the
 > region containing its centre and draws one pass per region — no workspace selection is needed,
 > a gesture works in the region it starts in. Its per-item CRUD therefore carries global

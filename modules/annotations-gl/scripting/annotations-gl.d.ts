@@ -69,6 +69,8 @@ export type AnnotationRecord = {
     /** The class of the annotation. See `getPresets()`. */
     presetId: string;
     layerId?: string;
+    /** Focal planes `[first, last]` of the slide's z-stack the annotation shows on. Absent = every plane. */
+    zRange?: [number, number];
     /** Absent when listed with `geometry: false`. */
     geometry?: AnnotationGeometry;
     bbox?: AnnotationBox;
@@ -171,6 +173,8 @@ export type AnnotationCreateInput = {
     meta?: Record<string, AnnotationMetaEntry | string | number | boolean>;
     private?: boolean;
     locked?: boolean;
+    /** Focal planes `[first, last]`. Defaults to the current plane on a z-stack; `null` = every plane. */
+    zRange?: [number, number] | null;
 };
 
 export type AnnotationPatch = {
@@ -186,6 +190,8 @@ export type AnnotationPatch = {
     private?: boolean;
     /** A locked annotation accepts other changes only together with `locked: false`. */
     locked?: boolean;
+    /** Focal planes `[first, last]`; `null` = every plane. */
+    zRange?: [number, number] | null;
 };
 
 export type AnnotationBatchResult = {
