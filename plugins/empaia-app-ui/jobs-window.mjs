@@ -7,6 +7,7 @@ import {
     createAnnotationValuesSection, createRegionResultsSection, createResultsSection, outputChips,
 } from "./sections/results.mjs";
 import { createPixelmapsSection } from "./sections/pixelmaps.mjs";
+import { errorBanner, statusBanner } from "./sections/banners.mjs";
 
 const van = globalThis.van;
 const { div, span, p, button, i, input } = van.tags;
@@ -61,6 +62,12 @@ export class JobsWindow {
             expandedOutputs: s(undefined),
         };
         this._searchDebounce = undefined;
+        /**
+         * Bumped by every output read the pane starts. A slow response for a job
+         * the user has since re-expanded (or retried) must not overwrite the
+         * newer one — matching the job id alone let it.
+         */
+        this._outputsRequest = 0;
     }
 
     t(key, args) { return this.plugin.t(key, args); }
@@ -68,6 +75,36 @@ export class JobsWindow {
     open() {
         if (!this.window) this._build();
         this.window.open();
+    }
+
+    /** Open the window with one analysis expanded (toast "Open", a fresh run). */
+    showJob(jobId, job = undefined) {
+        this.open();
+        if (!jobId) return;
+        // Clear any filter that would hide it — the user asked for this row.
+        this.view.filter.val = "all";
+        this.view.mode.val = "all";
+        if (this.view.expandedJobId.val !== jobId) this._expand(jobId, job);
+    }
+
+    /** Is the window currently shown (floating or docked)? */
+    isOpen() {
+        return !!this.window?.isEffectivelyVisible?.();
+    }
+
+    /**
+     * Start an output read for the expanded pane and deliver it only if it is
+     * still the newest one for that job.
+     */
+    _loadOutputs(jobId, promise, onError) {
+        const token = ++this._outputsRequest;
+        const current = () => token === this._outputsRequest && this.view.expandedJobId.val === jobId;
+        return promise.then(outputs => {
+            if (current()) this.view.expandedOutputs.val = outputs;
+        }).catch(e => {
+            if (current()) onError?.(e);
+            else console.warn("empaia-app-ui: superseded output read failed", e);
+        });
     }
 
     destroy() {
@@ -84,6 +121,11 @@ export class JobsWindow {
     _build() {
         const UI = globalThis.UI;
         const body = div({ class: "flex flex-col h-full text-sm", style: "min-height:0;" },
+            // Errors from window actions (run, stop, visibility) belong where the
+            // user pressed the button — the panel may not even be open.
+            div({ class: "flex flex-col gap-1 px-2 pt-2 empty:hidden" },
+                statusBanner(this.plugin),
+                errorBanner(this.plugin)),
             this._header(),
             div({ class: "flex-1 overflow-y-auto px-2 pb-2", style: "min-height:0;" },
                 this._list()),
@@ -94,7 +136,9 @@ export class JobsWindow {
             title: this.t("jobs.windowTitle"),
             icon: "ph-flask",
             defaultMode: "floating",
-            floating: { width: 480, height: 620, resizable: true, closable: true },
+            // Fitted to the viewport: a fixed 620 px ran off the bottom of a
+            // laptop screen, hiding the newest rows behind the window edge.
+            floating: { ...fittedSize(480, 620), resizable: true, closable: true },
         }, body);
         USER_INTERFACE.addHtml(this.window, this.plugin.id);
     }
@@ -119,6 +163,8 @@ export class JobsWindow {
                 type: "search",
                 class: "input input-bordered input-xs w-full",
                 placeholder: this.t("jobs.searchPlaceholder"),
+                // Keep what was typed across a header rebuild.
+                value: this.view.search.val,
                 oninput: (e) => this._searchInput(e.target.value),
             }),
 
@@ -173,7 +219,7 @@ export class JobsWindow {
             const active = this.view.filter.val === id;
             const count = id === "all"
                 ? this.plugin.state.jobs.val.length
-                : this.plugin.state.jobs.val.filter(job => statusGroup(job.status) === id).length;
+                : this.plugin.state.jobs.val.filter(job => statusGroup(job) === id).length;
             return button({
                 type: "button",
                 class: `btn btn-xs ${active ? "btn-primary" : "btn-ghost"}`,
@@ -333,9 +379,8 @@ export class JobsWindow {
     /** Fetch an output the budget withheld, because the user asked for it. */
     _loadAnyway(jobId) {
         this.view.expandedOutputs.val = undefined;
-        this.plugin.loadJobOutputsForced(jobId).then(outputs => {
-            if (this.view.expandedJobId.val === jobId) this.view.expandedOutputs.val = outputs;
-        }).catch(e => console.warn("empaia-app-ui: forced output load failed", e));
+        this._loadOutputs(jobId, this.plugin.loadJobOutputsForced(jobId),
+            e => console.warn("empaia-app-ui: forced output load failed", e));
     }
 
     /**
@@ -348,9 +393,8 @@ export class JobsWindow {
      */
     _retryOutputs(jobId, job = undefined) {
         this.view.expandedOutputs.val = undefined;
-        this.plugin.retryJobOutputs(jobId, job).then(outputs => {
-            if (this.view.expandedJobId.val === jobId) this.view.expandedOutputs.val = outputs;
-        }).catch(e => console.warn("empaia-app-ui: output retry failed", e));
+        this._loadOutputs(jobId, this.plugin.retryJobOutputs(jobId, job),
+            e => console.warn("empaia-app-ui: output retry failed", e));
     }
 
     /**
@@ -365,9 +409,8 @@ export class JobsWindow {
         // Same arguments the expand used: a refresh that dropped the job record
         // resolved fewer outputs than the open that preceded it, so results
         // appeared and then vanished on the next job event.
-        this.plugin.loadJobOutputs(jobId, this.view.expandedJob.val).then(outputs => {
-            if (this.view.expandedJobId.val === jobId) this.view.expandedOutputs.val = outputs;
-        }).catch(e => console.warn("empaia-app-ui: output refresh failed", e));
+        this._loadOutputs(jobId, this.plugin.loadJobOutputs(jobId, this.view.expandedJob.val),
+            e => console.warn("empaia-app-ui: output refresh failed", e));
     }
 
     /** One detail pane at a time: several open at once is a wall, not a comparison. */
@@ -383,14 +426,10 @@ export class JobsWindow {
         this.view.expandedOutputs.val = undefined;
         // Fetched on demand: pre-loading every run's results would put one query
         // per analysis on the wire for rows nobody opened.
-        this.plugin.loadJobOutputs(jobId, job).then(outputs => {
-            if (this.view.expandedJobId.val === jobId) this.view.expandedOutputs.val = outputs;
-        }).catch(e => {
+        this._loadOutputs(jobId, this.plugin.loadJobOutputs(jobId, job), e => {
             console.warn("empaia-app-ui: analysis outputs failed to load", e);
-            if (this.view.expandedJobId.val === jobId) {
-                this.view.expandedOutputs.val =
-                    { primitives: [], pixelmaps: [], annotations: [], lockedInputs: [] };
-            }
+            this.view.expandedOutputs.val =
+                { primitives: [], pixelmaps: [], annotations: [], lockedInputs: [] };
         });
     }
 
@@ -433,6 +472,7 @@ export class JobsWindow {
                     // made the retry mean whichever the code checked first.
                     awaiting: this.plugin.isAwaitingOutputs(job.id),
                     validating: job.output_validation_status === "RUNNING",
+                    group: statusGroup(job),
                     onFocus: () => this.plugin.focusJobOutput(job.id),
                     onFocusInputs: (ids) => this.plugin.focusAnnotations(ids),
                     onLoadAnyway: () => this._loadAnyway(job.id),
@@ -469,4 +509,13 @@ export class JobsWindow {
         };
     }
 
+}
+
+/** A floating size that fits the current viewport, capped at the preferred one. */
+function fittedSize(width, height) {
+    const vw = globalThis.innerWidth || width, vh = globalThis.innerHeight || height;
+    return {
+        width: Math.max(320, Math.min(width, Math.round(vw * 0.9))),
+        height: Math.max(320, Math.min(height, Math.round(vh * 0.8))),
+    };
 }

@@ -1,240 +1,73 @@
 /// <reference path="../../src/types/globals.d.ts" />
 /// <reference path="../../src/types/loader.d.ts" />
 
+import { SamController, samControls } from "./samCore";
+
 /**
- * Annotation mode that segments the clicked feature with the Segment Anything
- * model and commits the result as a polygon annotation.
+ * Segment Anything as a custom mode of the deprecated fabric annotation engine
+ * (`annotations-fabric`). Used only when that engine is the deployment's engine;
+ * the WebGL engine gets `samTool.ts`.
+ *
+ * Defined on demand: the mode class extends `OSDAnnotations.AnnotationState`,
+ * which exists only while the fabric engine is loaded — defining it at file load
+ * would throw everywhere else.
  *
  * Multi-viewport safe: it derives the active viewer from `this.context.viewer`
  * (which honours mode locking) and threads it through capture, inference and
  * annotation creation — never touching the global `VIEWER`.
- *
- * The SAM inference engine is owned by the SAM plugin (composition), resolved
- * via the `plugin('sam-segment-tool-experimental').sam` global.
- *
- * @class SegmentAnythingState
- * @extends OSDAnnotations.AnnotationState
  */
+export function defineSegmentAnythingState(OSDAnnotationsRef: any): any {
+    if (OSDAnnotationsRef.SegmentAnythingState) return OSDAnnotationsRef.SegmentAnythingState;
 
-const OSDAnnotationsRef: any = (window as any).OSDAnnotations;
-const OSDLib: any = (window as any).OpenSeadragon;
+    class SegmentAnythingState extends OSDAnnotationsRef.AnnotationState {
+        private sam: any;
+        private controller: SamController;
 
-class SegmentAnythingState extends OSDAnnotationsRef.AnnotationState {
-    private sam: any;
-    private _samProcessing: boolean;
-    private _ready: boolean;
-    private _initPromise: Promise<void> | null;
-    private _isLeft: boolean;
+        constructor(context: any) {
+            super(context, "SAM_SEGMENTATION", "ph-sparkle",
+                (window as any).$.t("sam-segment-tool-experimental:tool.title"));
+            // No heavy work here — the mode is constructed at registration time,
+            // long before the user opts into it. Models load lazily on activation.
+            this.sam = (window as any).plugin("sam-segment-tool-experimental").sam;
+            this.controller = new SamController(this.sam);
+        }
 
-    constructor(context: any) {
-        super(context, "SAM_SEGMENTATION", "ph-sparkle", "🅢 segment anything");
-        // No heavy work here — the mode is constructed at registration time,
-        // long before the user opts into it. The engine is the plugin-owned
-        // instance; models load lazily on activation.
-        this.sam = (window as any).plugin("sam-segment-tool-experimental").sam;
-        this._samProcessing = false;
-        this._ready = false;
-        this._initPromise = null;
-        this._isLeft = true;
-    }
+        setFromAuto(): boolean {
+            this.context.setCursors("crosshair");
+            this.controller.ensureReady(this.context.viewer);
+            return true;
+        }
 
-    /**
-     * Lazily load servers + models the first time the mode is entered.
-     */
-    private _ensureReady(): Promise<void> {
-        if (this._ready) return Promise.resolve();
-        if (this._initPromise) return this._initPromise;
+        setToAuto(temporary: boolean): boolean {
+            if (temporary) return false;
+            this.context.setCursors("auto");
+            return true;
+        }
 
-        USER_INTERFACE.Loading.show(true);
-        USER_INTERFACE.Loading.text("Loading segmentation models...");
+        customControls(): Node {
+            return samControls(this.sam);
+        }
 
-        this._initPromise = (async () => {
-            try {
-                if (this.sam.selectedComputationDevice === "Client") {
-                    // In-browser inference: load only the selected model.
-                    await this.sam.loadSelectedModel();
-                } else {
-                    // Server inference: just confirm the chosen server is up.
-                    await this.sam.probeServer(this.sam.selectedComputationDevice);
-                }
-                this._ready = true;
-            } catch (error: any) {
-                this.context.viewer.raiseEvent("error-user", {
-                    originType: "plugin",
-                    originId: "sam-segment-tool-experimental",
-                    code: "E_SAM_INIT",
-                    message: "Failed to initialize Segment Anything: " + (error?.message || error),
-                });
-            } finally {
-                USER_INTERFACE.Loading.show(false);
-                this._initPromise = null;
+        handleClickUp(_o: MouseEvent, point: any, isLeftClick: boolean): boolean {
+            if (!isLeftClick || this.controller.processing) return false;
+            // Ignore drags/pans — a genuine "click to segment" is a short press.
+            if (Date.now() - this.context.cursor.mouseTime > 300) return false;
+            // Capture the viewer now so a focus change mid-inference cannot redirect
+            // the resulting annotation to a different viewport.
+            const viewer = this.context.viewer;
+            if (!this.controller.usable(viewer)) return false;
+            if (!this.context.presets.getActivePreset(isLeftClick)) {
+                this.abortClick(isLeftClick, true);
+                return false;
             }
-        })();
-        return this._initPromise;
-    }
-
-    setFromAuto(): boolean {
-        this.context.setCursors("crosshair");
-        // Kick off lazy initialization; clicks are ignored until ready.
-        this._ensureReady();
-        return true;
-    }
-
-    setToAuto(temporary: boolean): boolean {
-        if (temporary) return false;
-        this.context.setCursors("auto");
-        return true;
-    }
-
-    /**
-     * Mode-options panel: model + computation-device pickers. Rendered by the
-     * gui_annotations toolbar when this mode is active (the `customControls()`
-     * contract: real nodes, listeners bound to the plugin-owned engine).
-     */
-    customControls(): Node {
-        const sam = this.sam;
-        const { div, label, p } = (globalThis as any).van.tags;
-        const UIRef: any = (globalThis as any).UI;
-        const t = (key: string) =>
-            (window as any).plugin("sam-segment-tool-experimental").t(`modeOptions.${key}`);
-
-        const select = (id: string, selected: string, onPick: (value: string) => void, options: any[]) =>
-            new UIRef.Select({
-                id, selected,
-                onchange: function (this: HTMLSelectElement) { onPick(this.value); },
-                extraProperties: { style: "width:100%; margin:0;" },
-            }, ...options).create();
-
-        const models = Object.entries(sam.ALLOWED_MODELS || {})
-            .map(([hfName, shortName]) => ({ value: hfName, text: String(shortName) }));
-        const devices = ["Client", ...Object.keys(sam.GPU_SERVERS || {})]
-            .map(device => ({ value: device, text: device === "Client" ? t("deviceClient") : device }));
-
-        // The shared mode-options panel sizes itself with `w-80`, which the
-        // purged Tailwind build drops — so size this content explicitly with
-        // inline styles (always applied) rather than relying on utility widths.
-        const row = "display:flex;flex-direction:column;gap:0.25rem;";
-        const caption = "text-xs font-medium opacity-70";
-        return div(
-            { style: "display:flex;flex-direction:column;gap:0.75rem;width:16rem;max-width:100%;padding:0.25rem;" },
-            div({ style: row },
-                label({ class: caption, for: "sam-model-dropdown" }, t("model")),
-                select("sam-model-dropdown", sam.selectedModel, v => sam.setModel(v), models)),
-            div({ style: row },
-                label({ class: caption, for: "sam-computation-dropdown" }, t("computation")),
-                select("sam-computation-dropdown", sam.selectedComputationDevice,
-                    v => sam.setComputationDevice(v), devices)),
-            p({ class: "text-xs opacity-60", style: "margin:0;" }, t("hint")),
-        );
-    }
-
-    handleClickUp(o: MouseEvent, point: any, isLeftClick: boolean): boolean {
-        if (!isLeftClick || this._samProcessing) return false;
-
-        // Ignore drags/pans — a genuine "click to segment" is a short press.
-        const clickDelta = Date.now() - this.context.cursor.mouseTime;
-        if (clickDelta > 300) return false;
-
-        // Readiness depends on the chosen device: a loaded client model, or a
-        // reachable GPU server. Derive it from live state so switching device
-        // mid-session is honoured.
-        const device = this.sam.selectedComputationDevice;
-        const usable = device === "Client"
-            ? this.sam.isModelLoaded(this.sam.selectedModel)
-            : this.sam.isServerAvailable(device);
-        if (!usable) {
-            this.context.viewer.raiseEvent("warn-user", {
-                originType: "plugin",
-                originId: "sam-segment-tool-experimental",
-                code: "W_SAM_NOT_READY",
-                message: device === "Client"
-                    ? "Segment Anything is still loading the model, please wait..."
-                    : `Segment Anything server "${device}" is not available.`,
+            const visualProps = this.context.presets.getAnnotationOptions(isLeftClick);
+            return this.controller.segment(viewer, point, polygon => {
+                const factory = this.context.getAnnotationObjectFactory("polygon");
+                this.context.getFabric(viewer).addAnnotation(factory.create(polygon, visualProps));
             });
-            // (Re)start initialization in case an earlier attempt failed or the
-            // computation device changed since the mode was entered.
-            this._ready = false;
-            this._ensureReady();
-            return false;
-        }
-
-        const preset = this.context.presets.getActivePreset(isLeftClick);
-        if (!preset) {
-            this.abortClick(isLeftClick, true);
-            return false;
-        }
-
-        this._samProcessing = true;
-        this._isLeft = isLeftClick;
-
-        // Capture the viewer now so a focus change mid-inference cannot redirect
-        // the resulting annotation to a different viewport.
-        const viewer = this.context.viewer;
-
-        USER_INTERFACE.Loading.show(true);
-        USER_INTERFACE.Loading.text("Waiting for segmentation...");
-        this.sam.raiseSegmentationStarted();
-
-        // Defer so the loading overlay paints before the heavy work begins.
-        setTimeout(() => this._executeSegmentation(viewer, point), 0);
-        return true;
-    }
-
-    private async _executeSegmentation(viewer: any, point: any): Promise<void> {
-        const finish = () => {
-            this._samProcessing = false;
-            USER_INTERFACE.Loading.show(false);
-            this.sam.raiseSegmentationFinished();
-        };
-
-        try {
-            const ref = viewer.scalebar?.getReferencedTiledImage?.() || viewer.world.getItemAt(0);
-            if (!ref) {
-                finish();
-                return;
-            }
-            const ratio = OSDLib.pixelDensityRatio;
-
-            const capture = await this.sam.captureViewportImage(viewer);
-            if (!capture) {
-                finish();
-                return;
-            }
-
-            // Click position in the screenshot's device-pixel space: image →
-            // CSS viewer-element pixels → device pixels.
-            const el = ref.imageToViewerElementCoordinates(point);
-            const samCoords = { x: el.x * ratio, y: el.y * ratio };
-
-            const result = await this.sam.runInference(capture.blob, samCoords);
-            if (result) {
-                // Polygon points are REGION-LOCAL when `ref`/`viewer` shows a
-                // virtual-region crop — correct here because the annotation is
-                // added to that same region's fabric, and annotation export lifts
-                // region-local → parent-global uniformly. A future direct-to-global
-                // writer must translate via `ref.toParentImageCoordinates(pt)`.
-                const polygon = this.sam.maskToPolygon(result, ref, capture.width, capture.height, ratio, viewer);
-                if (polygon) {
-                    const visualProps = this.context.presets.getAnnotationOptions(this._isLeft);
-                    const factory = this.context.getAnnotationObjectFactory("polygon");
-                    const annotation = factory.create(polygon, visualProps);
-                    this.context.getFabric(viewer).addAnnotation(annotation);
-                }
-            }
-        } catch (error: any) {
-            console.error("SAM: error during segmentation:", error);
-            viewer.raiseEvent("error-user", {
-                originType: "plugin",
-                originId: "sam-segment-tool-experimental",
-                code: "E_SAM_SEGMENT",
-                message: "Error during segmentation: " + (error?.message || error),
-            });
-        } finally {
-            finish();
         }
     }
+
+    OSDAnnotationsRef.SegmentAnythingState = SegmentAnythingState;
+    return SegmentAnythingState;
 }
-
-OSDAnnotationsRef.SegmentAnythingState = SegmentAnythingState;
-
-export {};

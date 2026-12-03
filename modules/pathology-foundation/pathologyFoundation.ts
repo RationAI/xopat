@@ -96,7 +96,30 @@ export type { OverviewBudget } from "./lib/scheduler";
 
 // Library / core globals resolved at runtime (no cross-boundary ES imports).
 const OSD: any = (window as any).OpenSeadragon;
-const OSDAnnotations: any = (window as any).OSDAnnotations;
+
+/**
+ * The WebGL annotation engine (`annotations`; `annotations-gl` before the engine
+ * rename) when it is the deployment's engine. Resolved per call: modules load in
+ * any order, and a value captured at file load is whatever existed then.
+ */
+function annotationsGL(): any {
+    const sm = (window as any).singletonModule;
+    return ["annotations", "annotations-gl"].map(id => sm?.(id))
+        .find((m: any) => m && typeof m.layerFor === "function" && m.active !== false);
+}
+
+/** The deprecated fabric engine, when it is the deployment's engine. */
+function annotationsFabric(): any {
+    const g = (window as any).OSDAnnotations;
+    return g?.engine === "fabric" ? g : undefined;
+}
+
+/** Pure geometry/raster helpers of the WebGL engine (also present while it is dormant). */
+function annotationsGLStatics(): any {
+    const sm = (window as any).singletonModule;
+    return ["annotations", "annotations-gl"].map(id => sm?.(id)?.constructor)
+        .find((c: any) => c?.brush?.traceMask && c?.geometry?.signedArea);
+}
 
 /** i18n helper (`$.t` is global and always returns a string after init). */
 const t = (key: string, opts?: any): string => (window as any).$?.t?.(key, opts) ?? key;
@@ -2136,7 +2159,7 @@ class PathologyFoundation extends (XOpatModuleSingleton as any) {
         // Read 1:1: this method's whole point is a precise outline, so it must not be
         // handed the downscaled raster orientation uses.
         const { driverId, mask, bg } = await this._runTissueMask(viewer, options?.driver);
-        const context = this._annotations();
+        this._requireAnnotations();
         const ref = this._ref(viewer);
         const ratio = OSD.pixelDensityRatio;
 
@@ -2151,7 +2174,7 @@ class PathologyFoundation extends (XOpatModuleSingleton as any) {
         const bounds = boundsOfPolygons(polys);
         return {
             driver: driverId,
-            annotationIds: this._commitPolygons(viewer, context, polys),
+            annotationIds: this._commitPolygons(viewer, polys),
             viewCoverage: total ? tissue / total : 0,
             coverageScope: "current-view",
             bounds,
@@ -2202,7 +2225,7 @@ class PathologyFoundation extends (XOpatModuleSingleton as any) {
         const { survey, raster } = await this._surveySlide(viewer, options);
 
         if (options?.annotate && survey.localPolys.length) {
-            this._commitPolygons(viewer, this._annotations(), survey.localPolys);
+            this._commitPolygons(viewer, survey.localPolys);
         }
 
         let hint: string | null | undefined;
@@ -5470,7 +5493,7 @@ class PathologyFoundation extends (XOpatModuleSingleton as any) {
             toLocal(bounds.x + bounds.width, bounds.y + bounds.height),
             toLocal(bounds.x, bounds.y + bounds.height),
         ];
-        this._commitPolygons(viewer, this._annotations(), [poly]);
+        this._commitPolygons(viewer, [poly]);
     }
 
     async tissueCoverage(
@@ -5481,16 +5504,7 @@ class PathologyFoundation extends (XOpatModuleSingleton as any) {
         // Read 1:1 — the annotation's rings are rasterized against this mask, so its
         // pixels must line up with the geometry rather than a downscaled proxy.
         const { driverId, mask, bg } = await this._runTissueMask(viewer, options?.driver);
-        const context = this._annotations();
-        const fabric = context.getFabric(viewer);
-        const object = fabric?.findObjectOnCanvasByIncrementId?.(annotationId);
-        if (!object) throw new Error(`No annotation with id ${annotationId} on the active viewer.`);
-
-        const factory = context.getAnnotationObjectFactory(object.factoryID);
-        const raw = factory?.toPointArray?.(object, OSDAnnotations.AnnotationObjectFactory.withObjectPoint);
-        if (!raw || !raw.length) throw new Error("The annotation has no polygon geometry to measure.");
-
-        const imageRings: Point[][] = Array.isArray(raw[0]) ? raw : [raw];
+        const imageRings = this._annotationRings(viewer, annotationId);
         const ref = this._ref(viewer);
         const ratio = OSD.pixelDensityRatio;
         // image → CSS → device px → RASTER px. The last step is 1:1 for this read, but
@@ -5560,7 +5574,7 @@ class PathologyFoundation extends (XOpatModuleSingleton as any) {
                 )
                 : { polygon: null, status: "empty" as SegmentStatus, statusMessage: "The driver returned no mask for this point." };
             const poly = outcome.polygon;
-            const ids = poly ? this._commitPolygons(viewer, this._annotations(), [poly]) : [];
+            const ids = poly ? this._commitPolygons(viewer, [poly]) : [];
             const bounds = boundsOfPolygons([poly]);
             return {
                 driver: driver.id,
@@ -5766,8 +5780,9 @@ class PathologyFoundation extends (XOpatModuleSingleton as any) {
 
     /** Increment id of the currently selected annotation on the viewer, or null. */
     getSelectedAnnotationId(viewer: any): string | number | null {
-        const context = this._annotations();
-        const selected = context.getFabric(viewer)?.getSelectedAnnotations?.() || [];
+        const gl = annotationsGL();
+        if (gl) return gl.layerFor(viewer)?.selectedIds?.()[0] ?? null;
+        const selected = this._annotations().getFabric(viewer)?.getSelectedAnnotations?.() || [];
         const id = selected[0]?.incrementId;
         return id === undefined ? null : id;
     }
@@ -5780,7 +5795,8 @@ class PathologyFoundation extends (XOpatModuleSingleton as any) {
         const existing = this.getSelectedAnnotationId(viewer);
         if (existing !== null) return existing;
 
-        const fabric = this._annotations().getFabric(viewer);
+        const gl = annotationsGL();
+        const fabric = gl ? null : this._annotations().getFabric(viewer);
         const Dialogs = (window as any).Dialogs;
         const message = opts?.message || t("pathology.selectAnnotationPrompt");
         const timeoutMs = opts?.timeoutMs ?? 60000;
@@ -5788,7 +5804,9 @@ class PathologyFoundation extends (XOpatModuleSingleton as any) {
         return new Promise<string | number | null>(resolve => {
             let done = false;
             let timer: any;
+            let offGL: (() => void) | null = null;
             const cleanup = () => {
+                offGL?.();
                 fabric?.removeHandler?.("annotation-selection-changed", onSel);
                 document.removeEventListener("keydown", onKey, true);
                 if (timer) window.clearTimeout(timer);
@@ -5798,9 +5816,15 @@ class PathologyFoundation extends (XOpatModuleSingleton as any) {
                 const obj = (e?.selected || [])[0];
                 if (obj?.incrementId !== undefined) finish(obj.incrementId);
             };
+            // WebGL engine: ids, scoped to this viewer.
+            const onSelGL = (e: any) => {
+                const id = e?.ids?.[0] ?? e?.layer?.selectedIds?.()[0];
+                if (id !== undefined) finish(id);
+            };
             const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") finish(null); };
 
-            fabric?.addHandler?.("annotation-selection-changed", onSel);
+            if (gl) offGL = gl.on("annotation-selection-changed", onSelGL, { viewer });
+            else fabric?.addHandler?.("annotation-selection-changed", onSel);
             document.addEventListener("keydown", onKey, true);
             timer = window.setTimeout(() => finish(null), timeoutMs);
             if (Dialogs?.show) Dialogs.show(message, Math.min(timeoutMs, 15000), Dialogs.MSG_INFO);
@@ -6562,10 +6586,41 @@ class PathologyFoundation extends (XOpatModuleSingleton as any) {
         });
     }
 
+    /** The fabric engine's module instance (only when fabric is the deployment's engine). */
     private _annotations(): any {
-        const context = OSDAnnotations?.instance?.();
+        const context = annotationsFabric()?.instance?.();
         if (!context) throw new Error("The annotations module is not available.");
         return context;
+    }
+
+    /** Throws when no annotation engine runs: results of these jobs are annotations. */
+    private _requireAnnotations(): void {
+        if (!annotationsGL() && !annotationsFabric()) throw new Error("The annotations module is not available.");
+    }
+
+    /** Outline of an annotation as image-space rings (outer first), whichever engine runs. */
+    private _annotationRings(viewer: any, annotationId: string | number): Point[][] {
+        const gl = annotationsGL();
+        if (gl) {
+            const layer = gl.layerFor(viewer);
+            const id = Number(annotationId);
+            const rings: number[][] | null | undefined = layer && Number.isFinite(id) ? layer.ringsOf(id) : null;
+            if (!layer || !layer.get(id)) throw new Error(`No annotation with id ${annotationId} on the active viewer.`);
+            const pts = (rings || []).map(r => {
+                const out: Point[] = [];
+                for (let i = 0; i + 1 < r.length; i += 2) out.push({ x: r[i], y: r[i + 1] });
+                return out;
+            }).filter(r => r.length >= 3);
+            if (!pts.length) throw new Error("The annotation has no polygon geometry to measure.");
+            return pts;
+        }
+        const context = this._annotations();
+        const object = context.getFabric(viewer)?.findObjectOnCanvasByIncrementId?.(annotationId);
+        if (!object) throw new Error(`No annotation with id ${annotationId} on the active viewer.`);
+        const factory = context.getAnnotationObjectFactory(object.factoryID);
+        const raw = factory?.toPointArray?.(object, (x: number, y: number) => ({ x, y }));
+        if (!raw || !raw.length) throw new Error("The annotation has no polygon geometry to measure.");
+        return Array.isArray(raw[0]) ? raw : [raw];
     }
 
     private _ref(viewer: any): any {
@@ -6614,7 +6669,36 @@ class PathologyFoundation extends (XOpatModuleSingleton as any) {
         return (preset ? presets.getAnnotationOptionsFromInstance?.(preset, true) : {}) || {};
     }
 
-    private _commitPolygons(viewer: any, context: any, polys: Array<Point[] | null>): Array<string | number> {
+    /**
+     * The class new pathology annotations get (WebGL engine): the class active in
+     * the UI, else a dedicated "Pathology" class created once.
+     */
+    private _glPresetId(gl: any): string {
+        const active = gl.activePresetId?.();
+        if (active && gl.presets.byId(active)) return active;
+        const id = this._pathologyPresetId != null ? String(this._pathologyPresetId) : "pathology";
+        if (!gl.presets.byId(id)) {
+            gl.presets.upsert({ presetID: id, color: "#2e7d32", factoryID: "polygon",
+                meta: { category: { name: "Category", value: t("pathology.presetName") } } });
+        }
+        this._pathologyPresetId = id;
+        return id;
+    }
+
+    private _commitPolygons(viewer: any, polys: Array<Point[] | null>): Array<string | number> {
+        const gl = annotationsGL();
+        if (gl) {
+            const layer = gl.layerFor(viewer);
+            if (!layer) throw new Error("The annotations module is not available on this viewer.");
+            const presetId = this._glPresetId(gl);
+            const POLYGON = gl.constructor.Shape.POLYGON;
+            const records = polys.filter((p): p is Point[] => !!p && p.length >= 3).map(p => ({
+                type: POLYGON, presetId, rings: [p.flatMap(pt => [pt.x, pt.y])],
+            }));
+            // One undo step for the whole result.
+            return records.length ? layer.add(records) : [];
+        }
+        const context = this._annotations();
         const factory = context.getAnnotationObjectFactory("polygon");
         const visualProps = this._resolveVisualProps(context);
         const fabric = context.getFabric(viewer);
@@ -6719,7 +6803,21 @@ class PathologyFoundation extends (XOpatModuleSingleton as any) {
      * enough to turn several cores into one contour spanning the whole scope.
      */
     private _traceOuterContours(mask: MaskResult): Point[][] {
-        this.MagicWand = this.MagicWand || OSDAnnotations.makeMagicWand();
+        // The WebGL engine's crack-following tracer: rings on pixel corners, outer
+        // boundaries clockwise (positive signed area in y-down space), holes the
+        // other way. Every outer boundary — islands inside holes included — like
+        // the fabric engine's `!inner` contours.
+        const statics = annotationsGLStatics();
+        if (statics) {
+            const rings: number[][] = statics.brush.traceMask({ w: mask.width, h: mask.height, data: mask.binaryMask });
+            return rings.filter(r => statics.geometry.signedArea(r) > 0).map(r => {
+                const pts: Point[] = [];
+                for (let i = 0; i + 1 < r.length; i += 2) pts.push({ x: r[i], y: r[i + 1] });
+                return pts;
+            });
+        }
+        this.MagicWand = this.MagicWand || annotationsFabric()?.makeMagicWand?.();
+        if (!this.MagicWand) throw new Error("The annotations module is not available.");
         const contours = this.MagicWand.traceContours({
             data: mask.binaryMask,
             width: mask.width,

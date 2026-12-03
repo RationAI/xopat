@@ -1,0 +1,80 @@
+{
+    "id": "annotations-gl",
+    "name": "%meta.name%",
+    "description": "%meta.description%",
+    "author": "RationAI",
+    "version": "0.1.0",
+    "icon": "ph-polygon",
+    "stability": "experimental",
+    "categories": ["Annotations"],
+    "keywords": ["annotations", "webgl", "vector", "performance"],
+    "requires": [],
+    // Experimental replacement candidate for the fabric-based `annotations`
+    // module. Fully independent of it: loading both is supported, each keeps
+    // its own data, IO bundle and UI. See README.md.
+    "io": {
+        "capabilities": [
+            { "id": "bundle-export", "kind": "bundle", "label": "Annotations GL bundle export" },
+            { "id": "bundle-import", "kind": "bundle", "label": "Annotations GL bundle import" },
+            // Per-item persistence; inert until an admin binds the capability to a sink.
+            { "id": "crud:annotation", "kind": "crud", "label": "Annotation (GL)" },
+            { "id": "crud:preset",     "kind": "crud", "label": "Annotation class (GL)" }
+        ]
+    },
+    // How the brush and the other area tools add to and cut from a shape:
+    // "vector" clips polygons (exact away from the stroke, no canvas needed),
+    // "raster" paints on a grid of about one screen pixel and traces it back.
+    "brushEngine": "vector",
+    // Grab margin (screen pixels) used by hit-testing. Clamped to 0..32.
+    "hitTolerancePx": 5,
+    // Features whose bounding box is smaller than this many screen pixels are
+    // drawn as dots (level of detail). Clamped to 0.5..32.
+    "lodPx": 3,
+    // What happens where annotations are too dense to tell apart (zoomed out
+    // over hundreds of thousands): "cluster" draws one count pill per crowded
+    // region, "cull" stops drawing them, "off" keeps drawing every dot. The
+    // default of a user preference (settings → Display).
+    "densityMode": "cluster",
+    // "cull": shapes smaller than this many screen pixels are not drawn.
+    // Clamped to 0..32 and never above lodPx.
+    "cullPx": 1,
+    // A region counts as crowded when its dots and markers would paint more
+    // than this share of it. Clamped to 0.05..4.
+    "densityCoverage": 0.35,
+    // "cluster": a crowded region up to this many screen pixels wide becomes
+    // one pill. Clamped to 32..512.
+    "clusterCellPx": 96,
+    // Maximum annotations per render chunk. Bounds the cost of rebuilding the
+    // geometry of one chunk after an edit. Clamped to 256..65536.
+    "chunkCapacity": 2048,
+    // Main-thread milliseconds per frame spent tessellating chunks.
+    "buildBudgetMs": 10,
+    // Upper bound on GPU geometry memory (MB) before far chunks are evicted.
+    "gpuBudgetMB": 768,
+    // Value labels (pills) are drawn only while at most this many labelled
+    // annotations are in view; text annotations are capped at the same number.
+    // 0 switches value labels off.
+    "labelMaxCount": 300,
+    // Annotations smaller than this many screen pixels get no value label.
+    "labelMinPx": 24,
+    // Default of the "comments on annotations" display toggle.
+    "commentsEnabled": true,
+    // Annotation layers. Set to false when the destination has nowhere to keep
+    // them: no layer is created, no annotation carries a layer id, nothing about
+    // layers is read from or written to files and per-record storage, and the
+    // layer UI and scripting calls are off. Groups, classes and filters are
+    // unaffected.
+    "layers": true,
+    // Persist through the IO pipeline (bundle export/import per slide).
+    "ioEnabled": true,
+    // Per-item persistence: how many pending operations are kept on disk (they
+    // survive a reload) for a destination that is slow or offline. A larger
+    // backlog is still accepted and sent in order; the part past this number is
+    // "unsaved" until the queue drains. Clamped to 100..1000000.
+    "crudOutboxMaxEntries": 5000,
+    // Format used for bundle exports when the destination does not pin one.
+    "defaultFormat": "native",
+    // The developer panel (AppBar Tools -> "Annotations GL panel"). Switch it off
+    // in a deployment that loads a UI plugin for this module.
+    "testPanel": true
+}

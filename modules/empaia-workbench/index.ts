@@ -34,17 +34,22 @@ import {
 
 import { registerWorkbenchAuthBroker, setWorkbenchIdentity } from "./auth-broker";
 import {
-    isExportable, registerEmpaiaConvertor, REQUIRED_EXPORT_PROPS,
+    EMPAIA_CONVERTOR_FORMAT, isExportable, registerEmpaiaConvertor, REQUIRED_EXPORT_PROPS,
     setAnnotationMappingContextProvider, type AnnotationMappingContext,
 } from "./convertor";
 import {
-    annotationColorMap, factoryForRoiType, getAppName, isContainerized, isV3Ead, pixelmapColorMap,
+    annotationColorMap, classLabel, factoryForRoiType, getAppName, isContainerized, isV3Ead, pixelmapColorMap,
     type EadAnnotationType, type EadDocument, type EadMode,
 } from "./ead";
 import {
-    fromJobInputs, missingSourceKind, modeBlockers, orderedModes, roiInputs, roiMode,
+    classOptions, formInputs, fromJobInputs, missingSourceKind, modeBlockers, orderedModes,
+    resolveModeInputs, roiInputs, roiMode, type ModeInput,
     roiTypeForDrawing, sourceModeFor, wsiInputKey,
 } from "./inputs";
+import {
+    classChoices, emptyValues, InputValueError, needsForm, problems, validateValues, withOnlyCandidates,
+    type InputChoices, type InputValues, type ReadContext,
+} from "./input-values";
 import { isJobOfMode } from "./types";
 import { describeRemoteError, RemoteRefusal } from "./errors";
 import {
@@ -52,20 +57,27 @@ import {
     type BatchDraft, type JobResults,
 } from "./job-runner";
 import {
-    describeOutputs, labelForOutputValue, outputKind, perItemOutputs,
+    describeOutputs, labelForOutputValue, outputKind, perItemOutputs, pixelmapDisplayName,
     soleAnnotationOutput, summarizeAnnotationValues, zipRegionResults,
     type OutputItem, type RegionResultRow,
 } from "./outputs";
 import {
-    isEmptyResultConclusive, regionStaysVisible, resolveVisibleJobs,
+    areasOverlap, isEmptyResultConclusive, regionStaysVisible, resolveVisibleJobs,
     DEFAULT_EMPTY_OUTPUT_RETRIES, DEFAULT_EMPTY_OUTPUT_WINDOW_MS,
-    type OutputWait, type OutputWaitBudget,
+    type Bounds, type JobArea, type OutputWait, type OutputWaitBudget,
 } from "./visibility";
 import { EMPAIA_PROTOCOL_ID, getPixelmapSource, registerEmpaiaProtocol, type EmpaiaProtocolContext } from "./protocol";
 import { ANNOTATIONS_SINK_ID, makeAnnotationsSink, makeAppStorageSink } from "./sink";
-import { isJobCreated, isJobTerminal, isJobValidationPending } from "./types";
+import { regionRuns } from "./region-status";
+import {
+    annotationsEngine, idsWithAnyProp, nativeOf, unionBounds, viewOf, type AnnotationView,
+} from "./annotation-engine";
+import { displayStatus, isJobCreated, isJobTerminal, isJobValidationPending, jobSucceeded } from "./types";
 import type { ExtendedScope, Job, JobStatus, Pixelmap, Slide, SlideInfo } from "./types";
 import { flattenClassNamespaces, Wbs3Client, type PermittedClass } from "./wbs3-client";
+
+/** The analysis whose values an annotation carries (transient property; see `_attachPerAnnotationValues`). */
+const VALUE_JOB_PROP = "empaiaValueJobId";
 
 /** Preset id prefix for classes discovered on the EMPAIA side. */
 const PRESET_PREFIX = "empaia:";
@@ -283,6 +295,7 @@ class EmpaiaWorkbench extends XOpatModuleSingleton {
     private readonly _warnedUnattributable = new Set<string>();
     /** Disposers for the IO binding claims and the persisted-property registration. */
     private _bindingClaims: Array<() => void> = [];
+    private _disposeValueProps?: () => void;
     private _disposeProps?: () => void;
     /** Guards against several resume attempts stacking on one auth wait. */
     private _resuming = false;
@@ -302,6 +315,8 @@ class EmpaiaWorkbench extends XOpatModuleSingleton {
      * we fall back to trusting the EAD-derived preset ids.
      */
     private _permittedClasses?: Set<string>;
+    /** class value → server-side name (`GET /class-namespaces`), for labels. */
+    private _classNames = new Map<string, string>();
 
     private _jobRunner!: JobRunner;
     private _ready = false;
@@ -324,6 +339,9 @@ class EmpaiaWorkbench extends XOpatModuleSingleton {
             pollMs: () => Number(this.getStaticMeta("jobPollMs", 2000)) || 2000,
             pollMaxMs: () => Number(this.getStaticMeta("jobPollMaxMs", 30000)) || 30000,
             onAuthStalled: () => { void this._resumePolling(); },
+            onPollFailed: (error: unknown) => this.raiseEvent("poll-failed", {
+                error, message: this.describeError(error, $.t("jobs.pollFailed", { ns: "empaia-workbench" })),
+            }),
             onJobsChanged: (slideId: string, jobs: Job[]) => this._onJobsChanged(slideId, jobs),
             onPollTick: (slideId: string, jobs: Job[]) => this._onPollTick(slideId, jobs),
             isAwaitingOutputs: (job: Job) => this._outputWaits.has(String(job?.id ?? "")),
@@ -430,6 +448,30 @@ class EmpaiaWorkbench extends XOpatModuleSingleton {
         return describeRemoteError(error, fallback);
     }
 
+    /**
+     * The name to show for a class value — pixel-map channels and legends, class
+     * pickers. The server's class namespace first, then the EAD, then the last
+     * path segment made readable; never the raw dotted id.
+     */
+    getClassLabel(value: unknown): string {
+        return classLabel(this._ead, value, this._classNames);
+    }
+
+    /** A pixel map's display name; same-named maps in `maps` are told apart by time. */
+    getPixelmapName(map: Pixelmap | undefined, maps: Array<Pixelmap | undefined> = []): string {
+        return pixelmapDisplayName(map, maps);
+    }
+
+    /** Status to show for a job: `status` corrected by input/output validation. */
+    displayStatus(job: Job | undefined): JobStatus | undefined {
+        return displayStatus(job);
+    }
+
+    /** Finished, and its outputs passed validation. */
+    jobSucceeded(job: Job | undefined): boolean {
+        return jobSucceeded(job);
+    }
+
     /** True when the backend refused permanently (412 foreign scope / 423 locked). */
     isPermanentRefusal(error: any): boolean {
         return error instanceof RemoteRefusal && error.permanent;
@@ -441,7 +483,8 @@ class EmpaiaWorkbench extends XOpatModuleSingleton {
      * Reads the native property the convertor stamps, but through the same
      * normalization the wire check uses, so the two can never drift.
      */
-    isJobOwned(object: any): boolean {
+    isJobOwned(given: any): boolean {
+        const object = this._asView(given);
         if (typeof object?.empaiaJobId === "string" && object.empaiaJobId) return true;
         return isJobCreated({ creator_type: object?.empaiaCreatorType });
     }
@@ -455,7 +498,7 @@ class EmpaiaWorkbench extends XOpatModuleSingleton {
      * annotation object or a bare EMPAIA id.
      */
     lockingJobFor(objectOrId: any): string | undefined {
-        const id = typeof objectOrId === "string" ? objectOrId : objectOrId?.empaiaId;
+        const id = typeof objectOrId === "string" ? objectOrId : this._asView(objectOrId)?.empaiaId;
         if (typeof id !== "string" || !id) return undefined;
         const jobs = this._lockedAnnotations.get(id);
         if (!jobs?.size) return undefined;
@@ -493,7 +536,7 @@ class EmpaiaWorkbench extends XOpatModuleSingleton {
             this.applyKnownLocks();
             // A newly recognised region may have to leave the screen at once:
             // it belongs to an analysis nobody is showing.
-            this.getAnnotations()?.reapplyVisibility?.();
+            this._reapplyRegionVisibility();
         }
     }
 
@@ -509,11 +552,11 @@ class EmpaiaWorkbench extends XOpatModuleSingleton {
      * feature. Nor is a region whose holder we only learned from a refusal
      * ("holder unknown"): no visibility decision can honour it, so it stays.
      *
-     * Implemented as an annotations-module visibility *gate* rather than by
-     * writing `object.visible`: visibility there is derived on every filter,
-     * layer and edit pass, so a written flag would be overwritten within the
-     * next interaction. It is deliberately NOT an annotation filter either —
-     * those are the user's own selection, displayed and cleared as such.
+     * Implemented as this module's own visibility *owner* on the annotation layer
+     * (`layer.hide(ids, owner)` / `layer.show(ids, owner)`): an annotation shows only while no
+     * owner hides it, so this never un-hides what a filter or a hidden class hid.
+     * It is deliberately NOT an annotation filter — those are the user's own
+     * selection, displayed and cleared as such.
      *
      * The rule itself lives in `visibility.ts`, as a pure function of who locked
      * the region and what those analyses are doing.
@@ -535,39 +578,75 @@ class EmpaiaWorkbench extends XOpatModuleSingleton {
         });
     }
 
-    /** Stamp `readOnly` on every resident annotation known to be locked. */
+    /**
+     * Make known locks visible. Locking itself is a lock *policy* registered with
+     * the annotation engine (`_configureAnnotationsModule`): it is asked whenever
+     * an annotation is about to be edited or its padlock is drawn, so a lock
+     * learned before hydration applies the moment the annotation arrives, and
+     * nothing is written onto the annotation (a write would be dispatched to the
+     * workbench as an edit — of a record the backend refuses to edit).
+     */
     applyKnownLocks(viewer?: any): void {
         if (!this._lockedAnnotations.size) return;
-        const annotations = this.getAnnotations();
-        if (!annotations) return;
+        const layers = viewer ? [this._empaiaLayer(viewer)] : this._empaiaLayers();
+        for (const layer of layers) layer?.requestRender?.();
+    }
 
-        const fabrics = viewer ? [this._empaiaFabric(viewer)] : this._empaiaFabrics();
-        for (const fabric of fabrics) {
-            for (const object of (fabric?.canvas?.getObjects?.() ?? []) as any[]) {
-                const id = object?.empaiaId;
-                if (typeof id !== "string" || object.readOnly) continue;
-                if (!this._lockedAnnotations.has(id)) continue;
-                try {
-                    fabric.setAnnotationReadOnly(object, true);
-                } catch (e: any) {
-                    console.warn("[empaia-workbench] could not mark annotation read-only:", e?.message ?? e);
-                }
+    /** Does the lock policy hold this annotation (record of the engine). */
+    private _lockedRecord(rec: any): boolean {
+        const id = typeof rec?.props?.empaiaId === "string" && rec.props.empaiaId
+            ? rec.props.empaiaId : this._empaiaIdByIncrement.get(String(rec?.id));
+        return !!id && this._lockedAnnotations.has(id);
+    }
+
+    /**
+     * Apply the region visibility rule (`_annotationVisibilityGate`) to every
+     * resident annotation an analysis has locked. Cost follows the locked
+     * regions, not the slide.
+     */
+    private _reapplyRegionVisibility(): void {
+        const gl = annotationsEngine();
+        if (!gl) return;
+        for (const layer of this._empaiaLayers()) {
+            const hide: number[] = [], show: number[] = [];
+            for (const id of idsWithAnyProp(layer, ["empaiaId"])) {
+                const view = this._view(layer, id);
+                if (!view?.empaiaId || !this._lockedAnnotations.has(view.empaiaId)) continue;
+                (this._annotationVisibilityGate(view) ? show : hide).push(id);
             }
+            if (hide.length) layer.hide(hide, this.uid);
+            if (show.length) layer.show(show, this.uid);
         }
     }
 
-    /** Every canvas that could hold this examination's annotations. */
-    private _empaiaFabrics(): any[] {
+    /** One annotation as the workbench reads it. */
+    private _view(layer: any, id: number): AnnotationView | undefined {
+        return viewOf(annotationsEngine(), layer, id, (local) => this._empaiaIdByIncrement.get(String(local)));
+    }
+
+    /** Views of a layer's annotations carrying any of the EMPAIA linkage `props`. */
+    private _viewsWith(layer: any, props: string[]): AnnotationView[] {
+        if (!layer) return [];
+        const out: AnnotationView[] = [];
+        for (const id of idsWithAnyProp(layer, props)) {
+            const view = this._view(layer, id);
+            if (view) out.push(view);
+        }
+        return out;
+    }
+
+    /** Every annotation layer that could hold this examination's annotations. */
+    private _empaiaLayers(): any[] {
         const found: any[] = [];
         for (const slideId of new Set([...this._visibleJobs.keys(), this._activeSlideId ?? ""])) {
             if (!slideId) continue;
             for (const viewer of this.getViewersForSlide(slideId)) {
-                const fabric = this._empaiaFabric(viewer);
-                if (fabric && !found.includes(fabric)) found.push(fabric);
+                const layer = this._empaiaLayer(viewer);
+                if (layer && !found.includes(layer)) found.push(layer);
             }
         }
         if (!found.length) {
-            const fallback = this._empaiaFabric();
+            const fallback = this._empaiaLayer();
             if (fallback) found.push(fallback);
         }
         return found;
@@ -675,6 +754,11 @@ class EmpaiaWorkbench extends XOpatModuleSingleton {
     getRoiTypes(mode: EadMode = this._activeMode): EadAnnotationType[] {
         const seen = new Set<EadAnnotationType>();
         for (const input of roiInputs(this._ead, mode)) seen.add(input.type as EadAnnotationType);
+        // Further single regions drawn in the input form are regions too — a
+        // circle drawn for a second input must not read as the wrong shape.
+        for (const input of resolveModeInputs(this._ead, mode)) {
+            if (input.source === "region") seen.add(input.type as EadAnnotationType);
+        }
         return [...seen];
     }
 
@@ -700,7 +784,8 @@ class EmpaiaWorkbench extends XOpatModuleSingleton {
      * when the app declares no input its shape could fill.
      */
     roiTypeOf(object: any, mode: EadMode = this._activeMode): EadAnnotationType | undefined {
-        const factory = String(object?.factoryID ?? "");
+        const factory = String((typeof object === "number" ? this._findAnnotation(String(object)) : this._asView(object))
+            ?.factoryID ?? "");
         if (!factory) return undefined;
         return this.getRoiTypes(mode).find(type => factoryForRoiType(type) === factory);
     }
@@ -734,7 +819,10 @@ class EmpaiaWorkbench extends XOpatModuleSingleton {
         let changed = 0;
         if (!this.selectRoiPreset()) return { changed, refused: ["roi.noRoiInput"] };
 
-        for (const object of objects ?? []) {
+        for (const given of objects ?? []) {
+            // An annotation view, or its id.
+            const object = typeof given === "number" || typeof given === "string"
+                ? this._findAnnotation(String(given), viewer) : given;
             if (!object) continue;
             if (object.presetID === ROI_PRESET_ID) continue;
             if (!this.roiTypeOf(object)) { refused.push("roi.wrongShape"); continue; }
@@ -746,27 +834,14 @@ class EmpaiaWorkbench extends XOpatModuleSingleton {
                 continue;
             }
 
-            const fabric = this._fabricOf(object, viewer);
-            if (!fabric) { refused.push("roi.notOnCanvas"); continue; }
-            if (fabric.changeAnnotationPreset(object, ROI_PRESET_ID)) changed++;
+            // The layer actually holding it: in a grid the caller's viewer and the
+            // annotation's viewport can differ. Ids are unique on the page.
+            const layer = annotationsEngine()?.locate?.(Number(object.incrementId))?.layer;
+            if (!layer) { refused.push("roi.notOnCanvas"); continue; }
+            if (layer.update(Number(object.incrementId), { presetId: ROI_PRESET_ID })) changed++;
             else refused.push("roi.convertFailed");
         }
         return { changed, refused };
-    }
-
-    /**
-     * The wrapper actually holding this object — an explicit viewer first, then a
-     * scan. In a grid the caller's viewer and the object's canvas can differ (the
-     * panel acts on one viewport, the right-click happened in another), and
-     * `changeAnnotationPreset` on the wrong wrapper silently does nothing.
-     */
-    private _fabricOf(object: any, viewer?: any): any {
-        const preferred = viewer ? this._empaiaFabric(viewer) : undefined;
-        if (preferred?.canvas?._objects?.includes(object)) return preferred;
-        for (const fabric of this._empaiaFabrics()) {
-            if (fabric?.canvas?._objects?.includes(object)) return fabric;
-        }
-        return preferred ?? this._empaiaFabric(viewer);
     }
 
     /** `"single"` = one ROI per job, `"multiple"` = ROIs go into a collection. */
@@ -785,7 +860,7 @@ class EmpaiaWorkbench extends XOpatModuleSingleton {
         const needed = fromJobInputs(this._ead, mode);
         if (!needed.length) return [];
         return this.getJobs(slideId).filter(job =>
-            job?.status === "COMPLETED"
+            jobSucceeded(job)
             && needed.every(input => !!job.outputs?.[input.key]));
     }
 
@@ -1132,86 +1207,134 @@ class EmpaiaWorkbench extends XOpatModuleSingleton {
         this._disposeAuthWatch = undefined;
     }
 
-    /** The annotations module, or undefined when it is not loaded. */
+    /**
+     * The annotation engine (the WebGL `annotations` module), or undefined when
+     * it is not this deployment's engine. The deprecated fabric engine is not
+     * served: the workbench stands down without an engine (see `_boot`).
+     */
     getAnnotations(): any {
-        return (window as any).xmodule?.annotations ?? (window as any).OSDAnnotations?.instance?.();
+        return annotationsEngine();
     }
 
     /**
-     * Make the drawing tool produce ROIs of the type the app wants.
+     * Make the drawing tool produce ROIs of the type the app wants: the tool of
+     * the app's ROI shape, with the ROI class. Everything here is existing
+     * annotation-engine API — no bespoke drawing code exists in this integration.
      *
-     * Everything here is existing annotation-module API — the preset carries the
-     * colour, the active factory is the shape, `setMode` switches to the ordinary
-     * manual-create tool. No bespoke drawing code exists in this integration.
+     * `once` lends the toolbar for ONE region (`armTool`): the declared shape is
+     * used whatever tool was active, and the user's previous tool and class come
+     * back afterwards — the region input must not leave the user drawing ROIs
+     * with a tool they never picked. Resolves with the drawn annotation id, or
+     * null when the user switched tools or `signal` aborted. Without `once` the
+     * tool stays (multi-region batches draw several in a row).
      */
-    activateRoiTool(roiType?: EadAnnotationType): void {
+    activateRoiTool(
+        roiType?: EadAnnotationType,
+        options: { once?: boolean; viewer?: any; signal?: AbortSignal } = {},
+    ): Promise<number | null> | undefined {
         const annotations = this.getAnnotations();
         if (!annotations) {
             console.warn("[empaia-workbench] annotations module unavailable — cannot start ROI drawing.");
-            return;
+            return undefined;
         }
-        if (!this.selectRoiPreset(roiType)) return;
-        annotations.setMode(annotations.Modes.CUSTOM);
+        if (!this.selectRoiPreset(roiType)) return undefined;
+        const type = roiType ?? roiTypeForDrawing(this._ead, this._activeMode as EadMode);
+        const tool = factoryForRoiType(type);
+        if (options.once && typeof annotations.armTool === "function") {
+            return annotations.armTool(tool, {
+                presetId: ROI_PRESET_ID, viewer: options.viewer, signal: options.signal,
+            });
+        }
+        annotations.setTool(tool, { presetId: ROI_PRESET_ID });
+        return undefined;
     }
 
     /**
-     * Arm the ROI preset without touching the annotation mode.
+     * Arm the ROI class without changing the tool.
      *
      * Split out of {@link activateRoiTool} for callers that are *already* in a
-     * drawing mode — a custom mode that switched to `CUSTOM` here would switch
-     * itself off.
+     * drawing tool of their own (the quick-region tool).
      *
      * @return true when a ROI preset exists and is now selected.
      */
     selectRoiPreset(roiType?: EadAnnotationType): boolean {
         const annotations = this.getAnnotations();
         const preset = this._ensureRoiPreset(roiType);
-        if (!preset) {
-            // Only reachable when the annotations module itself is unavailable —
-            // `roiTypeForDrawing` is total, so the EAD can no longer prevent a
-            // preset. This used to fire for any app declaring no usable region
-            // input, and it was the whole of the user-facing feedback.
+        if (!preset || !annotations) {
             console.warn("[empaia-workbench] annotations module unavailable — cannot arm the region tool.");
             return false;
         }
-        annotations.presets.selectPreset(preset.presetID, true);
-        this._armRoiFactory(annotations, preset.objectFactory);
+        annotations.setActivePreset(preset.presetID, "primary");
         return true;
-    }
-
-    /** The user's own tool while the ROI shape is borrowed, see {@link _armRoiFactory}. */
-    private _roiToolLoan?: { previous: any; factory: any };
-
-    /**
-     * Selecting a preset does not change the drawing tool, so the ROI shape is
-     * set explicitly — and handed back once drawing ends (the mode returns to
-     * AUTO), unless the user picked another tool in the meantime.
-     */
-    private _armRoiFactory(annotations: any, factory: any): void {
-        const previous = annotations.getActiveFactory();
-        if (!factory || previous === factory) return;
-        annotations.setActiveFactory(factory);
-
-        if (this._roiToolLoan) {
-            // Still borrowed: only the ROI type changed, the user's tool is the same.
-            this._roiToolLoan.factory = factory;
-            return;
-        }
-        const loan = this._roiToolLoan = { previous, factory };
-        // Checked a microtask later, not in the event: switching between two
-        // non-AUTO modes can pass THROUGH AUTO (leaving selection-edit does),
-        // and handing the tool back there draws the region with the user's shape.
-        const giveBack = () => queueMicrotask(() => {
-            if (this._roiToolLoan !== loan || !annotations.isModeAuto()) return;
-            annotations.removeHandler("mode-changed", giveBack);
-            this._roiToolLoan = undefined;
-            if (annotations.getActiveFactory() === loan.factory) annotations.setActiveFactory(loan.previous);
-        });
-        annotations.addHandler("mode-changed", giveBack);
     }
 
     /** Preset id ROIs are drawn with — the plugin filters `annotation-create` on it. */
     get roiPresetId(): string { return ROI_PRESET_ID; }
+
+    /** An annotation as the workbench reads it ({@link AnnotationView}), by its id (unique on the page). */
+    annotationView(id: number | string, viewer?: any): AnnotationView | undefined {
+        return this._findAnnotation(String(id), viewer);
+    }
+
+    /**
+     * A region's size in slide pixels, from its bounding box. `megapixels` is
+     * what the large-region warning compares against `areaWarningMp`.
+     */
+    regionSize(id: number | string, viewer?: any): { width: number; height: number; megapixels: number } | undefined {
+        const view = this.annotationView(id, viewer);
+        const box = view?.layer?.bbox?.(view.id);
+        if (!box) return undefined;
+        const width = Math.max(0, Math.round(box.maxX - box.minX));
+        const height = Math.max(0, Math.round(box.maxY - box.minY));
+        return { width, height, megapixels: (width * height) / 1e6 };
+    }
+
+    /**
+     * Regions bigger than this (megapixels) are not auto-run: the app may take
+     * very long on them, so the user confirms from the panel. Deployment knob
+     * (`getStaticMeta`), `0` disables the check.
+     */
+    areaWarningMp(): number {
+        const value = Number(this.getStaticMeta("areaWarningMp", 25));
+        return Number.isFinite(value) && value >= 0 ? value : 25;
+    }
+
+    /** The annotations of the layer showing this examination drawn with `presetId`, as views. */
+    annotationViewsOfPreset(presetId: string, viewer?: any): AnnotationView[] {
+        const layer = this._empaiaLayer(viewer);
+        if (!layer?.idsOf) return [];
+        const out: AnnotationView[] = [];
+        for (const id of layer.idsOf({ presetId }) as Uint32Array) {
+            const view = this._view(layer, id);
+            if (view) out.push(view);
+        }
+        return out;
+    }
+
+    /** The annotation layer of a viewer showing this examination (see `_empaiaLayer`). */
+    annotationLayer(viewer?: any): any {
+        return this._empaiaLayer(viewer);
+    }
+
+    /**
+     * What callers hand in — a view, the engine's own record (an IO guard receives
+     * that), or a fabric-era object — as something with the EMPAIA fields on top.
+     */
+    private _asView(object: any): any {
+        if (!object || typeof object !== "object" || typeof object.type !== "number" || !Array.isArray(object.rings)) {
+            return object;
+        }
+        const props = object.props || {};
+        const id = Number(object.id);
+        return {
+            ...props,
+            incrementId: id,
+            presetID: object.presetId,
+            factoryID: this.getAnnotations()?.kind?.(object.type)?.id,
+            empaiaId: typeof props.empaiaId === "string" && props.empaiaId
+                ? props.empaiaId : this._empaiaIdByIncrement.get(String(id)),
+        };
+    }
 
     /** Server id of a local annotation, once it has been stored. */
     empaiaIdOf(incrementId: string | number | undefined): string | undefined {
@@ -1239,28 +1362,24 @@ class EmpaiaWorkbench extends XOpatModuleSingleton {
         return undefined;
     }
 
-    /** The live annotation with this incrementId, in any viewer showing our slide. */
-    private _findAnnotation(localId: string): any {
-        const wrappers = (globalThis as any).OSDAnnotations?.FabricWrapper?.instances?.() ?? [];
-        for (const fabric of wrappers) {
-            const found = fabric?.findObjectOnCanvasByIncrementId?.(localId);
-            if (found) return found;
-        }
-        return undefined;
+    /** The live annotation with this id (unique on the page), as a view. */
+    private _findAnnotation(localId: string, viewer?: any): AnnotationView | undefined {
+        const id = Number(localId);
+        if (!Number.isFinite(id)) return undefined;
+        const gl = annotationsEngine();
+        const layer = (viewer && gl?.layerFor?.(viewer)?.get?.(id) ? gl.layerFor(viewer) : undefined)
+            ?? gl?.locate?.(id)?.layer;
+        return layer ? this._view(layer, id) : undefined;
     }
 
     /**
-     * Index every annotation on the canvas that already knows its server id.
-     *
-     * Runs after an import rather than during it: `incrementId` is assigned at the
-     * very end of the load, so anything read before that would index ids that are
-     * about to change. Idempotent.
+     * Index every annotation of a layer that already knows its server id.
+     * Runs after an import (ids are final then). Idempotent.
      */
-    private _indexHydratedAnnotations(fabric: any): void {
-        const objects = fabric?.canvas?.getObjects?.() ?? [];
-        for (const o of objects) {
-            if (typeof o?.empaiaId === "string" && o.empaiaId && o.incrementId !== undefined) {
-                this._linkAnnotation(String(o.incrementId), o.empaiaId);
+    private _indexHydratedAnnotations(layer: any): void {
+        for (const view of this._viewsWith(layer, ["empaiaId"])) {
+            if (view.empaiaId && !this._empaiaIdByIncrement.has(String(view.id))) {
+                this._linkAnnotation(String(view.id), view.empaiaId);
             }
         }
     }
@@ -1291,11 +1410,12 @@ class EmpaiaWorkbench extends XOpatModuleSingleton {
      * @param onSlide the slide those analyses belong to (defaults to the active one)
      */
     async syncJobAnnotations(jobIds: string[], viewer?: any, onSlide?: string): Promise<void> {
-        const fabric = this._empaiaFabric(viewer);
-        if (!fabric) return;
+        const layer = this._empaiaLayer(viewer);
+        if (!layer) return;
 
         const wanted = new Set((jobIds ?? []).filter(Boolean).map(String));
-        const resident = (fabric.canvas?.getObjects?.() ?? []) as any[];
+        // Job output is recognised by the linkage it carries; only those are read.
+        const resident = this._viewsWith(layer, ["empaiaJobId", "empaiaCreatorType"]);
 
         // Evict first: the canvas must never briefly show both sets, and dropping
         // before fetching keeps the resident-id check below honest.
@@ -1307,7 +1427,8 @@ class EmpaiaWorkbench extends XOpatModuleSingleton {
         // of keeping ghosts nothing can ever remove.
         const stale = resident.filter(o =>
             this.isJobOwned(o) && !wanted.has(String(o?.empaiaJobId ?? "")));
-        if (stale.length) await this._dropInChunks(fabric, stale);
+        // Loaded data, not an edit: no undo step, no unsaved mark, never sent upstream.
+        if (stale.length) layer.evict(stale.map(o => o.id));
 
         // Values an unwanted analysis put in other shapes' label slots go with it.
         // Eviction alone cannot do this: the shape carrying a per-annotation value
@@ -1315,7 +1436,7 @@ class EmpaiaWorkbench extends XOpatModuleSingleton {
         // dropped — so its label would keep showing a prediction from an analysis
         // the user has just hidden. Runs before the early return below, because
         // hiding an analysis is exactly the case where nothing needs fetching.
-        this._clearHiddenLabelValues(resident, wanted);
+        this._clearHiddenLabelValues(layer, wanted);
 
         // What the *canvas* actually holds outranks our bookkeeping. A job marked
         // imported whose output is not resident (evicted above, a canvas replaced
@@ -1325,7 +1446,7 @@ class EmpaiaWorkbench extends XOpatModuleSingleton {
         const present = new Set(resident
             .map(o => (typeof o?.empaiaJobId === "string" ? o.empaiaJobId : undefined))
             .filter(Boolean) as string[]);
-        const imported = this._importedJobsOf(fabric);
+        const imported = this._importedJobsOf(layer);
         for (const id of [...imported]) {
             if (!wanted.has(id) || (!present.has(id) && !this._emptyJobs.has(id))) imported.delete(id);
         }
@@ -1376,8 +1497,8 @@ class EmpaiaWorkbench extends XOpatModuleSingleton {
                 continue;
             }
             this._assertAttributable(id, items);
-            await this._importAnnotations(fabric, items);
-            this._attachPerAnnotationValues(fabric, results, id);
+            await this._importAnnotations(layer, items, id);
+            this._attachPerAnnotationValues(layer, results, id);
         }
         // A region this pass learned to be locked may already be on the canvas.
         this.applyKnownLocks(viewer);
@@ -1438,67 +1559,150 @@ class EmpaiaWorkbench extends XOpatModuleSingleton {
     focusAnnotations(empaiaIds: Iterable<string>, slideId = this._activeSlideId): number {
         const wanted = new Set([...empaiaIds].map(String).filter(Boolean));
         if (!wanted.size) return 0;
-        const fabric = this._fabricForSlide(slideId);
-        const objects = ((fabric?.canvas?.getObjects?.() ?? []) as any[])
+        const layer = this._layerForSlide(slideId);
+        const objects = this._viewsWith(layer, ["empaiaId"])
             // Resident but hidden is not "on the slide": framing it would move
             // the view to a blank spot.
-            .filter(o => typeof o?.empaiaId === "string" && wanted.has(o.empaiaId) && o.visible !== false);
+            .filter(o => !!o.empaiaId && wanted.has(o.empaiaId) && !o.hidden);
         return this._frame(objects, slideId);
     }
 
-    /** Focus one annotation, or frame the union of several. */
-    private _frame(objects: any[], slideId = this._activeSlideId): number {
-        if (!objects.length) return 0;
+    /**
+     * Frame the regions a job consumed. Its direct inputs (`job.inputs`) plus
+     * the members of its input collections learned from the result read
+     * (`_lockedAnnotations`). Returns how many were framed.
+     */
+    focusJobInputs(jobId: string, slideId = this._activeSlideId): number {
+        const id = String(jobId ?? "");
+        if (!id) return 0;
+        const ids = new Set<string>();
+        const job = this.getJobs(slideId).find(j => String(j?.id ?? "") === id);
+        for (const value of Object.values(job?.inputs ?? {})) if (value) ids.add(String(value));
+        for (const [annotationId, jobs] of this._lockedAnnotations) if (jobs.has(id)) ids.add(annotationId);
+        return this.focusAnnotations(ids, slideId);
+    }
 
-        const fabric = this._fabricForSlide(slideId);
-        if (!fabric) return 0;
+    /** Focus one annotation, or frame the union of several. */
+    private _frame(objects: AnnotationView[], slideId = this._activeSlideId): number {
+        if (!objects.length) return 0;
+        const layer = this._layerForSlide(slideId);
+        if (!layer) return 0;
 
         if (objects.length === 1) {
             const only = objects[0];
-            // Passing the incrementId is what makes the module highlight it, not
-            // merely pan to it.
-            fabric.focusObjectOrArea(only, only.incrementId);
+            layer.focus(only.id);
+            // Focus alone pans; the highlight is what says "this one".
+            layer.highlight?.(only.id);
             return 1;
         }
-
-        let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
-        for (const object of objects) {
-            const box = fabric.getFocusBBox?.(object) ?? object.getBoundingRect?.(true, true);
-            if (!box || !Number.isFinite(box.left) || !Number.isFinite(box.top)) continue;
-            left = Math.min(left, box.left);
-            top = Math.min(top, box.top);
-            right = Math.max(right, box.left + (box.width ?? 0));
-            bottom = Math.max(bottom, box.top + (box.height ?? 0));
-        }
-        if (!Number.isFinite(left) || !Number.isFinite(top)) return 0;
-
-        fabric.focusArea({ left, top, width: right - left, height: bottom - top });
+        const box = unionBounds(objects.map(o => layer.bbox(o.id)));
+        if (!box) return 0;
+        layer.focusBounds(box);
         return objects.length;
     }
 
-    /** This analysis' annotations, on the canvas showing `slideId`. */
-    private _residentJobOutput(jobId: string, slideId = this._activeSlideId): any[] {
-        const fabric = this._fabricForSlide(slideId);
+    /** This analysis' annotations, on the layer showing `slideId`. */
+    private _residentJobOutput(jobId: string, slideId = this._activeSlideId): AnnotationView[] {
         const wanted = String(jobId);
-        return ((fabric?.canvas?.getObjects?.() ?? []) as any[])
-            .filter(o => String(o?.empaiaJobId ?? "") === wanted);
+        return this._viewsWith(this._layerForSlide(slideId), ["empaiaJobId"])
+            .filter(o => String(o.empaiaJobId ?? "") === wanted);
     }
 
-    /** The canvas of the (first) viewport showing this slide. */
-    private _fabricForSlide(slideId = this._activeSlideId): any {
+    // ── regions with an analysis running on them ────────────────────────────
+
+    /** slideId → annotation ids currently styled, so a finished run is un-styled. */
+    private readonly _runStyled = new Map<string, Set<number>>();
+    /** jobId → when its label was last rewritten (progress is throttled). */
+    private readonly _runLabelAt = new Map<string, number>();
+    private _disposeRunDisplay?: () => void;
+
+    /**
+     * Styles and the label slot for regions an analysis is running on.
+     * Transient by construction: styles are never exported, and the label prop
+     * is registered `transient`, so nothing here reaches the backend — a region
+     * locked by its job is never written to.
+     */
+    private _configureRegionRunDisplay(annotations: any): void {
+        this._disposeRunDisplay?.();
+        const disposers: Array<() => void> = [];
+        if (typeof annotations.defineStyle === "function") {
+            disposers.push(annotations.defineStyle(RUN_STYLE_RUNNING,
+                { strokeScale: 1.5, dash: [6, 4], dashSpeed: 10 }));
+            disposers.push(annotations.defineStyle(RUN_STYLE_FAILED,
+                { strokeScale: 1.5, dash: [2, 4] }));
+        }
+        if (typeof annotations.registerProps === "function") {
+            disposers.push(annotations.registerProps(`${this.uid}:run`, { [RUN_LABEL_PROP]: "string" }, { transient: true }));
+        }
+        if (typeof annotations.registerLabelProvider === "function") {
+            disposers.push(annotations.registerLabelProvider(`${this.uid}:run`, (record: any) => {
+                const text = record?.props?.[RUN_LABEL_PROP];
+                return typeof text === "string" && text ? text : undefined;
+            }, 10));
+        }
+        this._disposeRunDisplay = () => disposers.forEach(d => { try { d?.(); } catch { /* gone */ } });
+    }
+
+    /**
+     * Mark the regions of running and failed analyses on the slide. Called every
+     * poll; restyles only what changed, and rewrites a progress label at most
+     * every {@link RUN_LABEL_THROTTLE_MS}.
+     */
+    private _syncRegionRuns(slideId: string, jobs: Job[]): void {
+        const layer = this._layerForSlide(slideId);
+        if (!layer?.setStyle) return;
+        const runs = regionRuns(jobs, (jobId) => {
+            const members: string[] = [];
+            for (const [annotationId, holders] of this._lockedAnnotations) if (holders.has(jobId)) members.push(annotationId);
+            return members;
+        });
+
+        const previously = this._runStyled.get(slideId) ?? new Set<number>();
+        const byStyle = new Map<string, number[]>([[RUN_STYLE_RUNNING, []], [RUN_STYLE_FAILED, []]]);
+        const now = new Set<number>();
+        const app = this.getAppName() ?? "";
+        const stamp = Date.now();
+        for (const view of this._viewsWith(layer, ["empaiaId"])) {
+            const run = view.empaiaId ? runs.get(view.empaiaId) : undefined;
+            if (!run) continue;
+            now.add(view.id);
+            byStyle.get(run.state === "running" ? RUN_STYLE_RUNNING : RUN_STYLE_FAILED)!.push(view.id);
+            const label = run.state === "failed"
+                ? $.t("roi.stateFailed", { ns: "empaia-workbench", app, id: run.jobId.slice(0, 8) })
+                : run.progress !== undefined
+                    ? $.t("roi.stateProgress", { ns: "empaia-workbench", app, percent: Math.round(run.progress * 100) })
+                    : $.t("roi.stateProcessing", { ns: "empaia-workbench", app });
+            const current = layer.get?.(view.id)?.props?.[RUN_LABEL_PROP];
+            const last = this._runLabelAt.get(run.jobId) ?? 0;
+            // A new state always shows at once; only progress ticks are throttled.
+            const progressOnly = typeof current === "string" && current && run.state === "running" && run.progress !== undefined;
+            if (current !== label && (!progressOnly || stamp - last >= RUN_LABEL_THROTTLE_MS)) {
+                layer.setProps?.(view.id, { [RUN_LABEL_PROP]: label });
+                this._runLabelAt.set(run.jobId, stamp);
+            }
+        }
+        for (const [style, ids] of byStyle) if (ids.length) layer.setStyle(ids, style);
+        const cleared = [...previously].filter(id => !now.has(id));
+        if (cleared.length) {
+            layer.setStyle(cleared, null);
+            for (const id of cleared) if (layer.get?.(id)) layer.setProps?.(id, { [RUN_LABEL_PROP]: null });
+        }
+        this._runStyled.set(slideId, now);
+    }
+
+    /** The annotation layer of the (first) viewport showing this slide. */
+    private _layerForSlide(slideId = this._activeSlideId): any {
         const viewer = slideId ? this.getViewersForSlide(slideId)[0] : undefined;
-        return this._empaiaFabric(viewer);
+        return this._empaiaLayer(viewer);
     }
 
     /**
      * The imported-analyses set belonging to one canvas.
      *
-     * Identified by the fabric wrapper's viewer, falling back to the wrapper
-     * itself — the module-default fabric of a single-viewport deployment has no
-     * viewer to key on.
+     * Keyed by the layer's viewer.
      */
-    private _importedJobsOf(fabric: any): Set<string> {
-        const key = String(fabric?.viewer?.id ?? fabric?.id ?? "default");
+    private _importedJobsOf(layer: any): Set<string> {
+        const key = String(layer?.viewer?.uniqueId ?? layer?.viewer?.id ?? "default");
         let known = this._importedJobs.get(key);
         if (!known) {
             known = new Set<string>();
@@ -1509,8 +1713,8 @@ class EmpaiaWorkbench extends XOpatModuleSingleton {
 
     /** How many job-produced annotations are on the canvas right now. */
     countJobAnnotations(viewer?: any): number {
-        const fabric = this._empaiaFabric(viewer);
-        return (fabric?.canvas?.getObjects?.() ?? []).filter((o: any) => o?.empaiaJobId).length;
+        const layer = this._empaiaLayer(viewer);
+        return layer?.idsWithProp ? layer.idsWithProp("empaiaJobId").length : 0;
     }
 
     /**
@@ -1856,6 +2060,12 @@ class EmpaiaWorkbench extends XOpatModuleSingleton {
 
         this._learnFromJobs(jobs);
         this.raiseEvent("jobs-changed", { slideId, jobs });
+        // A run that ended while this tab watched it — successfully or not. Only
+        // transitions, never history: `_justSettled` ignores first sightings.
+        for (const job of settled) {
+            if (job.status === "ASSEMBLY" || job.status === "NONE") continue;
+            this.raiseEvent("job-finished", { slideId, job, status: displayStatus(job) });
+        }
         this._adoptOrphanBatch(slideId, jobs).catch((e: any) =>
             console.warn("[empaia-workbench] batch adoption failed:", e?.message ?? e));
         this._applyDefaultVisibility(slideId, jobs, arrived).catch((e: any) =>
@@ -1936,6 +2146,7 @@ class EmpaiaWorkbench extends XOpatModuleSingleton {
      * no second fetch path that could disagree with the first.
      */
     private _onPollTick(slideId: string, jobs: Job[]): void {
+        this._syncRegionRuns(slideId, jobs);
         if (!this._outputWaits.size) return;
         const due = (jobs ?? []).some(job =>
             this._outputWaits.get(String(job?.id ?? ""))?.slideId === slideId);
@@ -2030,13 +2241,135 @@ class EmpaiaWorkbench extends XOpatModuleSingleton {
      * the client can predict the 423 the backend will now raise for every one of
      * them. Without this the user meets the lock as a raw refusal from the wire.
      */
-    async runBatch(slideId = this._activeSlideId, mode: EadMode = this._activeMode): Promise<Job> {
+    async runBatch(slideId = this._activeSlideId, mode: EadMode = this._activeMode,
+        values: InputValues = {}): Promise<Job> {
         const draft = this.getBatch(slideId, mode);
         if (!draft) throw new Error($.t("error.batchNotReady", { ns: "empaia-workbench" }));
-        const job = await this._jobRunner.run(draft.jobId);
+        const valid = await this._validatedValues(mode, values, slideId);
+        const job = await this._jobRunner.runBatch(draft, valid);
         this.noteLockedAnnotations(batchMembers(draft), draft.jobId);
         this._clearBatch(slideId, mode);
         return job;
+    }
+
+    // ── input form ──────────────────────────────────────────────────────────
+
+    /**
+     * What the input form asks for in `mode`.
+     *
+     * `inputs` are the values the user fills (parameters, classes, pixel maps,
+     * lists, further regions) in WRITE order; `regionInputs` are the primary
+     * region inputs, listed because a class constraint on them is also a form
+     * question. `needsForm` is false for an app that takes only a slide and a
+     * region — its run stays one click.
+     */
+    getInputPlan(mode: EadMode = this._activeMode): {
+        inputs: ModeInput[]; regionInputs: ModeInput[]; needsForm: boolean; hasRegionInput: boolean;
+    } {
+        const inputs = formInputs(this._ead, mode);
+        const regionInputs = roiInputs(this._ead, mode);
+        return {
+            inputs, regionInputs,
+            needsForm: needsForm(inputs, this._ead, regionInputs),
+            hasRegionInput: regionInputs.length > 0,
+        };
+    }
+
+    /** Classes a region input accepts (its EAD constraint), with display names. */
+    getRegionClassOptions(input: ModeInput): Array<{ value: string; name: string }> {
+        return classOptions(this._ead, input.classes)
+            .map(option => ({ value: option.value, name: this.getClassLabel(option.value) }));
+    }
+
+    /** Classes a `class` input may take, with display names. */
+    getClassChoices(): Array<{ value: string; name: string }> {
+        return classChoices(this._ead).map(option => ({ value: option.value, name: this.getClassLabel(option.value) }));
+    }
+
+    /**
+     * What the form can pick from: the examination's slides and the pixel maps
+     * in this scope (the scope's own plus those of analyses on the slide).
+     * Read on demand — a pixel-map input is rare and the query is not free.
+     */
+    async getInputChoices(slideId = this._activeSlideId): Promise<InputChoices> {
+        const slides = (this._slides ?? []).map(s => ({ id: String(s.id) }));
+        const client = this._client;
+        if (!client) return { slides, pixelmaps: [] };
+        const jobIds = (this.getJobs(slideId) ?? []).map(j => String(j.id)).filter(Boolean);
+        const [own, produced] = await Promise.all([
+            client.queryPixelmaps({ creators: [client.scopeId] }).catch(() => [] as Pixelmap[]),
+            jobIds.length ? client.queryPixelmaps({ jobs: jobIds }).catch(() => [] as Pixelmap[]) : [],
+        ]);
+        const byId = new Map<string, Pixelmap>();
+        for (const map of [...own, ...produced]) if (map?.id) byId.set(String(map.id), map);
+        return {
+            slides,
+            pixelmaps: [...byId.values()].map(map => ({ ...map, id: String(map.id) })) as InputChoices["pixelmaps"],
+        };
+    }
+
+    /** The read context a form value is judged in: `wsi` keys resolve to the open slide. */
+    inputContext(choices: InputChoices, values: InputValues = {}, mode: EadMode = this._activeMode,
+        slideId = this._activeSlideId): ReadContext {
+        const slideKeys = new Set(resolveModeInputs(this._ead, mode)
+            .filter(i => i.source === "wsi").map(i => i.key));
+        return {
+            ead: this._ead, choices,
+            resolve: (key: string) => (slideKeys.has(key) ? slideId : values[key]),
+        };
+    }
+
+    /** Fresh form values for `mode`, single pixel-map candidates filled in. */
+    emptyInputValues(choices: InputChoices, mode: EadMode = this._activeMode): InputValues {
+        const plan = this.getInputPlan(mode);
+        return emptyValues(plan.inputs, this.inputContext(choices, {}, mode), plan.regionInputs);
+    }
+
+    /** Fill a single pixel-map candidate, clear one no longer offered (slide changed). */
+    refreshInputValues(values: InputValues, choices: InputChoices, mode: EadMode = this._activeMode): InputValues {
+        return withOnlyCandidates(this.getInputPlan(mode).inputs, values, this.inputContext(choices, values, mode));
+    }
+
+    /** Every form value not ready yet: slot → error (`input.validation.<code>`). */
+    inputProblems(values: InputValues, choices: InputChoices, mode: EadMode = this._activeMode): Map<string, InputValueError> {
+        const plan = this.getInputPlan(mode);
+        return problems(plan.inputs, values, this.inputContext(choices, values, mode), plan.regionInputs);
+    }
+
+    /** One problem as a sentence, in this module's namespace. */
+    describeInputProblem(error: InputValueError | undefined): string {
+        if (!error) return "";
+        return $.t(`input.validation.${error.code}`, { ns: "empaia-workbench", ...error.args });
+    }
+
+    private async _validatedValues(mode: EadMode, values: InputValues, slideId = this._activeSlideId): Promise<InputValues> {
+        const plan = this.getInputPlan(mode);
+        if (!plan.inputs.length && !plan.regionInputs.some(i => i.classes?.length)) return {};
+        const choices = await this.getInputChoices(slideId);
+        try {
+            return validateValues(plan.inputs, values, this.inputContext(choices, values, mode, slideId), plan.regionInputs);
+        } catch (e) {
+            if (e instanceof InputValueError) throw new Error(this.describeInputProblem(e));
+            throw e;
+        }
+    }
+
+    /**
+     * Start an analysis: the selected region(s) plus what the input form holds.
+     *
+     * Validates the form BEFORE anything is created upstream; the runner then
+     * writes in dependency order and removes the job again if any write fails.
+     */
+    async submitAnalysis(request: {
+        roiIds?: string[]; roiType?: EadAnnotationType; mode?: EadMode; values?: InputValues;
+    }, options: { autoRun?: boolean } = {}): Promise<Job> {
+        const mode = request.mode ?? this._activeMode;
+        const values = await this._validatedValues(mode, request.values ?? {});
+        return this._jobRunner.runStandalone({
+            roiIds: request.roiIds ?? [],
+            roiType: request.roiType ?? roiTypeForDrawing(this._ead, mode),
+            mode, values,
+        }, options);
     }
 
     /** Delete the staged job. Legal only in ASSEMBLY, which is where it is. */
@@ -2183,7 +2516,7 @@ class EmpaiaWorkbench extends XOpatModuleSingleton {
     latestCompletedJob(jobs: Job[]): Job | undefined {
         const at = (j: Job | undefined) => j?.ended_at ?? j?.started_at ?? j?.created_at ?? 0;
         return (jobs ?? [])
-            .filter(j => j?.status === "COMPLETED")
+            .filter(j => jobSucceeded(j))
             .reduce<Job | undefined>((best, j) => (!best || at(j) >= at(best) ? j : best), undefined);
     }
 
@@ -2220,8 +2553,42 @@ class EmpaiaWorkbench extends XOpatModuleSingleton {
             arrivedIds: arrived.map(job => String(job.id)),
             limit: this.visibleJobLimit(),
             orderOf: at,
+            overlaps: arrived.length ? this._overlapTest(slideId, byId) : undefined,
         });
         await this._setVisibleJobs(slideId, next);
+    }
+
+    /**
+     * Overlap of two analyses by the regions they ran on, for arrivals replacing
+     * shown results. Areas are read once per call from the canvas.
+     */
+    private _overlapTest(slideId: string, byId: Map<string, Job>): (a: string, b: string) => boolean {
+        const areas = new Map<string, JobArea>();
+        const area = (jobId: string): JobArea => {
+            if (areas.has(jobId)) return areas.get(jobId);
+            const value = this._jobArea(slideId, byId.get(jobId));
+            areas.set(jobId, value);
+            return value;
+        };
+        return (a, b) => areasOverlap(area(a), area(b));
+    }
+
+    private _jobArea(slideId: string, job: Job | undefined): JobArea {
+        if (!job) return undefined;
+        const mode = String(job.mode ?? "").toLowerCase() as EadMode;
+        const regionKeys = new Set(resolveModeInputs(this._ead, mode)
+            .filter(i => i.source === "roi" || i.source === "roi-collection" || i.source === "region")
+            .map(i => i.key));
+        if (!regionKeys.size) return "slide";
+        const ids = new Set<string>();
+        for (const [key, value] of Object.entries(job.inputs ?? {})) if (regionKeys.has(key) && value) ids.add(String(value));
+        for (const [annotationId, holders] of this._lockedAnnotations) if (holders.has(String(job.id))) ids.add(annotationId);
+        const layer = this._layerForSlide(slideId);
+        const boxes = this._viewsWith(layer, ["empaiaId"])
+            .filter(v => v.empaiaId && ids.has(v.empaiaId))
+            .map(v => layer.bbox?.(v.id))
+            .filter((b: any): b is Bounds => !!b);
+        return boxes.length ? boxes : undefined;
     }
 
     /**
@@ -2301,7 +2668,7 @@ class EmpaiaWorkbench extends XOpatModuleSingleton {
             }
         }
         // No viewport is showing the slide yet (the reconcile can run before the
-        // open completes). The module-default fabric is the historic behaviour and
+        // open completes). The engine's active layer is the historic behaviour and
         // is still right for the single-viewport case.
         if (!viewers.length) {
             try {
@@ -2314,7 +2681,7 @@ class EmpaiaWorkbench extends XOpatModuleSingleton {
         this._applyPixelmapVisibility(slideId, jobIds);
         // The regions those analyses were run on follow them on and off the
         // slide — see `_annotationVisibilityGate`.
-        this.getAnnotations()?.reapplyVisibility?.();
+        this._reapplyRegionVisibility();
         this.raiseEvent("job-visibility-changed", { slideId, jobIds });
     }
 
@@ -2338,69 +2705,56 @@ class EmpaiaWorkbench extends XOpatModuleSingleton {
     }
 
     /**
-     * The fabric canvas of the viewer showing this examination's slide.
+     * The annotation layer of the viewer showing this examination's slide.
      *
-     * `annotations.fabric` resolves through the *focused* viewer, which in a grid is
-     * whichever the user last clicked — so importing or evicting through it can act
-     * on somebody else's slide (AGENTS.md §6). Prefer an explicit viewer, then the
-     * one actually displaying an EMPAIA source, and only fall back to the module
-     * default when neither is available.
+     * The engine's active layer resolves through the *focused* viewer, which in a
+     * grid is whichever the user last clicked — so importing or evicting through
+     * it can act on somebody else's slide (AGENTS.md §6). Prefer an explicit
+     * viewer, then the one actually displaying an EMPAIA source, and only fall
+     * back to the active layer when neither is available.
      */
-    private _empaiaFabric(viewer?: any): any {
+    private _empaiaLayer(viewer?: any): any {
         const annotations = this.getAnnotations();
         if (!annotations) return undefined;
-        if (viewer) return annotations.getFabric(viewer);
-        try {
-            for (const fabric of (window as any).OSDAnnotations.FabricWrapper.instances()) {
-                if (fabric?.viewer && this.isEmpaiaViewer(fabric.viewer)) return fabric;
-            }
-        } catch (e: any) {
-            console.debug("[empaia-workbench] viewer lookup failed:", e?.message ?? e);
+        if (viewer) return annotations.layerFor(viewer);
+        for (const layer of annotations.layers?.() ?? []) {
+            if (layer?.viewer && this.isEmpaiaViewer(layer.viewer)) return layer;
         }
-        return annotations.fabric;
+        return annotations.activeLayer?.();
     }
 
     /**
-     * Import wire annotations, skipping any whose record is already on the canvas.
+     * Load wire annotations, skipping any whose record is already on the layer.
      *
-     * The canvas is the only authority on what is resident: an id we fetched once is
+     * The layer is the only authority on what is resident: an id we fetched once is
      * not necessarily still shown (eviction), so a "seen ids" set would suppress a
      * legitimate re-import and the user would tick an analysis and get nothing.
+     *
+     * Loaded, not added: job output is a projection of server records — no undo
+     * step, no unsaved mark, never dispatched back to the workbench. Grouped by
+     * analysis so the engine can count and drop it as one.
      */
-    private async _importAnnotations(fabric: any, items: any[]): Promise<number> {
+    private async _importAnnotations(layer: any, items: any[], jobId?: string): Promise<number> {
         if (!items?.length) return 0;
-        const resident = new Set(
-            (fabric.canvas?.getObjects?.() ?? [])
-                .map((o: any) => o?.empaiaId)
-                .filter((id: any): id is string => typeof id === "string" && !!id),
-        );
+        const resident = new Set(this._viewsWith(layer, ["empaiaId"]).map(o => o.empaiaId).filter(Boolean));
         const fresh = items.filter(a => !(typeof a?.id === "string" && resident.has(a.id)));
         if (!fresh.length) return 0;
 
-        await fabric.import(JSON.stringify({ items: fresh }), {
-            format: "empaia", history: false, presetMode: "merge",
-        }, false);
-        this._indexHydratedAnnotations(fabric);
+        const annotations = this.getAnnotations();
+        const domain = annotations?.constructor?.DOMAIN ?? "annotations";
+        // The registry hands back the engine's own model whatever model the codec speaks.
+        const { model } = await (globalThis as any).IO_PIPELINE.formats.decode(domain, EMPAIA_CONVERTOR_FORMAT,
+            JSON.stringify({ items: fresh }), {
+                io: { direction: "import", ownerId: "annotations", viewerId: layer?.viewer?.uniqueId, meta: {} },
+            });
+        layer.load(model, jobId ? { group: `empaia-job:${jobId}` } : {});
+        this._indexHydratedAnnotations(layer);
         return fresh.length;
     }
 
     /**
-     * Evict a job's output without freezing the tab.
-     *
-     * `dropAnnotations` is a synchronous loop with no yielding, so taking a
-     * ten-thousand-point analysis off the slide blocked the main thread for the
-     * whole deletion — the import path is chunked, and hiding was not. Yield
-     * between chunks so the canvas can still paint and the user can still click.
-     */
-    private async _dropInChunks(fabric: any, objects: any[], chunk = 500): Promise<void> {
-        for (let i = 0; i < objects.length; i += chunk) {
-            fabric.dropAnnotations(objects.slice(i, i + chunk));
-            if (i + chunk < objects.length) await new Promise(resolve => setTimeout(resolve, 0));
-        }
-    }
-
-    /**
-     * Put a job's per-annotation values on the annotations themselves.
+     * Put a job's per-annotation values in the label slot of the annotations
+     * they describe.
      *
      * An app like TA04 or TA10 emits one number per detected object — a
      * confidence per nucleus, declared as a collection whose items reference
@@ -2409,46 +2763,29 @@ class EmpaiaWorkbench extends XOpatModuleSingleton {
      *
      * Costs no request: `queryPrimitives({jobs})` already returned every scalar
      * the job wrote, and a per-object one carries the annotation it describes in
-     * `reference_id`. Reading the output collections instead would be one query
-     * per inner collection — for TA06 that is one per rectangle.
+     * `reference_id`.
      *
-     * Two things are written, and they are not the same thing:
-     *
-     * - **every** value under its own key in `meta`, which is the annotation
-     *   module's per-instance override channel and is in both `copiedProperties`
-     *   and `necessaryProperties`, so it survives export, import and undo;
-     * - **one** of them, formatted, in `displayValue` — the annotation's label
-     *   slot. Which one is the app's decision, not ours: `results.outputs` is
-     *   ordered by the EAD's own `outputs` declaration, so the first declared
-     *   output that says something about this shape is the one shown.
-     *
-     * This used to compose a sentence into `meta.category` — the annotation's
-     * *name* — because the label area could not be written to at all. That is
-     * where `"Tumor ratio 0 6"` came from (name + value, then the board appending
-     * `object.label`), and re-running it fed its own output back in as a lead, so
-     * hiding and re-showing an analysis grew `"Tumor ratio 0 · Tumor ratio 0"`.
-     * Writing a value into the value slot is idempotent by construction.
+     * Every value goes onto the annotation as the transient property
+     * `empaiaValues` (`{name: value}`), the analysis that produced them as
+     * `empaiaValueJobId`, written with `setProps` — bookkeeping, not an edit, so
+     * nothing is dispatched back to the workbench (which refuses changes of a
+     * job's own output or a locked region), and transient, so files and bundles
+     * never carry server-owned data that is fetched again on load. Scripting and
+     * the measurements read them like any property. The label shows one of them
+     * (`setDisplayValue`): `results.outputs` is ordered by the EAD's own `outputs`
+     * declaration, so the first declared output about this shape wins.
      */
-    private _attachPerAnnotationValues(fabric: any, results: JobResults, jobId: string): void {
+    private _attachPerAnnotationValues(layer: any, results: JobResults, jobId: string): void {
         const byId = this._labelValuesByAnnotation(results);
-        if (!byId.size) return;
-
-        let touched = 0;
-        for (const object of (fabric?.canvas?.getObjects?.() ?? [])) {
-            const entry = byId.get(String(object?.empaiaId ?? ""));
+        if (!byId.size || !layer) return;
+        for (const view of this._viewsWith(layer, ["empaiaId"])) {
+            const entry = byId.get(String(view.empaiaId ?? ""));
             if (!entry) continue;
-
-            const meta = object.meta && typeof object.meta === "object" ? object.meta : {};
-            for (const [name, value] of entry.raw) meta[name] = value;
-            object.meta = meta;
-
-            object.displayValue = entry.text;
-            // Which analysis owns this value, so hiding that analysis takes it
-            // back off a shape the eviction pass never touches.
-            object.empaiaValueJobId = jobId;
-            touched++;
+            layer.setDisplayValue(view.id, entry.text);
+            // The owning analysis travels with the values, so hiding that analysis
+            // takes them back off a shape the eviction pass never touches.
+            layer.setProps?.(view.id, { empaiaValues: Object.fromEntries(entry.raw), empaiaValueJobId: jobId });
         }
-        if (touched) fabric?.canvas?.requestRenderAll?.();
     }
 
     /**
@@ -2511,13 +2848,13 @@ class EmpaiaWorkbench extends XOpatModuleSingleton {
      * Keyed by `empaiaValueJobId` rather than by re-deriving from results,
      * because the results of a hidden job are exactly what is not fetched.
      */
-    private _clearHiddenLabelValues(resident: any[], wanted: Set<string>): void {
-        for (const object of resident ?? []) {
-            const owner = object?.empaiaValueJobId;
-            if (typeof owner !== "string" || !owner || wanted.has(owner)) continue;
-            delete object.displayValue;
-            delete object.empaiaValueJobId;
-        }
+    private _clearHiddenLabelValues(layer: any, wanted: Set<string>): void {
+        if (!layer?.idsWithProp) return;
+        const stale = layer.idsWithProp(VALUE_JOB_PROP)
+            .filter((id: number) => !wanted.has(String(layer.get(id)?.props?.[VALUE_JOB_PROP] ?? "")));
+        if (!stale.length) return;
+        layer.setProps(stale, { empaiaValues: null, [VALUE_JOB_PROP]: null });
+        layer.setDisplayValue(stale, null);
     }
 
     // ── pixelmap overlays ───────────────────────────────────────────────────
@@ -2892,7 +3229,8 @@ class EmpaiaWorkbench extends XOpatModuleSingleton {
             direction: "pre-create",
             priority: 100,
             handler: (ctx: any, item: any) => {
-                const object = ctx?.meta?.object ?? item;
+                // The engine hands guards its own record; the mapping reads the native form.
+                const object = nativeOf(this.getAnnotations(), ctx?.meta?.object ?? item);
                 if (!object || isExportable(object)) return { ok: true };
                 const type = String(object.factoryID ?? object.type ?? "?");
                 if (!refuse) {
@@ -2931,50 +3269,56 @@ class EmpaiaWorkbench extends XOpatModuleSingleton {
      */
     private _configureAnnotationsModule(): void {
         const annotations = this.getAnnotations();
-        if (!annotations) return;
-        // No `setIOOption("format", "empaia")` any more: the annotations sink
-        // declares the format it takes (`formats` in sink.ts) and the pipeline
-        // asks for it per destination. Flipping the module-wide format also
-        // changed the user's own file export, and broke this sink the moment
-        // the user picked another format in that dialog.
-        this._disposeProps = annotations.registerPersistedProperties
-            ? annotations.registerPersistedProperties(...REQUIRED_EXPORT_PROPS)
-            : (REQUIRED_EXPORT_PROPS.forEach(p => { annotations.forceExportsProp = p; }), undefined);
+        if (!annotations) {
+            // The workbench requires the WebGL annotation engine (`requires:
+            // ["annotations"]`); a deployment that enables the deprecated fabric
+            // engine leaves it dormant. Say so to the user once, instead of
+            // silently not linking anything.
+            const text = $.t("error.engineMissing", { ns: "empaia-workbench" });
+            APPLICATION_CONTEXT.log("module.empaia-workbench").error(text);
+            (window as any).Dialogs?.show?.(text, 15000, (window as any).Dialogs?.MSG_ERR);
+            return;
+        }
+        // No module-wide format switch: the annotations sink declares the format it
+        // takes (`formats` in sink.ts) and the pipeline asks for it per destination.
+        this._disposeProps?.();
+        this._disposeProps = annotations.registerProps(this.uid,
+            Object.fromEntries(REQUIRED_EXPORT_PROPS.map(name => [name, "json"])));
+        // Analysis values on annotations: in the page only, re-fetched on load.
+        this._disposeValueProps?.();
+        this._disposeValueProps = annotations.registerProps(`${this.uid}:values`,
+            { empaiaValues: "json", [VALUE_JOB_PROP]: "string" }, { transient: true });
+        this._configureRegionRunDisplay(annotations);
 
-        // The sink assigns the server id; the module reports it here once the
-        // write actually settled. This is the only moment at which a freshly drawn
-        // annotation becomes addressable upstream, so it is also where the ROI
-        // panel learns a region is stored (via `annotation-linked`).
-        annotations.addFabricHandler("annotation-persisted", (e: any) => {
-            const incrementId = e?.object?.incrementId;
-            if (incrementId === undefined || typeof e?.id !== "string") return;
-            const renameFrom = e.previousIncrementId !== undefined ? String(e.previousIncrementId) : undefined;
-            this._linkAnnotation(String(incrementId), e.id, renameFrom);
+        // The sink assigns the server id; the engine reports it here once the write
+        // actually settled (it also becomes the annotation's `uid`). This is the only
+        // moment at which a freshly drawn annotation becomes addressable upstream,
+        // so it is also where the ROI panel learns a region is stored (via
+        // `annotation-linked`).
+        annotations.addHandler("annotation-persisted", (e: any) => {
+            if (e?.id === undefined || typeof e?.uid !== "string") return;
+            this._linkAnnotation(String(e.id), e.uid);
         });
 
         // Restored annotations never pass through `annotation-persisted` — nothing
         // wrote them this session — so the local-id map would stay empty for them
-        // and `empaiaIdOf()` would report every hydrated ROI as unsaved. The module
-        // `import` event is raised after `assignAnnotationIds`, so ids are final by
-        // the time we read them (see modules/annotations/EVENTS.md).
-        //
-        // The sink no longer depends on this map (it reads the id off the object
-        // the dispatch carries), but the module's public API and the ROI panel do.
+        // and `empaiaIdOf()` would report every hydrated ROI as unsaved.
         annotations.addHandler("import", (e: any) => {
-            const fabric = e?.owner;
             // One viewport's import says nothing about another's annotations.
-            if (!fabric?.viewer || !this.slideIdOfViewer(fabric.viewer)) return;
-            this._indexHydratedAnnotations(fabric);
+            if (!e?.viewer || !this.slideIdOfViewer(e.viewer)) return;
+            this._indexHydratedAnnotations(e.layer);
             // A region an analysis has consumed is locked for good, and the
             // annotation that just arrived carries no trace of it — the wire's
-            // `is_locked` stays false. Mark it here, or the user meets the lock
-            // as a 423 from the backend after the delete already looked accepted.
-            this.applyKnownLocks(fabric.viewer);
+            // `is_locked` stays false. The lock policy answers for it at once.
+            this.applyKnownLocks(e.viewer);
+            this._reapplyRegionVisibility();
         });
 
-        // Analysed regions follow the analyses that consumed them.
-        annotations.registerVisibilityGate?.(this.uid, (object: any) =>
-            this._annotationVisibilityGate(object));
+        // Locked regions (consumed by an analysis): what every reader of the lock asks.
+        annotations.registerLockPolicy(this.uid, (record: any) => this._lockedRecord(record)
+            ? { locked: true, mutable: false, releasable: false,
+                reason: $.t("roi.lockedByAnalysis", { ns: "empaia-workbench" }) }
+            : undefined);
     }
 
     /**
@@ -3016,6 +3360,7 @@ class EmpaiaWorkbench extends XOpatModuleSingleton {
         }
 
         this._permittedClasses = new Set(permitted.map(c => c.value));
+        this._classNames = new Map(permitted.filter(c => c.name).map(c => [c.value, String(c.name)]));
         const colors = this._ead ? annotationColorMap(this._ead) : new Map<string, string>();
         this._declareClassVocabulary(permitted.map(cls => ({
             value: cls.value,
@@ -3052,17 +3397,21 @@ class EmpaiaWorkbench extends XOpatModuleSingleton {
     private _declareClassVocabulary(values: Array<{
         value: string; label?: string; description?: string; color?: string; creatable?: boolean;
     }>): void {
-        const presets = this.getAnnotations()?.presets;
-        if (typeof presets?.setVocabulary !== "function") {
+        const annotations = this.getAnnotations();
+        if (typeof annotations?.setVocabulary !== "function") {
             console.warn("[empaia-workbench] annotations module has no class vocabulary API — "
                 + "users can still author classes this examination cannot store.");
             return;
         }
         this._disposeVocabulary?.();
-        this._disposeVocabulary = presets.setVocabulary({
-            ownerUid: this.uid,
+        // `creatable: false` (the ROI class, classes only an analysis writes) has no
+        // counterpart in the engine's vocabulary: such a class is kept out of it,
+        // so it cannot be chosen for drawing — its preset is still made on import.
+        this._disposeVocabulary = annotations.setVocabulary({
+            ownerId: this.uid,
             metaKey: CLASS_META_KEY,
-            values,
+            values: values.filter(v => v.creatable !== false)
+                .map(v => ({ value: v.value, label: v.label, color: v.color })),
             allowFreeform: false,
             allowUnclassified: true,
         });
@@ -3130,7 +3479,7 @@ class EmpaiaWorkbench extends XOpatModuleSingleton {
                 // Tiles arrive already colour-mapped to RGBA, so a passthrough
                 // shader is correct — a colour-mapping shader would map twice.
                 type: "identity",
-                name: pixelmap.name || $.t("overlay.pixelmap", { ns: "empaia-workbench" }),
+                name: pixelmapLayerName(pixelmap, [...ids].map(id => this._pixelmaps.get(id))),
                 dataReferences: [dataIndex],
                 // Follows the analyses panel: a map is painted when the analysis
                 // that produced it is shown. A map with no known producer keeps
@@ -3289,7 +3638,9 @@ class EmpaiaWorkbench extends XOpatModuleSingleton {
      */
     private _coordinateOffset(): { x: number; y: number } | undefined {
         const annotations = this.getAnnotations();
-        const offset: any = annotations?.getExportOptions?.()?.imageCoordinatesOffset;
+        // The user's/format choice first, then the deployment's (fabric-era) setting.
+        const offset: any = annotations?.formatOptions?.("*")?.imageCoordinatesOffset
+            ?? annotations?.getStaticMeta?.("convertors", undefined)?.imageCoordinatesOffset;
         if (!offset) return undefined;
         const [rawX, rawY] = Array.isArray(offset) ? [offset[0], offset[1]] : [offset.x, offset.y];
         const x = Number(rawX), y = Number(rawY);
@@ -3309,11 +3660,11 @@ class EmpaiaWorkbench extends XOpatModuleSingleton {
     private _classValueForPreset(presetId: unknown): string | undefined {
         if (presetId === undefined || presetId === null) return undefined;
         const annotations = this.getAnnotations();
-        const preset = annotations?.presets?.get?.(presetId);
+        const preset = annotations?.presets?.byId?.(String(presetId));
         if (!preset) return undefined;
 
         let value: string | undefined;
-        const meta = preset.getMetaValue?.(CLASS_META_KEY);
+        const meta = preset.meta?.[CLASS_META_KEY]?.value;
         if (typeof meta === "string" && meta) value = meta;
         else {
             // Presets we created carry the class in their id.
@@ -3361,24 +3712,28 @@ class EmpaiaWorkbench extends XOpatModuleSingleton {
         if (classValue === ROI_CLASS_VALUE) return this._ensureRoiPreset();
 
         const id = `${PRESET_PREFIX}${classValue}`;
-        let preset = annotations.presets.get(id);
+        let preset = annotations.presets.byId(id);
         if (!preset) {
             const hinted = color ?? (this._ead ? annotationColorMap(this._ead).get(classValue) : undefined);
-            annotations.presets.extendVocabulary?.([{
-                value: classValue, label: label ?? classValue, color: hinted, creatable: false,
-            }]);
-            if (typeof annotations.presets.addVocabularyPreset === "function"
-                && annotations.presets.vocabulary) {
-                // One dispatch carrying the class, instead of create-then-update:
-                // the guard sees the finished preset and the outbox sees one entry.
-                preset = annotations.presets.addVocabularyPreset(classValue, id, annotations.polygonFactory);
-            } else {
-                preset = annotations.presets.addPreset(id, label ?? classValue, hinted, annotations.polygonFactory);
-                annotations.presets.addCustomMeta(
-                    id, $.t("presets.classMetaName", { ns: "empaia-workbench" }), classValue, CLASS_META_KEY);
+            // A class arriving on the wire that the vocabulary has never seen is
+            // admitted, or the vocabulary guard would refuse its preset.
+            annotations.extendVocabulary?.(this.uid, [{ value: classValue, label: label ?? classValue, color: hinted }]);
+            const viaVocabulary = annotations.vocabulary?.active
+                ? annotations.addVocabularyPreset(classValue, { presetId: id, kind: "polygon", color: hinted })
+                : null;
+            preset = viaVocabulary ? annotations.presets.byId(viaVocabulary) : undefined;
+            if (!preset) {
+                annotations.presets.upsert({
+                    presetID: id, color: hinted ?? "#808080", factoryID: "polygon",
+                    meta: {
+                        category: { name: "Category", value: label ?? classValue },
+                        [CLASS_META_KEY]: { name: $.t("presets.classMetaName", { ns: "empaia-workbench" }), value: classValue },
+                    },
+                });
+                preset = annotations.presets.byId(id);
             }
         } else if (color && preset.color !== color) {
-            annotations.presets.updatePreset(id, { color });
+            annotations.presets.update(id, { color });
         }
         return preset;
     }
@@ -3425,14 +3780,15 @@ class EmpaiaWorkbench extends XOpatModuleSingleton {
                 ? $.t("presets.outputNameAppGeneric", { ns: "empaia-workbench", app })
                 : $.t("presets.outputNameGeneric", { ns: "empaia-workbench" }));
 
-        let preset = annotations.presets.get(id);
+        let preset = annotations.presets.byId(id);
         if (!preset) {
-            preset = annotations.presets.addPreset(id, name, this._outputPresetColor(id),
-                annotations.polygonFactory);
+            annotations.presets.upsert({ presetID: id, color: this._outputPresetColor(id), factoryID: "polygon",
+                meta: { category: { name: "Category", value: name } } });
+            preset = annotations.presets.byId(id);
         } else if (preset.meta?.category?.value !== name) {
             // The EAD — and with it the app name — can arrive after a restored
             // preset, exactly as for the ROI preset.
-            annotations.presets.updatePreset(id, { category: name });
+            annotations.presets.update(id, { name });
         }
         return preset;
     }
@@ -3466,24 +3822,25 @@ class EmpaiaWorkbench extends XOpatModuleSingleton {
         // drawing surface died on a `console.warn`.
         const type = roiType ?? roiTypeForDrawing(this._ead, this._activeMode as EadMode);
 
-        const factory = annotations.getAnnotationObjectFactory(factoryForRoiType(type));
+        const factoryID = factoryForRoiType(type);
         const app = this.getAppName();
         const name = app
             ? $.t("roi.presetNameApp", { ns: "empaia-workbench", app })
             : $.t("roi.presetName", { ns: "empaia-workbench" });
 
-        let preset = annotations.presets.get(ROI_PRESET_ID);
+        let preset = annotations.presets.byId(ROI_PRESET_ID);
         if (!preset) {
-            preset = annotations.presets.addPreset(ROI_PRESET_ID, name, "#ffcc00", factory);
+            annotations.presets.upsert({ presetID: ROI_PRESET_ID, color: "#ffcc00", factoryID,
+                meta: { category: { name: "Category", value: name } } });
         } else {
             const patch: Record<string, any> = {};
             // The app's ROI type can change with the mode.
-            if (factory && preset.objectFactory !== factory) patch.objectFactory = factory;
+            if (preset.factoryID !== factoryID) patch.factoryID = factoryID;
             // The EAD (and with it the name) arrives after a restored preset.
-            if (preset.meta?.category?.value !== name) patch.category = name;
-            if (Object.keys(patch).length) annotations.presets.updatePreset(ROI_PRESET_ID, patch);
+            if (preset.meta?.category?.value !== name) patch.name = name;
+            if (Object.keys(patch).length) annotations.presets.update(ROI_PRESET_ID, patch);
         }
-        return preset;
+        return annotations.presets.byId(ROI_PRESET_ID);
     }
 
     /**
@@ -3510,18 +3867,16 @@ class EmpaiaWorkbench extends XOpatModuleSingleton {
         this.raiseEvent("annotation-linked", { incrementId, empaiaId });
     }
 
+    /**
+     * The server id also goes onto the annotation as `empaiaId` (a registered,
+     * exported property) — what files written later carry, as under the fabric
+     * engine. A bookkeeping write (`setProps`): nothing is dispatched back.
+     */
     private _stampLiveAnnotation(incrementId: string | undefined, empaiaId: string): void {
-        if (incrementId === undefined) return;
-        const annotations = this.getAnnotations();
-        if (!annotations) return;
-        try {
-            for (const fabric of (window as any).OSDAnnotations.FabricWrapper.instances()) {
-                const object = fabric.findObjectOnCanvasByIncrementId?.(Number(incrementId));
-                if (object) { object.empaiaId = empaiaId; return; }
-            }
-        } catch (e: any) {
-            console.debug("[empaia-workbench] could not stamp annotation link:", e?.message ?? e);
-        }
+        const id = Number(incrementId);
+        if (!Number.isFinite(id)) return;
+        const found = annotationsEngine()?.locate?.(id);
+        if (found && found.layer.get(id)?.props?.empaiaId !== empaiaId) found.layer.setProps?.(id, { empaiaId });
     }
 
     // ── slide info cache ────────────────────────────────────────────────────
@@ -3623,3 +3978,16 @@ function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promi
 addModule("empaia-workbench", EmpaiaWorkbench as any, true);
 
 export { EmpaiaWorkbench };
+
+/** Style ids for regions whose analysis is running / failed (annotations-gl `defineStyle`). */
+const RUN_STYLE_RUNNING = "empaia.run.running";
+const RUN_STYLE_FAILED = "empaia.run.failed";
+/** Transient prop carrying the run label of a region. */
+const RUN_LABEL_PROP = "empaiaRunLabel";
+/** A progress label is rewritten at most this often. */
+const RUN_LABEL_THROTTLE_MS = 5000;
+
+/** Shader-layer name for a pixel map: its name, with the time when another shown map shares it. */
+function pixelmapLayerName(pixelmap: Pixelmap, shown: Array<Pixelmap | undefined>): string {
+    return pixelmapDisplayName(pixelmap, shown, $.t("overlay.pixelmap", { ns: "empaia-workbench" }));
+}

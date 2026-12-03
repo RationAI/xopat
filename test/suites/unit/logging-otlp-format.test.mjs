@@ -51,7 +51,7 @@ test("metric records become OTLP delta sums and histograms @unit", () => {
     expect(sum.dataPoints[0].startTimeUnixNano).toBe("1790000000000000000");
     expect(sum.dataPoints[0].timeUnixNano).toBe("1790000060000000000");
     const attrKeys = sum.dataPoints[0].attributes.map(a => a.key);
-    expect(attrKeys).toEqual(expect.arrayContaining(["source", "xopat.channel", "xopat.principal"]));
+    expect(attrKeys).toEqual(expect.arrayContaining(["source", "xopat.channel", "xopat.source"]));
 
     const hist = list.find(m => m.name === "xopat.client.tile.latency_ms").histogram;
     const point = hist.dataPoints[0];
@@ -59,6 +59,31 @@ test("metric records become OTLP delta sums and histograms @unit", () => {
     expect(point.bucketCounts).toEqual(["1", "2", "0", "1"]);
     expect(point.count).toBe("4");
     expect(point.sum).toBe(512.5);
+});
+
+test("metric data points carry no per-user, per-sitting or per-process attribute @unit", () => {
+    const { metrics, logs } = encodeOtlp([
+        metricsRecord([counter, histogram], { clientSession: "cs_abcdef123456", deployment: "demo" }),
+        { ts: "2026-11-26T10:00:00.000Z", level: "warn", channel: "core", message: "w", pid: 7,
+            principal: "p_abc123", clientSession: "cs_abcdef123456" },
+    ]);
+    for (const metric of metrics.resourceMetrics[0].scopeMetrics[0].metrics) {
+        const point = (metric.sum || metric.histogram).dataPoints[0];
+        const keys = point.attributes.map(a => a.key);
+        expect(keys).toContain("xopat.deployment");
+        for (const banned of ["xopat.principal", "xopat.client_session", "process.pid"]) {
+            expect(keys, `${metric.name} must not carry ${banned}`).not.toContain(banned);
+        }
+    }
+    // Logs keep them: a log line is an event, not a series.
+    const logKeys = logs.resourceLogs[0].scopeLogs[0].logRecords[0].attributes.map(a => a.key);
+    expect(logKeys).toEqual(expect.arrayContaining(["xopat.principal", "xopat.client_session", "process.pid"]));
+});
+
+test("a negative delta is not a monotonic sum and is skipped @unit", () => {
+    const { metrics, skipped } = encodeOtlp([metricsRecord([{ ...counter, value: -5 }, counter])]);
+    expect(skipped).toBe(1);
+    expect(metrics.resourceMetrics[0].scopeMetrics[0].metrics[0].sum.dataPoints.map(p => p.asInt)).toEqual(["42"]);
 });
 
 test("data points of one metric from several records share one OTLP metric @unit", () => {

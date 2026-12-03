@@ -30,7 +30,11 @@ import {
     factoryForRoiType, isContainerized,
     type EadAnnotationType, type EadDocument, type EadMode,
 } from "./ead";
-import { fromJobInputs, roiInputs, roiMode as roiModeOf, wsiInputKey } from "./inputs";
+import {
+    formInputs, fromJobInputs, resolveModeInputs, roiInputs, roiMode as roiModeOf, wsiInputKey,
+    type InputNode, type ModeInput,
+} from "./inputs";
+import { REGION_CLASS_SUFFIX, referenceTypeOf, type InputValues } from "./input-values";
 import { describeOutputs, outputKind, type OutputItem, type OutputKind, type OutputSpec } from "./outputs";
 import { isJobTerminal, isJobValidationTerminal, type Job, type JobMode, type Pixelmap, type Primitive } from "./types";
 import type { Wbs3Client } from "./wbs3-client";
@@ -76,6 +80,8 @@ export interface JobRunnerDeps {
      * expected to restart it once the context settles.
      */
     onAuthStalled?(): void;
+    /** Polling gave up after repeated failures; the last error is passed on. */
+    onPollFailed?(error: unknown): void;
     /**
      * Emitted after every poll, once per slide whose bucket changed, so the UI
      * can re-render exactly the list that moved.
@@ -109,6 +115,12 @@ export interface RunStandaloneRequest {
     roiType: EadAnnotationType;
     /** Defaults to `"standalone"`. */
     mode?: EadMode;
+    /**
+     * Input-form values, ALREADY validated (`validateValues`) — io key → value,
+     * plus `<key>#class` for a region's class. The module validates before
+     * calling; nothing here re-checks what the user typed.
+     */
+    values?: InputValues;
 }
 
 /** One collection input of a staged job, and what has been put in it. */
@@ -228,6 +240,21 @@ export function emptyJobResults(): JobResults {
     return { primitives: [], pixelmaps: [], annotations: [], lockedInputs: [] };
 }
 
+
+/**
+ * Primitives a job produced, not the ones it consumed.
+ *
+ * `PUT /primitives/query {jobs}` returns everything locked in the job, inputs
+ * included (same as the annotation query). Once parameters are job inputs, they
+ * would otherwise show up as results. A record without `creator_id` is kept.
+ */
+function ownPrimitives(primitives: Primitive[], jobIds: Set<string>): Primitive[] {
+    return primitives.filter(p => {
+        const creator = typeof (p as any)?.creator_id === "string" ? (p as any).creator_id : "";
+        return !creator || jobIds.has(creator);
+    });
+}
+
 export class JobRunner {
     private readonly _deps: JobRunnerDeps;
     /**
@@ -253,6 +280,7 @@ export class JobRunner {
      * rather than giving up. Consumed by the tick, after `stopPolling`.
      */
     private _authStalled = false;
+    private _lastPollError: unknown;
 
     constructor(deps: JobRunnerDeps) {
         this._deps = deps;
@@ -298,36 +326,180 @@ export class JobRunner {
         if (!wsiKey) throw new Error(`The app declares no "wsi" input for mode "${mode}".`);
 
         const roiMode = roiModeOf(ead, mode);
+        const values = request.values ?? {};
+        const hasRegionInput = roiInputs(ead, mode).length > 0;
+        if (roiMode === "single" && hasRegionInput && !request.roiIds[0]) {
+            // Checked before the job exists: a refusal here leaves nothing behind.
+            throw new Error("Select a region of interest before running the analysis.");
+        }
         const job = await client.createJob(jobModeOf(mode), isContainerized(ead, mode));
 
         if (roiMode === "single") {
-            const roiId = request.roiIds[0];
-            if (!roiId) throw new Error("Select a region of interest before running the analysis.");
-
-            const roiKey = this._singleRoiKey(ead, mode, request.roiType);
-            // Both inputs must be acknowledged before `run` — that is the whole
-            // point of the reference's forkJoin gate.
-            await Promise.all([
-                client.setJobInput(job.id, wsiKey, slideId),
-                client.setJobInput(job.id, roiKey, roiId),
-            ]);
-            await this._wireFromJobInputs(job.id, ead, mode);
-            const running = await client.runJob(job.id);
-            this.startPolling();
-            return running;
+            try {
+                const ids: Record<string, string> = { [wsiKey]: slideId };
+                const wiring = [client.setJobInput(job.id, wsiKey, slideId)];
+                if (hasRegionInput) {
+                    const roiId = String(request.roiIds[0]);
+                    const roiKey = this._singleRoiKey(ead, mode, request.roiType);
+                    ids[roiKey] = roiId;
+                    await this._ensureRegionClass(roiInputs(ead, mode).find(i => i.key === roiKey), [roiId], values);
+                    wiring.push(client.setJobInput(job.id, roiKey, roiId));
+                }
+                // Both inputs must be acknowledged before `run` — that is the
+                // whole point of the reference's forkJoin gate.
+                await Promise.all(wiring);
+                await this._wireFormInputs(job.id, ead, mode, values, ids);
+                await this._wireFromJobInputs(job.id, ead, mode);
+                const running = await client.runJob(job.id);
+                this.startPolling();
+                return running;
+            } catch (e) {
+                // Never leave a half-filled job behind: it would sit in ASSEMBLY
+                // in the list, holding locks on the regions it was given.
+                await this._discardFailed(job.id);
+                throw e;
+            }
         }
 
         // multiple: one collection per collection-typed annotation input key
         const draft = await this._wireBatch(job, ead, mode, slideId);
         await this.addToBatch(draft, request.roiIds, request.roiType);
 
-        if (options.autoRun) {
-            const running = await client.runJob(job.id);
-            this.startPolling();
-            return running;
-        }
+        if (options.autoRun) return this.runBatch(draft, values);
         this.startPolling();
         return job;
+    }
+
+    /**
+     * Start a staged batch, after writing what the input form holds.
+     *
+     * Form inputs are written at RUN time, not when the draft is created: the
+     * draft exists from the first staged region on, long before the user has
+     * filled the form. A failure here keeps the draft — it holds the user's
+     * staged regions — and only reports.
+     */
+    async runBatch(draft: BatchDraft, values: InputValues = {}): Promise<Job> {
+        const client = this._require("client");
+        const ead = this._require("ead");
+        const mode = draft.mode;
+        const ids: Record<string, string> = {};
+        const wsiKey = wsiInputKey(ead, mode);
+        if (wsiKey) ids[wsiKey] = draft.slideId;
+        for (const [key, collection] of Object.entries(draft.collections)) {
+            ids[key] = collection.collectionId;
+            await this._ensureRegionClass(
+                roiInputs(ead, mode).find(i => i.key === key), collection.members, values);
+        }
+        await this._wireFormInputs(draft.jobId, ead, mode, values, ids);
+        const running = await client.runJob(draft.jobId);
+        this.startPolling();
+        return running;
+    }
+
+    // ── input-form values ───────────────────────────────────────────────────
+
+    /**
+     * Write every form input in dependency order and bind it to the job.
+     *
+     * `ids` starts with what is already known (slide, primary region or the
+     * batch collections) and grows as inputs are stored, so a parameter that
+     * refers to a region gets that region's id as its `reference_id`.
+     */
+    private async _wireFormInputs(
+        jobId: string, ead: EadDocument, mode: EadMode, values: InputValues, ids: Record<string, string>,
+    ): Promise<void> {
+        const inputs = formInputs(ead, mode);
+        if (!inputs.length) return;
+        const client = this._require("client");
+        const typeOf = new Map(resolveModeInputs(ead, mode).map(i => [i.key, i.node?.type ?? i.type]));
+        for (const input of inputs) {
+            if (!input.node) continue;
+            const id = await this._storeValue(input.node, values[input.key], input.key, ids, typeOf);
+            ids[input.key] = id;
+            if (input.source === "region") {
+                await this._ensureRegionClass(input, [id], values);
+            }
+            await client.setJobInput(jobId, input.key, id);
+        }
+    }
+
+    /** Store one value upstream (when it is not an id already) and return its id. */
+    private async _storeValue(
+        node: InputNode, value: unknown, key: string,
+        ids: Record<string, string>, typeOf: Map<string, string>,
+    ): Promise<string> {
+        const client = this._require("client");
+        const reference = node.reference && ids[node.reference]
+            ? { reference_id: ids[node.reference], reference_type: referenceTypeOf(typeOf.get(node.reference) ?? "") }
+            : {};
+        switch (node.type) {
+            case "integer": case "float": case "bool": case "string": {
+                const stored = await client.postPrimitive({
+                    name: key, type: node.type, value: value as number | boolean | string, ...reference,
+                });
+                return String(stored.id);
+            }
+            case "class": {
+                const [stored] = await client.postClasses([{
+                    type: "class", value: String(value),
+                    creator_id: client.scopeId, creator_type: "scope",
+                    ...reference, reference_type: "annotation",
+                } as any]);
+                if (!stored?.id) throw new Error(`The class for "${key}" was not stored.`);
+                return String(stored.id);
+            }
+            case "collection": {
+                if (!node.items || !Array.isArray(value)) throw new Error(`"${key}" is not a list.`);
+                const collection = await client.postCollection({
+                    type: "collection",
+                    creator_id: client.scopeId,
+                    creator_type: "scope",
+                    item_type: node.items.type as any,
+                    ...reference,
+                } as any);
+                const itemIds: string[] = [];
+                for (const item of value) itemIds.push(await this._storeValue(node.items, item, key, ids, typeOf));
+                await client.postCollectionItems(String(collection.id), itemIds.map(id => ({ id })));
+                return String(collection.id);
+            }
+            default:
+                // Slides, pixel maps and regions are records that already exist:
+                // the value IS the id.
+                return String(value);
+        }
+    }
+
+    /**
+     * Give regions the class their input requires (EAD `classes` on a region
+     * input), unless they already carry it. The ROI preset only attaches the
+     * global ROI class, so without this an app constrained to, say, "tumor"
+     * regions refuses every region at input validation.
+     */
+    private async _ensureRegionClass(
+        input: ModeInput | undefined, annotationIds: string[], values: InputValues,
+    ): Promise<void> {
+        if (!input?.classes?.length || !annotationIds.length) return;
+        const wanted = String(values[input.key + REGION_CLASS_SUFFIX] ?? "");
+        if (!wanted) throw new Error(`Pick the class for "${input.key}" before running the analysis.`);
+        const client = this._require("client");
+        const existing = await client.queryClasses({ references: annotationIds }).catch(() => []);
+        const has = new Set(existing.filter(c => c.value === wanted).map(c => String(c.reference_id ?? "")));
+        const missing = annotationIds.filter(id => !has.has(id));
+        if (!missing.length) return;
+        await client.postClasses(missing.map(id => ({
+            type: "class", value: wanted,
+            creator_id: client.scopeId, creator_type: "scope",
+            reference_id: id, reference_type: "annotation",
+        } as any)));
+    }
+
+    /** Best-effort removal of a job whose wiring failed. */
+    private async _discardFailed(jobId: string): Promise<void> {
+        try {
+            await this._require("client").deleteJob(jobId);
+        } catch (e: any) {
+            console.warn(`[empaia-workbench] could not remove half-wired job ${jobId}:`, e?.message ?? e);
+        }
     }
 
     // ── staged batches ──────────────────────────────────────────────────────
@@ -536,8 +708,12 @@ export class JobRunner {
                 // that comes back and one that is gone for the session.
                 const stalled = this._authStalled;
                 this._authStalled = false;
+                const gaveUp = this._failures >= MAX_POLL_FAILURES;
                 this.stopPolling();
                 if (stalled) this._deps.onAuthStalled?.();
+                // Said once, so the user learns results stopped updating instead
+                // of watching a "running" row that will never move.
+                else if (gaveUp) this._deps.onPollFailed?.(this._lastPollError);
                 return;
             }
             this._timer = setTimeout(tick, this._nextDelay());
@@ -621,6 +797,7 @@ export class JobRunner {
             }
 
             console.warn("[empaia-workbench] job listing failed:", e?.message ?? e);
+            this._lastPollError = e;
             // Returning "not done" on every failure is how a backend that 500s
             // produced an unbounded 2 s poll loop for the life of the tab. Give
             // up after a few, and let any user action start it again.
@@ -761,7 +938,7 @@ export class JobRunner {
             // Scalars and pixel maps still come back — they are small, and they
             // are usually the summary the user actually wanted.
             return {
-                primitives, pixelmaps, annotations: [], lockedInputs: [],
+                primitives: ownPrimitives(primitives, wanted), pixelmaps, annotations: [], lockedInputs: [],
                 annotationCount: page.item_count, annotationsWithheld: true,
                 ...(failed.length ? { failed } : {}),
             };
@@ -783,7 +960,7 @@ export class JobRunner {
         }
 
         return {
-            primitives, pixelmaps, annotations, lockedInputs,
+            primitives: ownPrimitives(primitives, wanted), pixelmaps, annotations, lockedInputs,
             annotationCount: page.item_count || items.length,
             ...(failed.length ? { failed } : {}),
         };
@@ -853,10 +1030,11 @@ export class JobRunner {
         job: Job, referenceId: string, mode: EadMode,
         options: { budget?: number; force?: boolean } = {},
     ): Promise<JobResults> {
-        const base = await this.loadResults(job?.id ? [job.id] : [], referenceId, options);
+        const loaded = await this.loadResults(job?.id ? [job.id] : [], referenceId, options);
         const client = this._deps.getClient();
         const ead = this._deps.getEad();
-        if (!client || !ead || !job?.id) return base;
+        if (!client || !ead || !job?.id) return loaded;
+        const base = await this._withDeclaredPixelmaps(loaded, job, referenceId, ead, mode);
 
         const inputCollections: Record<string, string[]> = {};
         for (const key of collectionInputKeys(ead, mode)) {
@@ -925,6 +1103,40 @@ export class JobRunner {
         }
 
         return { ...base, inputCollections, outputs };
+    }
+
+    /**
+     * Read the pixel maps a job names in its outputs by id.
+     *
+     * `PUT /pixelmaps/query {jobs:[id]}` answers `[]` for a standalone job's own
+     * output maps (seen on the AigoPath platform, same workbench API), so the
+     * declared ones are fetched directly and merged by id. A map the job names but
+     * neither route returns marks `pixelmaps` failed, so the result is not cached
+     * as "this job has no maps" — `isEmptyResultConclusive` re-reads it.
+     */
+    private async _withDeclaredPixelmaps(
+        base: JobResults, job: Job, referenceId: string, ead: EadDocument, mode: EadMode,
+    ): Promise<JobResults> {
+        const client = this._require("client");
+        const ids = describeOutputs(ead, mode)
+            .filter(spec => outputKind(spec) === "pixelmap" && job.outputs?.[spec.key])
+            .map(spec => String(job.outputs![spec.key]));
+        if (!ids.length) return base;
+
+        const byId = new Map(base.pixelmaps.map(map => [String(map.id), map]));
+        const missing = ids.filter(id => !byId.has(id));
+        const fetched = await Promise.all(missing.map(id => client.getPixelmap(id).catch(() => undefined)));
+        for (const map of fetched) {
+            if (!map?.id) continue;
+            // A map on another slide is not this slide's result.
+            if (map.reference_id && referenceId && String(map.reference_id) !== String(referenceId)) continue;
+            byId.set(String(map.id), map);
+        }
+
+        const failed = (base.failed ?? []).filter(kind => kind !== "pixelmaps");
+        if (ids.some(id => !byId.has(id))) failed.push("pixelmaps");
+        const { failed: _drop, ...rest } = base;
+        return { ...rest, pixelmaps: [...byId.values()], ...(failed.length ? { failed } : {}) };
     }
 
     /**

@@ -40,7 +40,11 @@ function isBytes(data: unknown): data is Uint8Array | ArrayBuffer {
 }
 
 export class IOFormatRegistry implements IOFormatRegistryLike {
+    /** What callers get: originals, or their adapted form. */
     private readonly domains: Map<string, Map<string, IOFormat>> = new Map();
+    /** What was registered, kept so an adapter installed later can wrap it. */
+    private readonly originals: Map<string, Map<string, IOFormat>> = new Map();
+    private readonly adapters: Map<string, IOFormatModelAdapter> = new Map();
 
     constructor(private readonly emit: IOFormatEmit = () => {}) {}
 
@@ -52,23 +56,65 @@ export class IOFormatRegistry implements IOFormatRegistryLike {
         if (!format.encode && !format.decode && !format.encodeItem && !format.decodeItem) {
             throw new Error(`[IO] format "${format.domain}/${format.id}" implements no conversion.`);
         }
-        let domain = this.domains.get(format.domain);
-        if (!domain) { domain = new Map(); this.domains.set(format.domain, domain); }
-        if (domain.has(format.id)) {
+        let originals = this.originals.get(format.domain);
+        if (!originals) { originals = new Map(); this.originals.set(format.domain, originals); }
+        if (originals.has(format.id)) {
             console.warn(`[IO] format "${format.domain}/${format.id}" is registered twice; replacing.`);
         }
-        const stored: IOFormat = {
+        const original: IOFormat = {
             ...format,
             extensions: (format.extensions ?? []).map(normalizeExtension).filter(Boolean),
         };
-        domain.set(format.id, stored);
+        originals.set(format.id, original);
+        this.place(original);
         this.emit("io:format-registered", { domain: format.domain, id: format.id });
         return () => {
-            const cur = this.domains.get(format.domain);
-            if (cur?.get(format.id) !== stored) return;
+            const cur = this.originals.get(format.domain);
+            if (cur?.get(format.id) !== original) return;
             cur.delete(format.id);
+            this.domains.get(format.domain)?.delete(format.id);
             this.emit("io:format-unregistered", { domain: format.domain, id: format.id });
         };
+    }
+
+    /**
+     * The owner of a domain changed the model its data travels in: formats
+     * registered for another model (or none — written before a model was
+     * declared) are served through `adapter.adapt`, the ones registered for
+     * `adapter.model` as they are. Applies to formats registered before and
+     * after this call; the disposer (or `null`) restores the originals.
+     */
+    setModelAdapter(domain: string, adapter: IOFormatModelAdapter | null): IODisposer {
+        if (typeof domain !== "string" || !domain) throw new Error("[IO] formats.setModelAdapter needs a domain.");
+        if (adapter && (typeof adapter.model !== "string" || typeof adapter.adapt !== "function")) {
+            throw new Error("[IO] formats.setModelAdapter: an adapter needs a `model` and `adapt(format)`.");
+        }
+        if (adapter) this.adapters.set(domain, adapter); else this.adapters.delete(domain);
+        for (const original of this.originals.get(domain)?.values() ?? []) this.place(original);
+        return () => {
+            if (adapter && this.adapters.get(domain) !== adapter) return;
+            this.setModelAdapter(domain, null);
+        };
+    }
+
+    private place(original: IOFormat): void {
+        let domain = this.domains.get(original.domain);
+        if (!domain) { domain = new Map(); this.domains.set(original.domain, domain); }
+        const adapter = this.adapters.get(original.domain);
+        let served = original;
+        if (adapter && original.model !== adapter.model) {
+            try {
+                served = { ...adapter.adapt(original), domain: original.domain, id: original.id,
+                    extensions: original.extensions, model: adapter.model };
+            } catch (e) {
+                // A format the adapter cannot serve is withheld rather than handed
+                // the wrong model: it would decode into garbage, silently.
+                console.error(`[IO] format "${original.domain}/${original.id}" could not be adapted to model "${adapter.model}":`, e);
+                domain.delete(original.id);
+                return;
+            }
+        }
+        domain.set(original.id, served);
     }
 
     get(domain: string, id: string): IOFormat | undefined {

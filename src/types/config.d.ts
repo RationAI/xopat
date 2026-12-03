@@ -597,6 +597,14 @@ type XOpatElementItem = {
     /** If true, the element is always loaded on boot */
     permaLoad: boolean;
     /**
+     * Storage identity of the element when it differs from `id`: the IO owner id
+     * (sink bindings, destination paths, outbox), the kv key prefix and the rights
+     * capability ids. Lets a renamed element keep finding the data stored under
+     * its old id. Static meta only (include.json / deployment ENV), never a session.
+     * Plain element-id characters; anything else falls back to `id`.
+     */
+    ioOwner?: string;
+    /**
      * Maturity marker, absent means "stable". Presentation only: it drives the
      * docs catalogue badge and the plugin-list badge, and never gates loading.
      * A deployment can override it via ENV `plugins[id]` / `modules[id]`.

@@ -1,0 +1,34 @@
+/**
+ * The viewer as an EMPAIA Workbench app UI, framed by the fake Workbench of
+ * `test/e2e/fake-workbench.mjs` (`http://workbench.test`). The workbench service
+ * is reached through the proxy alias `empaia-fake`; the alias points at an
+ * address that is never contacted — the browser requests are answered by the
+ * test before they leave the page.
+ */
+{
+  "$base": ["base/core", "auth/none", "chat/off"],
+  "core": {
+    "server": {
+      "security": { "frameAncestors": ["http://workbench.test"] },
+      "secure": {
+        "proxies": {
+          "empaia-fake": { "baseUrl": "http://127.0.0.1:9/", "auth": { "enabled": false } }
+        }
+      }
+    }
+  },
+  "modules": {
+    "annotations": { "enabled": true },
+    "empaia-workbench": {
+      "enabled": true,
+      "permaLoad": true,
+      "proxy": "empaia-fake",
+      "handshakeTimeoutMs": 20000,
+      "autoOpenFirstSlide": true
+    }
+  },
+  "plugins": {
+    "gui_annotations": { "enabled": true, "permaLoad": true },
+    "empaia-app-ui": { "enabled": true, "permaLoad": true }
+  }
+}

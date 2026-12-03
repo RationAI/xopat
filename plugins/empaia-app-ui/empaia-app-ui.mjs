@@ -1,7 +1,8 @@
 import { createEmpaiaPanel } from "./panel.mjs";
 import { JobsWindow } from "./jobs-window.mjs";
-import { RUNNING_STATUSES } from "./sections/job-status.mjs";
+import { displayStatus, statusGroup } from "./sections/job-status.mjs";
 import { QUICK_ROI_MODE_ID, registerQuickRoiMode } from "./quick-roi-mode.mjs";
+import { AppInputs } from "./app-inputs.mjs";
 import { describeRegion, drawRefusal, refusalGroups, runRefusal } from "./sections/region-eligibility.mjs";
 
 const { div } = globalThis.van.tags;
@@ -82,7 +83,7 @@ addPlugin("empaia-app-ui", class extends XOpatPlugin {
             error: van.state(""),
         };
 
-        this._roiObjects = new Map();          // incrementId -> fabric object
+        this._roiObjects = new Map();          // incrementId -> annotation view (workbench.annotationView)
         // Regions drawn in quick mode, waiting for a server id before the analysis
         // can name them as inputs.
         this._pendingQuickRun = new Set();      // incrementIds
@@ -90,6 +91,14 @@ addPlugin("empaia-app-ui", class extends XOpatPlugin {
         // before they can be staged into the batch's collection.
         this._pendingBatchAdd = new Set();      // incrementIds
         this._jobsWindow = undefined;
+        /** The input form's values and run gate (parameters, classes, maps, further regions). */
+        this.inputs = new AppInputs(this);
+        this._inputsMode = undefined;
+    }
+
+    /** Open this plugin's panel — where the input form and the region sections live. */
+    openPanel() {
+        USER_INTERFACE.AppBar.Plugins.openSubmenu?.(this.id, "empaia-app-ui");
     }
 
     async pluginReady() {
@@ -145,6 +154,7 @@ addPlugin("empaia-app-ui", class extends XOpatPlugin {
         wb.addHandler("slide-changed", (e) => {
             this.state.activeSlideId.val = e.slideId;
             this._resetSlideScopedState();
+            this.inputs.onSlideChanged();
         });
         wb.addHandler("mode-changed", () => this._syncModeState());
         // Job lists are per slide now, so an event for a slide this panel is not
@@ -153,11 +163,21 @@ addPlugin("empaia-app-ui", class extends XOpatPlugin {
             if (e?.slideId !== this.state.activeSlideId.val) return;
             this.state.jobs.val = e?.jobs ?? [];
             this._updateRunningBadge();
+            // A finished run may have produced the pixel map an input picks.
+            void this.inputs.refreshChoices();
             // Whether this step can be started is partly a fact about the polled
             // list — a postprocessing mode is blocked until a preprocessing job
             // has finished. Reading it once at `ready` is how the panel stayed
             // refusing long after the results it was waiting for had arrived.
             this._syncRunnability();
+        });
+        // A run that ended while the tab watched it. The toast is the one place
+        // a run started from the canvas context menu reports back, so it carries
+        // the two next moves: open the analysis, or go to the regions it used.
+        wb.addHandler("job-finished", (e) => this._notifyJobFinished(e));
+        // Polling gave up: the list will not update until something restarts it.
+        wb.addHandler("poll-failed", (e) => {
+            this.state.error.val = e?.message || this.t("jobs.pollFailed");
         });
         wb.addHandler("job-visibility-changed", (e) => {
             if (e?.slideId !== this.state.activeSlideId.val) return;
@@ -184,6 +204,8 @@ addPlugin("empaia-app-ui", class extends XOpatPlugin {
             if (!incrementId || !this._roiObjects.has(incrementId)) return;
             this._updateRoi(incrementId, { empaiaId: e.empaiaId, pending: !e.empaiaId, error: undefined });
             this._syncSelection();
+            // A region drawn for the input form is ready: back to the form.
+            if (e.empaiaId && this.inputs.onLinked(incrementId, e.empaiaId)) this.openPanel();
             if (e.empaiaId && this._pendingQuickRun.delete(incrementId)) {
                 this.runAnalysis({ roiIds: [e.empaiaId] });
             }
@@ -222,6 +244,11 @@ addPlugin("empaia-app-ui", class extends XOpatPlugin {
         const wb = this.workbench;
         this.state.modes.val = wb.getAvailableModes();
         this.state.mode.val = wb.getActiveMode();
+        // Another step asks for other inputs: start the form over.
+        if (this._inputsMode !== this.state.mode.val) {
+            this._inputsMode = this.state.mode.val;
+            this.inputs.reset();
+        }
         this._syncRunnability();
     }
 
@@ -298,81 +325,100 @@ addPlugin("empaia-app-ui", class extends XOpatPlugin {
             console.warn("empaia-app-ui: annotations module unavailable — ROI capture disabled.");
             return;
         }
+        const wb = this.workbench;
+        const describedViewer = (viewer) => !!viewer && wb.slideIdOfViewer(viewer) === this.state.activeSlideId.val;
+        const viewsOf = (e) => (e?.ids ?? []).map(id => wb.annotationView(id, e.viewer)).filter(Boolean);
 
-        annotations.addFabricHandler("annotation-create", (e) => {
-            const object = e?.object;
-            if (!object || object.presetID !== this.workbench.roiPresetId) return;
+        // ROI membership follows the preset: an annotation that has the ROI preset
+        // belongs in the list, whoever created it (drawn, pasted, scripted). More
+        // than 10 000 at once arrive without ids — the layer is re-read instead.
+        annotations.addHandler("annotation-create", (e) => {
+            if (!describedViewer(e?.viewer)) return;
+            if (!e.ids) { this._rescanRois(e.viewer); return; }
+            for (const view of viewsOf(e)) {
+                if (view.presetID === wb.roiPresetId) this._adoptRoi(view);
+            }
+        });
+
+        // A region the user DREW: whether it is analysed right away is decided by
+        // the tool it was drawn with, captured now — the region reaches the
+        // workbench asynchronously and the user may well have left the quick tool
+        // by the time its server id arrives. `annotation-linked` fires the analysis.
+        annotations.addHandler("annotation-drawn", (e) => {
+            if (!describedViewer(e?.viewer)) return;
+            const view = wb.annotationView(e.id, e.viewer);
+            if (!view || view.presetID !== wb.roiPresetId) return;
             if (!this.can("empaia-app-ui.roi.create")) {
                 Dialogs.show(this.t("roi.notPermitted"), 5000, Dialogs.MSG_WARN);
                 return;
             }
-            const incrementId = this._adoptRoi(object);
+            const incrementId = this._adoptRoi(view);
             if (!incrementId) return;
-            // Capture the mode *now*: the region reaches the workbench
-            // asynchronously and the user may well have left the quick mode by the
-            // time its server id arrives. `annotation-linked` fires the analysis.
-            if (annotations.mode?.getId?.() === QUICK_ROI_MODE_ID) {
+            // Drawn for a field of the input form: it fills that field, and is
+            // neither a quick run nor a batch member.
+            if (this.inputs.claimDrawn(incrementId)) return;
+            if (e.tool === QUICK_ROI_MODE_ID) {
+                // A huge region is not run on a single gesture — the app may take
+                // very long on it. The region stays; the user runs it knowingly.
+                const size = wb.regionSize?.(e.id, e.viewer);
+                const limit = wb.areaWarningMp?.() ?? 0;
+                if (size && limit > 0 && size.megapixels > limit) {
+                    Dialogs.show(this.t("roi.large", {
+                        width: size.width, height: size.height,
+                        mp: size.megapixels.toFixed(1), limit,
+                    }), 10000, Dialogs.MSG_WARN);
+                    return;
+                }
                 this._pendingQuickRun.add(incrementId);
-            } else if (this.workbench.getRoiMode() === "multiple"
-                && this.can("empaia-app-ui.job.run")) {
+            } else if (wb.getRoiMode() === "multiple" && this.can("empaia-app-ui.job.run")) {
                 // Drawing a region with the ROI preset while a collecting app is
                 // active is not ambiguous — it is the gesture that app exists for.
-                // Making the user then find and tick it in a panel is the friction
-                // this whole surface is meant to remove.
                 this._pendingBatchAdd.add(incrementId);
             }
         });
 
-        // Canvas selection is the region set. Broadcast, so the viewer comes from
-        // the event and a grid's other viewport cannot redefine what this panel
-        // is describing.
-        annotations.addFabricHandler("annotation-selection-changed", (e) => {
-            const viewer = e?.viewer;
-            if (!viewer) return;
-            if (this.workbench.slideIdOfViewer(viewer) !== this.state.activeSlideId.val) return;
-            this._syncSelection(viewer);
+        // Canvas selection is the region set. The viewer comes from the event, so
+        // a grid's other viewport cannot redefine what this panel is describing.
+        annotations.addHandler("annotation-selection-changed", (e) => {
+            if (!describedViewer(e?.viewer)) return;
+            this._syncSelection(e.viewer);
         });
 
-        // ROI membership follows the preset: an annotation given the ROI preset
-        // later belongs in the list, and one that loses it does not.
-        // Hydration is a bulk load: it raises `import`, not one `annotation-create`
-        // per object. Without this, every region restored with the slide was absent
-        // from the list — invisible to the user and unavailable as a job input,
-        // even though it was on the canvas.
+        // Hydration is a bulk load: it raises `import`. Without this, every region
+        // restored with the slide was absent from the list.
         annotations.addHandler("import", (e) => {
-            const fabric = e?.owner;
-            // Only the viewport this panel is describing: in a grid, another
-            // viewport's import says nothing about these regions.
-            if (!fabric?.viewer) return;
-            if (this.workbench.slideIdOfViewer(fabric.viewer) !== this.state.activeSlideId.val) return;
-            this._rescanRois(fabric);
+            if (!describedViewer(e?.viewer)) return;
+            this._rescanRois(e.viewer);
         });
 
-        annotations.addFabricHandler("annotation-preset-change", (e) => {
-            const object = e?.object;
-            if (!object) return;
-            if (object.presetID === this.workbench.roiPresetId) this._adoptRoi(object);
-            else this._releaseRoi(String(object.incrementId ?? ""));
+        // A class change (the ROI preset given or taken) is a properties update.
+        annotations.addHandler("annotation-update", (e) => {
+            if (e?.kind !== "properties" || !describedViewer(e?.viewer)) return;
+            if (!e.ids) { this._rescanRois(e.viewer); return; }
+            for (const id of e.ids) {
+                const view = wb.annotationView(id, e.viewer);
+                if (view?.presetID === wb.roiPresetId) this._adoptRoi(view);
+                else this._releaseRoi(String(id));
+            }
         });
 
-        annotations.addFabricHandler("annotation-delete", (e) => {
-            const object = e?.object;
-            if (!object) return;
-            this._releaseRoi(String(object.incrementId ?? ""));
+        annotations.addHandler("annotation-delete", (e) => {
+            if (!e?.ids) { if (describedViewer(e?.viewer)) this._rescanRois(e.viewer); return; }
+            for (const id of e.ids) this._releaseRoi(String(id));
         });
 
         // A write the destination refused has already been rolled back and toasted
         // by the pipeline; the row just has to stop claiming it is on its way.
-        // Module-level event (the pipeline is per-module, not per-canvas).
         annotations.addHandler("annotation-sync-failed", (e) => {
-            const incrementId = e?.itemId !== undefined ? String(e.itemId) : "";
-            if (!incrementId) return;
-            this._pendingQuickRun.delete(incrementId);
-            if (this._roiObjects.has(incrementId)) {
-                this._updateRoi(incrementId, {
-                    pending: false,
-                    error: e?.result?.userMessage ?? e?.result?.reason ?? this.t("roi.saveFailed"),
-                });
+            for (const id of e?.ids ?? []) {
+                const incrementId = String(id);
+                this._pendingQuickRun.delete(incrementId);
+                if (this._roiObjects.has(incrementId)) {
+                    this._updateRoi(incrementId, {
+                        pending: false,
+                        error: e?.reason ?? this.t("roi.saveFailed"),
+                    });
+                }
             }
         });
     }
@@ -441,9 +487,10 @@ addPlugin("empaia-app-ui", class extends XOpatPlugin {
      * (hydration), and either way a region the canvas no longer holds is not a
      * region. Idempotent, so running it after every import is safe.
      */
-    _rescanRois(fabric) {
-        const objects = fabric?.canvas?.getObjects?.() ?? [];
+    _rescanRois(viewer) {
         const roiPresetId = this.workbench.roiPresetId;
+        // Only the annotations with the ROI preset are read, not the whole slide.
+        const objects = this.workbench.annotationViewsOfPreset(roiPresetId, viewer);
 
         // One pass to learn what is alive, then ONE assignment to each state.
         // Adopting and releasing per object instead meant an array copy and a
@@ -726,21 +773,21 @@ addPlugin("empaia-app-ui", class extends XOpatPlugin {
      * singleton predates the field.
      */
     _contextTargets(ctx) {
-        const fabric = this._activeFabric(ctx?.viewer);
-        // Helper and highlight objects share the canvas and are not regions; a
-        // `findTarget` hit can be one of them.
-        const keep = (list) => list.filter(o => o && fabric?.isAnnotation?.(o));
-
-        if (Array.isArray(ctx?.selection)) return keep(ctx.selection);
-
-        const deduped = [];
-        for (const object of fabric?.getSelectedAnnotations?.() ?? []) {
-            if (object && !deduped.includes(object)) deduped.push(object);
+        const wb = this.workbench;
+        // The engine resolves the selection (and makes a right-clicked annotation
+        // the selection first): ids of annotations of `ctx.viewer`.
+        const ids = Array.isArray(ctx?.selection) && ctx.selection.length ? ctx.selection
+            : ctx?.active !== undefined && ctx?.active !== null ? [ctx.active]
+                : (wb.annotationLayer(ctx?.viewer)?.selectedIds?.() ?? []);
+        const seen = new Set();
+        const out = [];
+        for (const id of ids) {
+            if (seen.has(id)) continue;
+            seen.add(id);
+            const view = wb.annotationView(id, ctx?.viewer);
+            if (view) out.push(view);
         }
-        if (deduped.length) return keep(deduped);
-
-        const one = ctx?.active ?? this._hitTest(ctx);
-        return one ? keep([one]) : [];
+        return out;
     }
 
     /** Release what we registered outside our own DOM. */
@@ -757,15 +804,6 @@ addPlugin("empaia-app-ui", class extends XOpatPlugin {
         this._jobsWindow?.destroy();
         this._jobsWindow = undefined;
         super.destroy?.();
-    }
-
-    /** The annotation under a right-click, or undefined. */
-    _hitTest(ctx) {
-        try {
-            return this.workbench.getAnnotations()?.getFabric(ctx.viewer)?.canvas?.findTarget(ctx.event);
-        } catch (e) {
-            return undefined;
-        }
     }
 
     /**
@@ -840,7 +878,11 @@ addPlugin("empaia-app-ui", class extends XOpatPlugin {
             return false;
         }
         const types = this.workbench.getRoiTypes();
-        this.workbench.activateRoiTool(types[0]);
+        // One region per job: lend the tool for one draw and give the user's own
+        // tool back. A batch keeps the tool so several regions draw in a row.
+        const once = this.workbench.getRoiMode() !== "multiple";
+        this.workbench.activateRoiTool(types[0], { once })
+            ?.catch?.(e => console.warn("empaia-app-ui: ROI drawing failed", e));
         return true;
     }
 
@@ -864,17 +906,17 @@ addPlugin("empaia-app-ui", class extends XOpatPlugin {
      * objects share the canvas and are not regions.
      */
     _syncSelection(viewer) {
-        const fabric = this._activeFabric(viewer);
-        if (!fabric) {
+        const layer = this._activeLayer(viewer);
+        if (!layer) {
             if (this.state.selection.val.length) this.state.selection.val = [];
             return;
         }
-        const selected = fabric.getSelectedAnnotations?.() ?? [];
         const seen = new Set();
         const described = [];
-        for (const object of selected) {
-            if (!object || !fabric.isAnnotation?.(object)) continue;
-            const incrementId = object.incrementId !== undefined ? String(object.incrementId) : "";
+        for (const id of layer.selectedIds()) {
+            const object = this.workbench.annotationView(id, layer.viewer);
+            if (!object) continue;
+            const incrementId = String(object.incrementId);
             if (!incrementId || seen.has(incrementId)) continue;
             seen.add(incrementId);
             described.push(this._describeRegion(object));
@@ -963,23 +1005,16 @@ addPlugin("empaia-app-ui", class extends XOpatPlugin {
      * and this panel cannot disagree about what is selected.
      */
     selectRegion(incrementId, { additive = false } = {}) {
-        const object = this._roiObjects.get(incrementId);
-        const fabric = this._activeFabric();
-        if (object && fabric) fabric.selectAnnotation(object, false, !additive);
+        const id = Number(incrementId);
+        const layer = this.workbench.getAnnotations()?.locate?.(id)?.layer;
+        if (layer) layer.selectIds([id], additive ? "add" : "replace");
     }
 
-    /** The fabric wrapper of the viewport this panel describes. */
-    _activeFabric(viewer) {
-        const annotations = this.workbench.getAnnotations();
-        if (!annotations) return undefined;
-        if (viewer) return annotations.getFabric?.(viewer);
-        for (const fabric of globalThis.OSDAnnotations.FabricWrapper.instances()) {
-            if (fabric?.viewer
-                && this.workbench.slideIdOfViewer(fabric.viewer) === this.state.activeSlideId.val) {
-                return fabric;
-            }
-        }
-        return undefined;
+    /** The annotation layer of the viewport this panel describes. */
+    _activeLayer(viewer) {
+        if (viewer) return this.workbench.getAnnotations()?.layerFor?.(viewer);
+        const slideViewer = this.workbench.getViewersForSlide?.(this.state.activeSlideId.val)?.[0];
+        return slideViewer ? this.workbench.getAnnotations()?.layerFor?.(slideViewer) : undefined;
     }
 
     /** Give the selected annotations the ROI preset so they can be analysed. */
@@ -1007,33 +1042,26 @@ addPlugin("empaia-app-ui", class extends XOpatPlugin {
 
     /** An annotation by local id, across the viewports showing this slide. */
     _findObject(incrementId) {
-        const id = Number(incrementId);
-        if (!Number.isFinite(id)) return undefined;
-        return this._activeFabric()?.findObjectOnCanvasByIncrementId?.(id);
+        return this.workbench.annotationView(incrementId);
     }
 
     focusRegion(incrementId) { this.focusRoi(incrementId); }
 
     focusRoi(incrementId) {
         // Not only ROIs: the selection list also offers regions the user has not
-        // converted yet, and those are never in `_roiObjects`.
-        const object = this._roiObjects.get(incrementId) ?? this._findObject(incrementId);
+        // converted yet, and those are never in `_roiObjects`. Read fresh: a
+        // stored view does not follow visibility.
+        const object = this._findObject(incrementId);
         if (!object) return;
         // An analysed region is on the slide only while one of the analyses
         // using it is shown. Panning to it while it is hidden looks broken, so
         // say where the switch is instead.
-        if (object.visible === false) {
+        if (object.hidden) {
             Dialogs.show(this.t("roi.hiddenWithAnalysis"), 5000, Dialogs.MSG_INFO);
             return;
         }
-        const annotations = this.workbench.getAnnotations();
-        for (const fabric of globalThis.OSDAnnotations.FabricWrapper.instances()) {
-            if (fabric.canvas?._objects?.includes(object)) {
-                fabric.focusObjectOrArea(object, object.incrementId);
-                return;
-            }
-        }
-        void annotations;
+        object.layer.focus(object.id);
+        object.layer.highlight?.(object.id);
     }
 
     /**
@@ -1050,29 +1078,37 @@ addPlugin("empaia-app-ui", class extends XOpatPlugin {
             return;
         }
         if (!this._assertRunnable()) return;
+        const plan = this.inputs.plan();
         const roiIds = explicitRoiIds ?? this.selectedRegionIds();
 
-        if (!roiIds.length) {
+        // An app that takes no region runs from the form alone.
+        if (plan.hasRegionInput && !roiIds.length) {
             this._explainNothingToRun();
             return;
         }
 
         const roiType = this.workbench.getRoiTypes()[0];
-        if (!roiType) {
+        if (plan.hasRegionInput && !roiType) {
             Dialogs.show(this.t("jobs.noRoiInput"), 6000, Dialogs.MSG_ERR);
             return;
         }
 
+        // Parameters, classes, maps: missing ones are marked and the form opened.
+        const values = this.inputs.valuesForRun();
+        if (!values) return;
+
         this.state.busy.val = true;
         this.state.error.val = "";
         try {
-            const runner = this.workbench.getJobRunner();
             // The user asked for an analysis, so run it. `autoRun` is read only
             // by the multi-ROI branch (the single-ROI one always runs); gating it
             // on `getRoiMode() === "single"`, as this used to, meant a multi-ROI
             // app got a job that was created and then never started.
-            await runner.runStandalone(
-                { roiIds, roiType, mode: this.state.mode.val }, { autoRun: true });
+            const job = await this.workbench.submitAnalysis(
+                { roiIds, roiType, mode: this.state.mode.val, values }, { autoRun: true });
+            this.inputs.state.showErrors.val = false;
+            // Follow the run in the window if the user already has it open.
+            if (job?.id && this._jobsWindow?.isOpen()) this._jobsWindow.showJob(String(job.id), job);
         } catch (e) {
             this.state.error.val = this.workbench.describeError(e, this.t("jobs.runFailed"));
             Dialogs.show(this.t("jobs.runFailed"), 6000, Dialogs.MSG_ERR);
@@ -1237,10 +1273,12 @@ addPlugin("empaia-app-ui", class extends XOpatPlugin {
             Dialogs.show(this.t("batch.empty"), 5000, Dialogs.MSG_WARN);
             return;
         }
+        const values = this.inputs.valuesForRun();
+        if (!values) return;
         this.state.busy.val = true;
         try {
             await this._jobAction("batch.runFailed", () =>
-                this.workbench.runBatch(this.state.activeSlideId.val));
+                this.workbench.runBatch(this.state.activeSlideId.val, this.state.mode.val, values));
         } finally {
             this.state.busy.val = false;
         }
@@ -1306,9 +1344,51 @@ addPlugin("empaia-app-ui", class extends XOpatPlugin {
      * `pluginReady` would put a floating window on screen before the workbench
      * session has resolved what to put in it.
      */
-    showJobsWindow() {
+    showJobsWindow(jobId = undefined, job = undefined) {
         if (!this._jobsWindow) this._jobsWindow = new JobsWindow(this);
-        this._jobsWindow.open();
+        // A fullscreen menu would cover the window it was asked to show.
+        globalThis.UI?.Services?.FullscreenMenus?.close?.();
+        if (jobId) this._jobsWindow.showJob(String(jobId), job);
+        else this._jobsWindow.open();
+    }
+
+    /**
+     * Toast for a finished run, coloured by its validation-aware status.
+     * Only for the slide on screen — another slide's run is reported by its
+     * row when the user goes there.
+     */
+    _notifyJobFinished(e) {
+        const job = e?.job;
+        if (!job?.id || e?.slideId !== this.state.activeSlideId.val) return;
+        const id = String(job.id);
+        const ok = statusGroup(job) === "completed";
+        const navigate = (focusInputs) => {
+            try {
+                if (focusInputs) {
+                    if (!this.workbench.focusJobInputs(id, e.slideId)) {
+                        Dialogs.show(this.t("jobs.noInputsToFocus"), 5000, Dialogs.MSG_WARN);
+                    }
+                } else {
+                    this.showJobsWindow(id, job);
+                }
+            } catch (error) {
+                this.state.error.val = this.workbench.describeError(error, this.t("jobs.actionFailed"));
+            }
+        };
+        Dialogs.show(
+            this.t(ok ? "jobs.finished" : "jobs.finishedFailed", {
+                id: id.slice(0, 8),
+                status: this.t(`jobs.status.${displayStatus(job)}`),
+            }),
+            10000,
+            ok ? Dialogs.MSG_INFO : Dialogs.MSG_ERR,
+            {
+                buttons: [
+                    { label: this.t("jobs.openAnalysis"), onClick: () => navigate(false) },
+                    { label: this.t("jobs.focusInputs"), onClick: () => navigate(true) },
+                ],
+            },
+        );
     }
 
     /**
@@ -1349,7 +1429,7 @@ addPlugin("empaia-app-ui", class extends XOpatPlugin {
      * is a readable answer — silently painting 40 runs is not.
      */
     showAllOutputs(jobs) {
-        const completed = (jobs ?? []).filter(job => job?.status === "COMPLETED");
+        const completed = (jobs ?? []).filter(job => statusGroup(job) === "completed");
         if (!completed.length) {
             Dialogs.show(this.t("jobs.noCompleted"), 5000, Dialogs.MSG_WARN);
             return;
@@ -1488,7 +1568,7 @@ addPlugin("empaia-app-ui", class extends XOpatPlugin {
      */
     _updateRunningBadge() {
         const bar = USER_INTERFACE.AppBar;
-        const running = this.state.jobs.val.filter(job => RUNNING_STATUSES.has(job.status)).length;
+        const running = this.state.jobs.val.filter(job => statusGroup(job) === "running").length;
         if (!running) {
             if (bar.hasBadge?.("empaia.analyses")) bar.removeBadge("empaia.analyses");
             return;

@@ -1,0 +1,11 @@
+{
+  "$comment": "annotationFilters as modules/recorder stored them under the fabric engine (OSDAnnotations.getAnnotationFilters shapes, annotations.js _normalizeAnnotationFilter).",
+  "annotationFilters": [
+    { "id": "presetName:tumor|stroma", "type": "presetName", "values": ["tumor", "stroma"] },
+    { "id": "factoryType:polygon", "type": "factoryType", "values": ["polygon"] },
+    { "id": "author:u-1", "type": "author", "values": ["u-1"] },
+    { "id": "instanceId:#3|#7", "type": "instanceId", "values": ["#3", "#7"] },
+    { "id": "boundingRect:0:0:500:400", "type": "boundingRect", "rect": { "x": 0, "y": 0, "width": 500, "height": 400 } },
+    { "type": "presetName", "value": "tumor" }
+  ]
+}

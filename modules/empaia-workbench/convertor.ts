@@ -185,15 +185,21 @@ export function nativeToEmpaia(
         case "polygon":
         case "polyline": {
             const points = pointsOf(native);
-            if (points.length < 2) return undefined;
             const coordinates = points.map(p => pt(p.x, p.y));
-            // A polyline is an open path — EMPAIA calls that a `line`.
-            return { ...base, type: factoryID === "polygon" ? "polygon" : "line", coordinates };
+            if (factoryID === "polygon") {
+                // Fewer than three corners, or all on one line, is not an area:
+                // the backend accepts it and the job then fails on its geometry.
+                return isValidPolygon(coordinates) ? { ...base, type: "polygon", coordinates } : undefined;
+            }
+            // A polyline is an open path — EMPAIA calls that a `line`, and a
+            // `line` is exactly two distinct points.
+            return isValidLine(coordinates) ? { ...base, type: "line", coordinates } : undefined;
         }
         case "line": {
             const ends = coords(native.x1, native.y1, native.x2, native.y2);
             if (!ends) return undefined;
             const coordinates = [pt(ends[0], ends[1]), pt(ends[2], ends[3])];
+            if (!isValidLine(coordinates)) return undefined;
             // An imported EMPAIA arrow round-trips back to `arrow` (see file docs).
             if (native.empaiaType === "arrow") {
                 return { ...base, type: "arrow", head: coordinates[0], tail: coordinates[1] };
@@ -203,11 +209,31 @@ export function nativeToEmpaia(
         case "arrow": {
             const shaft = arrowShaft(native);
             if (!shaft) return undefined;
-            return { ...base, type: "arrow", head: pt(shaft.x1, shaft.y1), tail: pt(shaft.x2, shaft.y2) };
+            const head = pt(shaft.x1, shaft.y1), tail = pt(shaft.x2, shaft.y2);
+            if (!isValidLine([head, tail])) return undefined;
+            return { ...base, type: "arrow", head, tail };
         }
         default:
             return undefined;
     }
+}
+
+/** Two distinct points — an EMPAIA `line` or arrow shaft. */
+export function isValidLine(points: number[][]): boolean {
+    const [a, b] = points;
+    return points.length === 2 && !!a && !!b && (a[0] !== b[0] || a[1] !== b[1]);
+}
+
+/** At least three corners enclosing a non-zero area (shoelace). */
+export function isValidPolygon(points: number[][]): boolean {
+    if (points.length < 3) return false;
+    let twiceArea = 0;
+    for (let i = 0; i < points.length; i++) {
+        const [x1 = 0, y1 = 0] = points[i] ?? [];
+        const [x2 = 0, y2 = 0] = points[(i + 1) % points.length] ?? [];
+        twiceArea += x1 * y2 - x2 * y1;
+    }
+    return Math.abs(twiceArea) > 0;
 }
 
 /** The class record that pairs with an exported annotation, if the preset maps to one. */
@@ -476,7 +502,6 @@ export function registerEmpaiaConvertor(): void {
         console.warn("[empaia-workbench] IO_PIPELINE.formats unavailable — annotation format not registered.");
         return;
     }
-    if (formats.has("annotations", EMPAIA_CONVERTOR_FORMAT)) return;
 
     const contextOrThrow = (io: unknown, doing: string): AnnotationMappingContext => {
         const ctx = currentMappingContext(io);
@@ -484,8 +509,7 @@ export function registerEmpaiaConvertor(): void {
         return ctx;
     };
 
-    formats.register({
-        domain: "annotations",
+    const format = {
         id: EMPAIA_CONVERTOR_FORMAT,
         title: "EMPAIA Annotations",
         description: "Annotations in the EMPAIA Workbench Service v3 data model.",
@@ -521,7 +545,28 @@ export function registerEmpaiaConvertor(): void {
             const first = json.items[0];
             return !first || first.reference_type !== undefined || first.npp_created !== undefined ? 0.85 : 0.2;
         },
-    });
+    };
+    for (const domain of annotationDomains()) {
+        if (!formats.has(domain, EMPAIA_CONVERTOR_FORMAT)) formats.register({ ...format, domain });
+    }
+}
+
+/**
+ * The domains annotation data travels under. `annotations` — the owner id of the
+ * annotation engine, whichever engine it is. Before the engine rename the WebGL
+ * engine still owned `annotations-gl`, so the format is offered there too while
+ * that module is loaded; after the rename it is one domain.
+ *
+ * Registered as it is, in the fabric engine's native model: the WebGL engine
+ * installs a model adapter on its domain (`formats.setModelAdapter`), so this
+ * codec is served to it unchanged — no second, bridged registration.
+ */
+function annotationDomains(): string[] {
+    const domains = ["annotations"];
+    const sm = (window as any).singletonModule;
+    const legacyGL = sm?.("annotations-gl");
+    if (legacyGL && typeof legacyGL.layerFor === "function") domains.push(legacyGL.constructor?.DOMAIN ?? "annotations-gl");
+    return [...new Set(domains)];
 }
 
 // ── helpers ─────────────────────────────────────────────────────────────────

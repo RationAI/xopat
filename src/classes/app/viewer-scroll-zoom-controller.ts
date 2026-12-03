@@ -26,7 +26,9 @@
  * otherwise OSD drops events before this controller ever sees them.
  *
  * Every handled path sets `e.preventDefaultAction = true`: the controller
- * computes the zoom itself and OSD's own `zoomBy` would double it.
+ * computes the zoom itself and OSD's own `zoomBy` would double it. The reverse
+ * holds too: a higher-priority `canvas-scroll` handler that already set
+ * `preventDefaultAction` (a tool consuming the wheel) means no zoom here.
  *
  * ## Modifiers mean the same thing in every mode
  *
@@ -193,6 +195,9 @@ export class ViewerScrollZoomController {
         const source = e?.eventSource || this.viewer;
         const vp = source?.viewport;
         if (!orig || !vp) return;
+        // A higher-priority handler (an annotation tool resizing its brush on
+        // Shift+wheel) already claimed this wheel: it is not a zoom.
+        if (e.preventDefaultAction) return;
 
         // Host-page passthrough until the user clicks into the viewer. The
         // browser keeps the wheel (page scroll, Ctrl+wheel page zoom).

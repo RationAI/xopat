@@ -1,0 +1,65 @@
+{
+  "input": {
+    "factoryID": "ruler",
+    "type": "group",
+    "presetID": "tumor",
+    "left": 1500,
+    "top": 300,
+    "width": 200,
+    "height": 120,
+    "objects": [
+      {
+        "type": "line",
+        "x1": -100,
+        "y1": -60,
+        "x2": 100,
+        "y2": 60,
+        "left": -100,
+        "top": -60,
+        "width": 200,
+        "height": 120
+      },
+      {
+        "type": "text",
+        "text": "233 px",
+        "left": 0,
+        "top": 0
+      }
+    ],
+    "id": "legacy-ruler-1",
+    "author": {
+      "id": "u-0",
+      "name": "Old Author"
+    },
+    "created": 1600000000000
+  },
+  "expected": {
+    "factoryID": "line",
+    "id": "legacy-ruler-1",
+    "x1": 1500,
+    "y1": 300,
+    "x2": 1700,
+    "y2": 420,
+    "endpoints": [
+      {
+        "x": 1504.5122715788445,
+        "y": 304.5122715788445
+      },
+      {
+        "x": 1704.5122715788445,
+        "y": 424.5122715788445
+      }
+    ]
+  },
+  "debug": {
+    "before": 11,
+    "after": 12,
+    "types": [
+      [
+        "line",
+        "line",
+        "legacy-ruler-1"
+      ]
+    ]
+  }
+}

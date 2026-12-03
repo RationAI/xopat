@@ -294,6 +294,27 @@ export class Wbs3Client {
         return itemsOf(raw).filter(c => isObject(c) && typeof c.value === "string") as EmpaiaClass[];
     }
 
+    // ── primitives ──────────────────────────────────────────────────────────
+
+    /**
+     * `POST /{scope_id}/primitives` — a value the user entered as a job input.
+     * Always scope-owned: `creator_id`/`creator_type` are set here, not by the caller.
+     */
+    async postPrimitive(primitive: {
+        name: string; type: string; value: number | boolean | string;
+        description?: string; reference_id?: string; reference_type?: string;
+    }): Promise<Primitive> {
+        const raw = await this._client.request("/primitives", {
+            method: "POST",
+            body: { ...primitive, creator_id: this.scopeId, creator_type: "scope" },
+        });
+        const created = oneOrMany(raw)[0];
+        if (!isObject(created) || typeof created.id !== "string") {
+            throw new Error("EMPAIA primitive creation returned no id.");
+        }
+        return created as Primitive;
+    }
+
     // ── collections ─────────────────────────────────────────────────────────
 
     /** `POST /{scope_id}/collections` */

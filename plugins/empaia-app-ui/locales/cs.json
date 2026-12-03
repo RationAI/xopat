@@ -81,7 +81,8 @@
     "noneUsable": "Žádnou z vybraných oblastí nelze analyzovat.",
     "notStoredCount": "Oblasti, které se nepodařilo uložit ve workbench: {{count}}.",
     "createJobRoi": "Vytvořit oblast zájmu úlohy",
-    "notAccepted": "Oblasti jsou uloženy, ale tato analýza je nemůže přijmout jako vstup."
+    "notAccepted": "Oblasti jsou uloženy, ale tato analýza je nemůže přijmout jako vstup.",
+    "large": "Tato oblast má {{width}} × {{height}} px ({{mp}} MP), víc než {{limit}} MP, a proto nebyla hned analyzována. Pokud ji analyzovat chcete, spusťte ji z panelu — může to trvat dlouho."
   },
   "jobs": {
     "title": "Analýzy",
@@ -165,7 +166,14 @@
       "standalone": "běh",
       "preprocessing": "před",
       "postprocessing": "po"
-    }
+    },
+    "pollFailed": "Seznam analýz se přestal aktualizovat, protože workbench neodpověděl. Jakákoli akce ho znovu spustí.",
+    "noInputsToFocus": "Tato analýza nemá na sklíčku žádné oblasti, na které by šlo přejít.",
+    "actionFailed": "Akce se nezdařila.",
+    "finished": "Analýza {{id}} skončila.",
+    "finishedFailed": "Analýza {{id}}: {{status}}.",
+    "openAnalysis": "Otevřít",
+    "focusInputs": "Zobrazit oblasti"
   },
   "results": {
     "title": "Výsledky",
@@ -192,7 +200,8 @@
       "validating": "Výstup se stále kontroluje",
       "validatingHint": "Workbench ověřuje, co tato analýza zapsala. Výsledky se zobrazí po dokončení.",
       "namedPending": "{{name}}: zatím nedostupné",
-      "namedNone": "{{name}}: žádné"
+      "namedNone": "{{name}}: žádné",
+      "running": "Stále běží — výsledky se zobrazí po dokončení."
     },
     "inputs": {
       "regions": "Vstupní oblasti: {{count}}",
@@ -241,7 +250,8 @@
       "cool": "Cool",
       "grayscale": "Odstíny šedi",
       "redblue": "Červená–modrá"
-    }
+    },
+    "allChannels": "Všechny kanály"
   },
   "selection": {
     "title": "Vybráno na sklíčku",
@@ -259,5 +269,45 @@
     "addFailed": "Oblasti se nepodařilo přidat do připraveného běhu.",
     "runFailed": "Připravený běh se nepodařilo spustit.",
     "discardFailed": "Připravený běh se nepodařilo zahodit."
+  },
+  "input": {
+    "title": "Vstupy analýzy",
+    "hint": "Kromě vybrané oblasti potřebuje tato analýza hodnoty níže.",
+    "hintNoRegion": "Tato analýza nepotřebuje žádnou oblast. Vyplňte hodnoty níže a spusťte ji.",
+    "regionClassOf": "Třída pro {{name}}",
+    "regionClass": "Třída",
+    "type": {
+      "integer": "celé číslo",
+      "float": "číslo",
+      "bool": "ano / ne",
+      "string": "text",
+      "class": "třída",
+      "wsi": "sklíčko",
+      "collection": "seznam",
+      "continuous_pixelmap": "spojitá mapa",
+      "discrete_pixelmap": "diskrétní mapa",
+      "nominal_pixelmap": "mapa tříd",
+      "rectangle": "obdélník",
+      "polygon": "polygon",
+      "circle": "kruh",
+      "point": "bod",
+      "line": "úsečka",
+      "arrow": "šipka"
+    },
+    "choose": "Vyberte…",
+    "true": "Ano",
+    "false": "Ne",
+    "noMaps": "Pro toto sklíčko zatím žádná mapa tohoto druhu neexistuje. Nejprve spusťte analýzu, která ji vytváří.",
+    "removeItem": "Odebrat",
+    "addItem": "Přidat",
+    "draw": "Nakreslit: {{type}}",
+    "redraw": "Nakreslit znovu",
+    "drawCancel": "Zrušit kreslení",
+    "saving": "Ukládání…",
+    "focusRegion": "Zobrazit tuto oblast",
+    "regionReady": "Oblast připravena",
+    "stillNeeded": "Ještě chybí: {{names}}",
+    "run": "Spustit analýzu",
+    "missingToast": "Počet vstupů analýzy bez hodnoty: {{count}}. Jsou označeny v panelu."
   }
 }

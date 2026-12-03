@@ -67,6 +67,7 @@ ring is the entire portability problem.
 | parent / overlay | tile payload | split |
 |---|---|---|
 | xOpat default, DZI | `rasterBlob` from a plain URL | works |
+| WSI-Service jpeg/png (`rationai-wsi-tile-source`, opts in via `supportsRegionCompositing`) | `rasterBlob` from a plain URL | works |
 | webtiff multi-channel TIFF | `gpuTextureSet`, synthetic tile ids | refused |
 | DICOM WSI / derived SEG, PMAP / radiology | WADO-RS, `gpuTextureSet` | refused |
 | MVT vector tiles (`rationai-wsi-tile-source`, `demo-vector-layers`) | `vector-mesh` from `.pbf` | refused |
@@ -80,7 +81,10 @@ the source still uses the base `downloadTileStart` rather than from a list of id
 both when the parent source is instantiated (covers a session authored straight into a split) and
 up front in `setVirtualizationMode` (covers the runtime toggle, while the un-split slide is still
 on screen). A source that overrides the download path but does serve plain image URLs opts in
-with `supportsRegionCompositing = true`.
+with `supportsRegionCompositing = true` — a getter when the verdict depends on runtime state
+(WSI-Service: raster transfer, not multiplex, not MVT). A session opened straight into a split of
+a refused parent shows the same warning once per parent slide and logs the reason on
+`core.virtual-region`; the tiles' own failure message carries the reason too.
 
 ### Follow-ups that remove the constraint
 
@@ -189,6 +193,36 @@ The slide-switcher shows children in `sidebyside`, the parent otherwise — neve
 > split across regions — the native object list is the supported virtual wire format. The per-item
 > CRUD/live-sync path (`defineResource("annotation")`) is **not** yet coordinate-translated;
 > live-collaboration writes would carry region-local coords. Both are follow-ups.
+
+### Region frames — placing anything on a split slide
+
+`viewer.regionFrames` (`src/classes/app/viewer-region-frames.ts`) is the one coordinate contract
+for elements that put content on the slide (annotations, measurements, overlays, tool gestures):
+
+- **Store in parent-global pixels.** Export then needs no translation and a file opens in any mode.
+- **Draw and interact through a frame.** `list()` gives the frames (one unbounded frame, index
+  `-1`, when the slide is not split); `matrix(frame)` maps global pixels to viewer CSS pixels,
+  with the crop origin, the region transform, viewport rotation and the flip OSD applies only
+  when drawing; `frameAt(screenPt)` is the topmost region under a pointer, with the global point.
+- **Attribute with `attribute(box)`** — the one rule: the region containing the box centre
+  (`-1` when none). `partition(items, boxOf)` groups by it, which is what a `sidebyside` region
+  viewer takes of the parent's shared payload.
+- `toGlobal` / `toLocal` / `globalSize()` / `parentId()`; `region-frames-changed` fires on the
+  viewer when the set of frames changes.
+- **Keep interaction upright on screen.** A frame's matrix may rotate or mirror; a tool that drags
+  an axis-aligned box builds it in screen space and maps the corners back (a rotated rectangle in
+  the image), never on the image axes.
+
+The canvas context menu reports `pixelPosition` in global pixels through it (plus `frame`), and
+the scripting viewer API's image conversions are flip-aware through the same rules.
+
+> **`annotations-gl`** (the WebGL engine) needs none of the translation above: its store is
+> always in parent-global pixels and a region is only a *view* through a region frame
+> (`modules/annotations-gl/src/region-views.ts` adapts `viewer.regionFrames`). In `sidebyside` it merges/demuxes the one
+> parent bundle by centre (`split-io.ts`); in `overlaid` it attributes each annotation to the
+> region containing its centre and draws one pass per region — no workspace selection is needed,
+> a gesture works in the region it starts in. Its per-item CRUD therefore carries global
+> coordinates, and every format (not just native) round-trips. See its README → *Split slides*.
 
 ### `overlaid` — annotations via WORKSPACES
 Overlaid stacks N regions on **one** fabric canvas, so "which region does this annotation belong to"

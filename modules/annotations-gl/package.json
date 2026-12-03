@@ -1,0 +1,14 @@
+{
+  "name": "annotations-gl-module",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Experimental WebGL2 annotation layer for xOpat, built for millions of annotations",
+  "buildEntry": "src/index.ts",
+  "author": "RationAI",
+  "scripts": {
+    "test": "echo \"Run from the repository root: npm test -- --grep annotations-gl\" && exit 1"
+  },
+  "dependencies": {
+    "clipper2-ts": "^2.0.1-19"
+  }
+}

@@ -224,6 +224,19 @@
       }
     },
 
+    "annotations-gl": {
+      /* Temporary, with `demo/annotations-gl`: the experimental WebGL
+         annotation layer alone — the fabric annotations module and all its
+         dependents disabled — over wsi-service, whose file browser and tile
+         source come from `data/wsi-service`. Needs the wsi-service container
+         (see that fragment's hint). Remove with the fragment. */
+      "description": "Experimental annotations-gl alone (fabric annotations stack disabled) over wsi-service — needs the wsi-service container",
+      "layers": ["base/core", "data/wsi-service", "demo/annotations-gl", "auth/none", "chat/off"],
+      "override": {
+        "core": { "client": { "localhost": { "cacheKey": "annotations-gl" } } }
+      }
+    },
+
     "roles-dev": {
       "description": "Role gating exercised by hand: five roles, no login, switch them in the user menu",
       /* `flags/…` is deliberately absent — debugMode comes from `--dev`

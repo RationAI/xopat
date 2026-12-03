@@ -158,6 +158,33 @@ export interface VisibleJobsInput {
     limit: number;
     /** Sort key for eviction — completion time, oldest evicted first. */
     orderOf?: (id: string) => number;
+    /**
+     * Do two analyses cover the same part of the slide? An arrival REPLACES the
+     * shown analyses it overlaps — a re-run on the same region is an answer to
+     * the same question, and painting both double-covers the tissue. Absent:
+     * arrivals are only added.
+     */
+    overlaps?: (a: string, b: string) => boolean;
+}
+
+/** Slide-pixel bounds of a region. */
+export interface Bounds { minX: number; minY: number; maxX: number; maxY: number }
+
+/**
+ * Where an analysis ran: `"slide"` for a run on the whole slide (no region
+ * input), the bounds of its regions, or `undefined` when they are not known
+ * here (not on the canvas) — unknown never counts as overlapping.
+ */
+export type JobArea = "slide" | Bounds[] | undefined;
+
+export function boundsOverlap(a: Bounds, b: Bounds): boolean {
+    return a.minX < b.maxX && b.minX < a.maxX && a.minY < b.maxY && b.minY < a.maxY;
+}
+
+export function areasOverlap(a: JobArea, b: JobArea): boolean {
+    if (!a || !b) return false;
+    if (a === "slide" || b === "slide") return true;
+    return a.some(x => b.some(y => boundsOverlap(x, y)));
 }
 
 /**
@@ -191,6 +218,13 @@ export function resolveVisibleJobs(input: VisibleJobsInput): Set<string> {
 
     const arrived = new Set([...(input.arrivedIds ?? [])].filter(id => live.has(id)));
     for (const id of arrived) next.add(id);
+    if (input.overlaps) {
+        for (const id of arrived) {
+            for (const other of [...next]) {
+                if (!arrived.has(other) && input.overlaps(id, other)) next.delete(other);
+            }
+        }
+    }
 
     if (next.size <= input.limit) return next;
 

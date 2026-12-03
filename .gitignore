@@ -4,6 +4,8 @@
 /modules/*
 !/modules/annotation-measurements
 !/modules/annotations
+!/modules/annotations-gl
+!/modules/annotations-legacy
 !/modules/basic-auth
 !/modules/chat
 !/modules/demo-vector-layers
@@ -32,6 +34,7 @@
 !/modules/user-actions
 !/modules/vega
 !/modules/vega-secure
+!/modules/telemetry
 !/modules/vercel-ai-chat-sdk
 !/modules/webgl
 !/modules/webtiff
@@ -41,6 +44,7 @@
 
 /plugins/*
 !/plugins/annotations
+!/plugins/annotations-gl
 !/plugins/analyze-dev
 !/plugins/chat-anthropic
 !/plugins/chat-openai-compatible

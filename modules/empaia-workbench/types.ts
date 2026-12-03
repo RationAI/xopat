@@ -344,6 +344,33 @@ export function isJobValidationTerminal(job: Job): boolean {
         && !isJobValidationPending(job.output_validation_status);
 }
 
+/** Validation literals that mean the workbench rejected what the app wrote or read. */
+const FAILED_VALIDATION = new Set(["ERROR", "FAILED"]);
+
+/**
+ * The status to SHOW for a job: `status` corrected by validation.
+ *
+ * `status: "COMPLETED"` only says the container exited. A failed input/output
+ * validation means the result is unusable, and a validation still running means
+ * the result is not readable yet — so a job is shown "ERROR" / "RUNNING" in those
+ * cases. Badge, filter, notification and "newest good result" must all agree on
+ * this, so they all read it from here.
+ */
+export function displayStatus(job: Pick<Job, "status" | "input_validation_status" | "output_validation_status"> | undefined): JobStatus | undefined {
+    if (!job) return undefined;
+    const v = (s?: string | null) => String(s ?? "").toUpperCase();
+    if (FAILED_VALIDATION.has(v(job.input_validation_status)) || FAILED_VALIDATION.has(v(job.output_validation_status))) {
+        return "ERROR";
+    }
+    if (job.status === "COMPLETED" && isJobValidationPending(job.output_validation_status)) return "RUNNING";
+    return job.status;
+}
+
+/** A finished job whose outputs passed validation (or were never validated). */
+export function jobSucceeded(job: Parameters<typeof displayStatus>[0]): boolean {
+    return displayStatus(job) === "COMPLETED";
+}
+
 /**
  * Does this job belong to `mode`?
  *

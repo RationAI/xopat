@@ -211,3 +211,47 @@ test("bytes are gated as sensitive trace whatever the client claimed @unit", () 
 
     expect(entry, "no allowSensitive, no record — and no bytes").toBe(null);
 });
+
+test("metric records survive operator-lowered breadth caps intact @unit", () => {
+    // `redact.maxItems` / `maxDepth` may be tuned down to 5 / 2. Through the
+    // generic serializer that turned 40-metric records and their histogram
+    // arrays into "...[n more]" strings the OTLP encoder skipped, with nothing
+    // reporting it. Metric records take their own bounded validator instead.
+    const broker = makeBroker(base({ redact: { maxItems: 5, maxDepth: 2 } }));
+    const metrics = Array.from({ length: 40 }, (_, i) => ({
+        type: "histogram", name: `xopat.client.m${i}`, attrs: { source: "DziTileSource" },
+        bounds: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], counts: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+        count: 55, sum: 300, min: 1, max: 11,
+    }));
+    const entry = broker.ingestClientRecord({
+        channel: "telemetry", level: "info", message: "telemetry metrics",
+        fields: { kind: "metrics", startMs: 1, endMs: 2, metrics },
+    });
+    expect(entry).not.toBe(null);
+    expect(entry.fields.metrics.length).toBe(40);
+    expect(entry.fields.metrics[39].counts).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    expect(entry.fields.metrics[0].attrs).toEqual({ source: "DziTileSource" });
+});
+
+test("a metric record is validated as hostile input @unit", () => {
+    const broker = makeBroker(base());
+    const entry = broker.ingestClientRecord({
+        channel: "telemetry", level: "info", message: "telemetry metrics",
+        fields: {
+            kind: "metrics", startMs: 1, endMs: 2, smuggled: "x".repeat(1000),
+            metrics: [
+                { type: "sum", name: "xopat.ok", attrs: { path: "/data/patient-42/a.svs", n: 3 }, value: 2, extra: {} },
+                { type: "sum", name: "xopat.neg", value: -1 },
+                { type: "sum", name: "Bad Name", value: 1 },
+                { type: "histogram", name: "xopat.h", bounds: [2, 1], counts: [1, 1, 1] },
+            ],
+        },
+    });
+    expect(entry.fields.smuggled).toBeUndefined();
+    expect(entry.fields.droppedMetrics).toBe(3);
+    expect(entry.fields.metrics).toEqual([{ type: "sum", name: "xopat.ok", attrs: { path: "other", n: "3" }, value: 2 }]);
+    // Not even an array: refused whole rather than filed as something else.
+    expect(broker.ingestClientRecord({
+        channel: "telemetry", level: "info", message: "m", fields: { kind: "metrics", metrics: "nope" },
+    })).toBe(null);
+});

@@ -179,17 +179,44 @@ const TARGET_PLACEHOLDERS: ReadonlySet<string> = new Set([
  * The `formatPath` placeholders an operator may add to TARGET_PLACEHOLDERS via
  * `allowUnsafeTargetPlaceholders`. Closed on purpose: an unknown name would resolve
  * to nothing anyway, and a typo in config should be loud, not a silent no-op.
+ *
+ * Not `{direction}`: it resolves to "export"/"create"/"update" on a write and to
+ * "import"/"read" on a read, so a target using it writes to one name and reads
+ * from another — `readBundle` would never find what `writeBundle` stored.
  */
 const OPT_IN_TARGET_PLACEHOLDERS: ReadonlySet<string> = new Set([
-    "slideName", "resourceName", "itemId", "direction", "ext",
+    "slideName", "resourceName", "itemId", "ext",
 ]);
+
+/**
+ * Every opt-in name, for SYNTAX-only validation of a session target when it is
+ * set: whether a given dispatch honours an opt-in token is decided per dispatch
+ * against that dispatch's (per-binding) config, so a binding-only opt-in works.
+ */
+export const OPT_IN_TARGET_PLACEHOLDER_NAMES: readonly string[] = Object.freeze([...OPT_IN_TARGET_PLACEHOLDERS]);
+
+/** Module log channel; never `console` (AGENTS.md §4). */
+const log = () => (globalThis as any).APPLICATION_CONTEXT?.log?.("module.io-mlflow-sink");
+const warn = (message: string) => {
+    const channel = log();
+    if (channel) channel.warn(message);
+};
 
 const unknownOptInWarned = new Set<string>();
 /**
  * The placeholder set a session target may use under this config: the safe
- * defaults plus every recognised `allowUnsafeTargetPlaceholders` entry.
+ * defaults plus every recognised `allowUnsafeTargetPlaceholders` entry. A value
+ * that is set but not an array (`"slideName"`) is ignored, loudly.
  */
-export function targetPlaceholdersFor(extra?: readonly unknown[] | null): ReadonlySet<string> {
+export function targetPlaceholdersFor(extra?: unknown): ReadonlySet<string> {
+    if (extra !== undefined && extra !== null && !Array.isArray(extra)) {
+        const key = `!array:${typeof extra}`;
+        if (!unknownOptInWarned.has(key)) {
+            unknownOptInWarned.add(key);
+            warn(`allowUnsafeTargetPlaceholders must be an array of placeholder names (got ${typeof extra}); ignored.`);
+        }
+        return TARGET_PLACEHOLDERS;
+    }
     if (!Array.isArray(extra) || extra.length === 0) return TARGET_PLACEHOLDERS;
     const set = new Set(TARGET_PLACEHOLDERS);
     for (const name of extra) {
@@ -197,7 +224,7 @@ export function targetPlaceholdersFor(extra?: readonly unknown[] | null): Readon
             set.add(name);
         } else if (!unknownOptInWarned.has(String(name))) {
             unknownOptInWarned.add(String(name));
-            console.warn(`[io-mlflow-sink] allowUnsafeTargetPlaceholders: "${String(name)}" is not an opt-in ` +
+            warn(`allowUnsafeTargetPlaceholders: "${String(name)}" is not an opt-in ` +
                 `placeholder (${[...OPT_IN_TARGET_PLACEHOLDERS].join(", ")}); ignored.`);
         }
     }
@@ -239,7 +266,7 @@ function placeholdersAllowed(name: string, allowed: ReadonlySet<string> = TARGET
  * `extraPlaceholders` is the operator's `allowUnsafeTargetPlaceholders` (trusted
  * config, never session input); without it only the safe default set passes.
  */
-export function normalizeTarget(raw: unknown, extraPlaceholders?: readonly unknown[] | null)
+export function normalizeTarget(raw: unknown, extraPlaceholders?: unknown)
     : MlflowSessionTarget | undefined {
     const allowed = targetPlaceholdersFor(extraPlaceholders);
     if (typeof raw === "string") {
@@ -386,8 +413,8 @@ let unboundedWarned = false;
 function warnUnbounded() {
     if (unboundedWarned) return;
     unboundedWarned = true;
-    console.warn(
-        "[io-mlflow-sink] no `experimentAllow` configured — mappers may target ANY experiment " +
+    warn(
+        "no `experimentAllow` configured — mappers may target ANY experiment " +
         "on the tracking server. Set io.sinkOverrides.mlflow.experimentAllow to bound it.",
     );
 }
@@ -397,8 +424,8 @@ let targetUnboundedWarned = false;
 function warnTargetUnbounded() {
     if (targetUnboundedWarned) return;
     targetUnboundedWarned = true;
-    console.warn(
-        "[io-mlflow-sink] `sessionTarget` is set but `experimentAllow` is not -- session targets are " +
+    warn(
+        "`sessionTarget` is set but `experimentAllow` is not -- session targets are " +
         "IGNORED until an allowlist bounds them. Set io.sinkOverrides.mlflow.experimentAllow.",
     );
 }

@@ -17,11 +17,19 @@ declare global {
         height: number;
     }
 
+    /**
+     * An annotation filter as the annotation engine reports it (WebGL engine:
+     * `preset | kind | author | id | uid | group | layer | rect`; recordings made
+     * under the fabric engine carry `presetName | factoryType | instanceId |
+     * boundingRect`, which the WebGL engine still reads).
+     */
     interface RecorderAnnotationFilter {
         id?: string;
         type: string;
-        values?: string[];
+        values?: (string | number)[];
         rect?: RecorderAnnotationFilterRect;
+        /** `rect` only: `intersect` (default) or `contain`. */
+        mode?: "intersect" | "contain";
     }
 
     interface RecorderNavigationSample {

@@ -189,33 +189,50 @@ addPlugin('dicom', class extends XOpatPlugin {
             return sr;
         });
 
-        this.integrateWithSingletonModule('annotations', async (module) => {
+        // Before the engine rename the WebGL engine is `annotations-gl` with a
+        // domain of its own: it gets the codec bridged. After the rename it owns the
+        // `annotations` domain, where the registry adapts the codec on its own.
+        this.integrateWithSingletonModule('annotations-gl', async (module) => {
             const sr = await this._srFormat;
-
-            // Baseline the SR content hash right after slide hydration: the
-            // sink stows only when the content it is handed differs from what
-            // it last saw. Summarizing the just-hydrated state the same way an
-            // export would makes "opened, looked, left" hash-equal — zero
-            // redundant SR instances for read-only visits. Detect hydration
-            // (vs user file import) by the options importBundle stamps:
-            // format 'dicom' + history disabled.
-            module.addHandler('import', async (e) => {
-                const opts = e?.options || {};
-                if (opts.format !== 'dicom' || opts.history !== false) return;
-                const fabric = e.owner;
-                const slide = this._resolveDicomSlide(fabric?.viewer);
-                if (!slide?.meta?.seriesUID || !slide.meta.micronsX) return;
-                try {
-                    const model = fabric.toModel({ format: 'dicom' });
-                    this._srStateFor(slide.meta.seriesUID).hash =
-                        sr.summarizeSrModel(model, slide.meta, { context: fabric }).hash;
-                } catch (err) {
-                    // Baseline is an optimization only — worst case is one
-                    // redundant (content-identical) stow on first leave.
-                    console.debug("[dicom] SR baseline hash skipped:", err);
-                }
-            });
+            module.registerNativeFormat?.(sr.dicomSrFormat);
         });
+
+        // Baseline the SR content hash right after slide hydration: the sink
+        // stows only when the content it is handed differs from what it last
+        // saw. Summarizing the just-hydrated state the same way an export would
+        // makes "opened, looked, left" hash-equal — zero redundant SR instances
+        // for read-only visits. Only a restore of the slide counts (not a file
+        // the user imports).
+        const baseline = async (sr, viewer, model, context) => {
+            const slide = this._resolveDicomSlide(viewer);
+            if (!slide?.meta?.seriesUID || !slide.meta.micronsX) return;
+            try {
+                this._srStateFor(slide.meta.seriesUID).hash = sr.summarizeSrModel(model, slide.meta, { context }).hash;
+            } catch (err) {
+                // Baseline is an optimization only — worst case is one
+                // redundant (content-identical) stow on first leave.
+                console.debug("[dicom] SR baseline hash skipped:", err);
+            }
+        };
+        const onImport = (module) => async (e) => {
+            const sr = await this._srFormat;
+            if (e?.layer) {
+                // WebGL engine: `source: "restore"` is the IO pipeline hydrating the slide.
+                if (e.format !== 'dicom' || e.source !== 'restore' || !module.toNativeModel) return;
+                const shim = module.constructor?.fabric?.factoryShim?.(() => module.activePresetId?.() ?? '');
+                await baseline(sr, e.viewer, module.toNativeModel(e.layer), { module: shim });
+                return;
+            }
+            // Deprecated fabric engine: hydration is format 'dicom' + history disabled.
+            const opts = e?.options || {};
+            if (opts.format !== 'dicom' || opts.history !== false) return;
+            const fabric = e.owner;
+            await baseline(sr, fabric?.viewer, fabric.toModel({ format: 'dicom' }), fabric);
+        };
+        for (const id of ['annotations', 'annotations-gl']) {
+            this.integrateWithSingletonModule(id, (module) => module.addHandler('import', onImport(module)));
+        }
+        this.integrateWithSingletonModule('annotations-fabric', (module) => module.addHandler('import', onImport(module)));
     }
 
     /**
