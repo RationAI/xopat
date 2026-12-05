@@ -1237,14 +1237,20 @@ class EmpaiaWorkbench extends XOpatModuleSingleton {
             console.warn("[empaia-workbench] annotations module unavailable — cannot start ROI drawing.");
             return undefined;
         }
-        if (!this.selectRoiPreset(roiType)) return undefined;
         const type = roiType ?? roiTypeForDrawing(this._ead, this._activeMode as EadMode);
         const tool = factoryForRoiType(type);
         if (options.once && typeof annotations.armTool === "function") {
+            // armTool binds the ROI class itself and restores the user's class
+            // afterwards; binding it here first would make ROI the class it restores.
+            if (!this._ensureRoiPreset(roiType)) {
+                console.warn("[empaia-workbench] annotations module unavailable — cannot arm the region tool.");
+                return undefined;
+            }
             return annotations.armTool(tool, {
                 presetId: ROI_PRESET_ID, viewer: options.viewer, signal: options.signal,
             });
         }
+        if (!this.selectRoiPreset(roiType)) return undefined;
         annotations.setTool(tool, { presetId: ROI_PRESET_ID });
         return undefined;
     }
