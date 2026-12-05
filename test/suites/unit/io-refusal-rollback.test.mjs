@@ -246,3 +246,103 @@ test("canDelete reports the veto without committing or dispatching", { tag: ["@u
     expect(veto.code).toBe("W_PERM_DENIED");
     expect(pipeline.dispatched).toHaveLength(0);
 });
+
+/**
+ * A create refused while the user kept editing the item: the update/delete
+ * queued behind it must not be sent (the destination has no record to apply
+ * them to), and their rollback must not resurrect the item the create's own
+ * rollback removed.
+ */
+function makeGatedPipeline() {
+    let release;
+    const gate = new Promise(r => { release = r; });
+    const pipeline = makePipeline({ refuse: (ctx) => ctx.direction === "create" && ctx.itemId === undefined });
+    const plain = pipeline.dispatch.bind(pipeline);
+    let first = true;
+    pipeline.dispatch = async (ctx, payload) => {
+        if (first) { first = false; await gate; }
+        return plain(ctx, payload);
+    };
+    return { pipeline, release: () => release() };
+}
+
+test("ops queued behind a refused create are dropped unsent and not reverted", { tag: ["@unit"] }, async () => {
+    const { pipeline, release } = makeGatedPipeline();
+    const history = installHistory();
+    const resource = makeResource(pipeline);
+    const world = makeWorld();
+    const item = { id: "A", v: 1 };
+    const runs = { create: 0, update: 0, del: 0 };
+
+    resource.create(item, {
+        apply: () => world.add(item),
+        inverseApply: () => { runs.create++; world.remove("A"); },
+    });
+    for (let i = 0; i < 10; i++) await Promise.resolve();   // create is in flight
+    const upd = resource.update("A", { id: "A", v: 2 }, {
+        apply: () => world.add({ id: "A", v: 2 }),
+        inverseApply: () => { runs.update++; world.add(item); },
+    });
+    const del = resource.delete("A", {
+        apply: () => world.remove("A"),
+        inverseApply: () => { runs.del++; world.add({ id: "A", v: 2 }); },
+    });
+    release();
+    await drain(resource, history);
+
+    expect(pipeline.dispatched.map(d => d.direction)).toEqual(["create"]);
+    // The pending update was superseded by the delete (coalescing); the delete is dropped.
+    expect((await upd.settled).payload?.coalesced).toBe(true);
+    expect((await del.settled).code).toBe("W_IO_PREDECESSOR_REFUSED");
+    expect(runs).toEqual({ create: 1, update: 0, del: 0 });
+    expect(world.has("A")).toBe(false);
+    const dropped = pipeline.refusals.filter(e => e.name === "io:dropped");
+    expect(dropped.map(e => e.payload.direction)).toEqual(["delete"]);
+    expect(dropped[0].payload.cause.code).toBe("W_TEST_REFUSED");
+});
+
+test("followers of a create that was not rolled back are dropped and reverted", { tag: ["@unit"] }, async () => {
+    const { pipeline, release } = makeGatedPipeline();
+    const history = installHistory();
+    const resource = makeResource(pipeline);
+    const world = makeWorld();
+    const item = { id: "A", v: 1 };
+    let updateReverts = 0;
+
+    resource.create(item, { apply: () => world.add(item), rollbackOnAsyncRefuse: false });
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+    resource.update("A", { id: "A", v: 2 }, {
+        apply: () => world.add({ id: "A", v: 2 }),
+        inverseApply: () => { updateReverts++; world.add(item); },
+    });
+    release();
+    await drain(resource, history);
+
+    expect(pipeline.dispatched.map(d => d.direction)).toEqual(["create"]);
+    expect(updateReverts).toBe(1);
+    expect(world.items.get("A")).toBe(item);
+});
+
+test("a later create of the same item is still sent", { tag: ["@unit"] }, async () => {
+    const { pipeline, release } = makeGatedPipeline();
+    const history = installHistory();
+    // No coalescing: otherwise the delete and the second create cancel out before dispatch.
+    const resource = new IOResourceImpl({
+        ownerUid: "module.test", ownerId: "test", xoType: "module", pipeline,
+        def: { name: "thing", identityOf: (i) => String(i?.id ?? ""), coalesce: false, persistOutbox: false },
+    });
+    const world = makeWorld();
+    const item = { id: "A" };
+
+    resource.create(item, { apply: () => world.add(item), inverseApply: () => world.remove("A") });
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+    resource.delete("A", { apply: () => world.remove("A"), inverseApply: () => world.add(item) });
+    const again = resource.create(item, { apply: () => world.add(item), inverseApply: () => world.remove("A") });
+    release();
+    await drain(resource, history);
+
+    // The delete is dropped; the second create is its own op (the stub refuses it too).
+    expect(pipeline.dispatched.map(d => d.direction)).toEqual(["create", "create"]);
+    expect(pipeline.refusals.filter(e => e.name === "io:dropped").map(e => e.payload.direction)).toEqual(["delete"]);
+    expect((await again.settled).code).toBe("W_TEST_REFUSED");
+});

@@ -430,6 +430,16 @@ declare global {
                 direction: "create" | "update" | "delete";
                 itemId?: string; ctx: IOContext; result: IOResult;
             };
+            /** A queued update/delete was dropped unsent: the create of the
+             *  same item before it was refused for good, so the destination
+             *  has no record to apply it to. It settles with
+             *  `W_IO_PREDECESSOR_REFUSED`; `cause` is the create's refusal. */
+            "io:dropped": {
+                ownerUid: string; resourceName: string;
+                direction: "create" | "update" | "delete";
+                itemId?: string; ctx: IOContext; reason: string;
+                result: IOResult; cause: IOResult;
+            };
             /** A sink registered. Resources holding writes for a binding that
              *  named it may resume — a sink is allowed to appear well after
              *  boot (a module that must complete a handshake first). */

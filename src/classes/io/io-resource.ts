@@ -1247,6 +1247,51 @@ export class IOResourceImpl<T = unknown> implements IOResource<T> {
         if (!result.ok && wantsRollback(entry.options)) {
             await this._revertEntry(entry, result);
         }
+        if (!result.ok && entry.direction === "create") await this._dropFollowers(entry, result);
+    }
+
+    /**
+     * A create was refused for good: the item never reached the destination,
+     * so the updates and deletes queued behind it for the same item cannot
+     * succeed — the sink has no record to apply them to. Sending them anyway
+     * got them refused one by one, and each refusal's rollback put the item
+     * back on screen: a local-only item that could be neither saved nor deleted.
+     *
+     * Drops the unstarted followers up to the next create of the same identity
+     * (that one is a new item and may well succeed). When the create was
+     * rolled back, removing the item already undid the followers' local
+     * effect, so they are not reverted; when it was not (a replay, an owner
+     * opt-out), each follower is reverted as its own refusal would have been.
+     */
+    private async _dropFollowers(failed: QueueEntry, cause: IOResult): Promise<void> {
+        const dropped: QueueEntry[] = [];
+        for (let i = 0; i < this._outbox.length; i++) {
+            const e = this._outbox[i]!;
+            if (e === failed || e.started || e.identity !== failed.identity) continue;
+            if (e.direction === "create") break;
+            dropped.push(e);
+        }
+        if (!dropped.length) return;
+        this._outbox = this._outbox.filter(e => !dropped.includes(e));
+
+        const result: IOResult = {
+            ok: false, refused: true,
+            reason: "predecessor create refused",
+            code: "W_IO_PREDECESSOR_REFUSED",
+        };
+        const createReverted = wantsRollback(failed.options);
+        for (const e of dropped) {
+            e.settle(result);
+            if (this.def.persistOutbox) void this._unpersist(e).catch(() => {});
+            if (!createReverted && wantsRollback(e.options)) await this._revertEntry(e, result);
+            this._emitQueueEvent("io:dropped", {
+                ownerUid: this.ownerUid, resourceName: this.name,
+                direction: e.direction, itemId: e.itemId, ctx: e.ctx,
+                reason: "predecessor refused", result, cause,
+            });
+        }
+        this._wakeHeadroom();
+        this._overflowChanged();
     }
 
     private _dispatchThrew(ctx: IOContext, e: any, toast = true): IOResult {
@@ -1322,6 +1367,7 @@ export class IOResourceImpl<T = unknown> implements IOResource<T> {
         if (this.def.persistOutbox) await Promise.all(batch.map(e => this._unpersist(e).catch(() => {})));
         for (let i = 0; i < batch.length; i++) {
             if (!results[i]!.ok && wantsRollback(batch[i]!.options)) await this._revertEntry(batch[i]!, results[i]!);
+            if (!results[i]!.ok && batch[i]!.direction === "create") await this._dropFollowers(batch[i]!, results[i]!);
         }
         return results;
     }

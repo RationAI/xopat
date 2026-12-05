@@ -328,3 +328,31 @@ test("a sink offering updateMany gets runs of updates; one without it is called 
         await Promise.all([0, 1, 2].map(i => resource.update(String(i), { v: i }, { apply: () => {} }).settled));
         expect(single).toEqual([["0", 0], ["1", 1], ["2", 2]]);
     });
+
+test("a create refused inside a batch drops only that item's queued followers",
+    { tag: ["@unit"] }, async () => {
+        let release;
+        const gate = new Promise(r => { release = r; });
+        const updates = [];
+        const pipeline = makePipeline([{
+            id: "bulk", supports: ["crud"],
+            async createMany(ctxs, items) {
+                await gate;
+                return items.map(i => i.id === 1 ? { ok: false, refused: true, code: "W_TEST" } : { ok: true });
+            },
+            async update(ctx) { updates.push(ctx.itemId); return { ok: true }; },
+        }]);
+        const resource = makeResource(pipeline);
+        const removed = [];
+        resource.create({ id: 0 }, { apply: () => {}, inverseApply: () => removed.push(0) });
+        resource.create({ id: 1 }, { apply: () => {}, inverseApply: () => removed.push(1) });
+        await settle();                                    // the batch is in flight
+        const u0 = resource.update("0", { id: 0 }, { apply: () => {}, inverseApply: () => {} });
+        const u1 = resource.update("1", { id: 1 }, { apply: () => {}, inverseApply: () => {} });
+        release();
+        await Promise.all([u0.settled, u1.settled]);
+
+        expect(removed).toEqual([1]);
+        expect(updates).toEqual(["0"]);
+        expect((await u1.settled).code).toBe("W_IO_PREDECESSOR_REFUSED");
+    });
