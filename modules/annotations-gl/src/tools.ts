@@ -186,6 +186,13 @@ export abstract class Tool {
      *   give the right button a meaning of their own (`host.button` tells which).
      */
     secondaryGesture: "none" | "preset" | "always" = "none";
+    /**
+     * Where the selected annotation's toolbar pill is drawn while the tool is active.
+     * - `"anchored"`: above the annotation, for tools that work on annotations.
+     * - `"docked"` (default): at the top centre of the viewport. A tool that works
+     *   on empty slide area needs the area next to the annotation free.
+     */
+    pillPlacement: "anchored" | "docked" = "docked";
     constructor(protected host: ToolHost) {}
     /** The tool is being switched to. Return false to refuse (the previous tool stays). */
     onActivate(): boolean | void {}
@@ -260,6 +267,7 @@ export function dragHandle(rec: AnnotationRecord, h: Handle, p: Pt): AnnotationR
 
 /** Shared by the tools that pick annotations by clicking: selection and overlap cycling. */
 export abstract class PickTool extends Tool {
+    override pillPlacement: "anchored" | "docked" = "anchored";
     private _cycle: {x: number; y: number; hits: number[]} | null = null;
 
     /** Select what is under `p`. Returns whether anything was hit. */

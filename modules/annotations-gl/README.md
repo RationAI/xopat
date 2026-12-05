@@ -173,7 +173,12 @@ One event is raised per batch. Above 10 000 annotations `ids` is `null` and only
 Every annotation has one label value, shown in a pill:
 
 - the **toolbar pill** above the selected annotation: the value, a comment
-  button with the comment count, the lock, and "…" (opens the context menu);
+  button with the comment count, the lock, and "…" (opens the context menu).
+  While a drawing tool is active it docks to the viewport's top centre instead,
+  led by a class-colour swatch, so the area next to the annotation stays free to
+  draw in; hovering it draws a dashed line to its annotation. A tool chooses with
+  `pillPlacement` (`"docked"` by default; the select, edit and marquee tools are
+  `"anchored"`);
 - a **value pill** on the centre of every other annotation that is at least
   `labelMinPx` on screen. When more than `labelMaxCount` such annotations are in
   view, none is drawn. Annotations with comments get a comment mark.

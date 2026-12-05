@@ -197,6 +197,10 @@ export const TOOLBAR = {
     HEIGHT: 19,
     /** Distance of the pill centre from the annotation's top edge. */
     ANCHOR_OFFSET: 16,
+    /** Distance of a docked pill from the viewport's top edge. */
+    DOCK_TOP: 8,
+    /** Class-colour swatch leading a docked pill. */
+    SWATCH: 8,
     TEXT_FONT: "600 10px Arial",
     ICON_FONT: `400 13px "${ICON_FONT_FAMILY}"`,
     TEXT_COLOR: "#444",
@@ -215,13 +219,16 @@ export interface ToolbarLayout {
     w: number;
     h: number;
     zones: PillZone[];
+    /** The pill leads with a class-colour swatch (docked pills, away from their annotation). */
+    swatch?: boolean;
 }
 
 export type MeasureText = (text: string, font: string) => number;
 
-export function layoutToolbar(slots: ResolvedSlot[], measure: MeasureText): ToolbarLayout {
+export function layoutToolbar(slots: ResolvedSlot[], measure: MeasureText, options: {swatch?: boolean} = {}): ToolbarLayout {
     const zones: PillZone[] = [];
-    let x: number = TOOLBAR.PAD_X;
+    const swatch = !!options.swatch && slots.length > 0;
+    let x: number = TOOLBAR.PAD_X + (swatch ? TOOLBAR.SWATCH + TOOLBAR.SLOT_GAP : 0);
     for (const s of slots) {
         let w: number, countW = 0;
         if (s.icon) {
@@ -237,7 +244,32 @@ export function layoutToolbar(slots: ResolvedSlot[], measure: MeasureText): Tool
         x += w + TOOLBAR.SLOT_GAP;
     }
     const w = zones.length ? x - TOOLBAR.SLOT_GAP + TOOLBAR.PAD_X : 0;
-    return {w, h: TOOLBAR.HEIGHT, zones};
+    return swatch ? {w, h: TOOLBAR.HEIGHT, zones, swatch} : {w, h: TOOLBAR.HEIGHT, zones};
+}
+
+/** Screen box of an annotation, CSS pixels. */
+export interface ScreenBox {
+    minX: number;
+    maxX: number;
+    minY: number;
+}
+
+/**
+ * Top-left corner of the toolbar pill. `anchored` sits above the annotation's
+ * box and is clamped into the viewport; `docked` sits at the viewport's top centre.
+ */
+export function placeToolbar(layout: ToolbarLayout, box: ScreenBox, viewW: number, viewH: number,
+                             placement: "anchored" | "docked"): {x: number; y: number} {
+    if (placement === "docked") {
+        return {x: Math.round(Math.max(2, (viewW - layout.w) / 2)), y: TOOLBAR.DOCK_TOP};
+    }
+    const x = (box.minX + box.maxX) / 2 - layout.w / 2;
+    const y = box.minY - TOOLBAR.ANCHOR_OFFSET - layout.h / 2;
+    // Keep it reachable when the annotation runs off the viewport.
+    return {
+        x: Math.round(Math.max(2, Math.min(viewW - layout.w - 2, x))),
+        y: Math.round(Math.max(2, Math.min(viewH - layout.h - 2, y))),
+    };
 }
 
 /** The zone under a pill-local x, extended by half a gap on each side. */
@@ -277,6 +309,13 @@ export function drawToolbar(ctx: CanvasRenderingContext2D, x: number, y: number,
     ctx.lineWidth = 1;
     ctx.strokeStyle = tint.stroke;
     ctx.stroke();
+    if (layout.swatch) {
+        const s = TOOLBAR.SWATCH;
+        ctx.beginPath();
+        ctx.arc(x + TOOLBAR.PAD_X + s / 2, y + layout.h / 2, s / 2, 0, Math.PI * 2);
+        ctx.fillStyle = tint.stroke;
+        ctx.fill();
+    }
     ctx.textBaseline = "middle";
     const cy = y + layout.h / 2 + 1;
     for (const z of layout.zones) {
@@ -300,6 +339,21 @@ export function drawToolbar(ctx: CanvasRenderingContext2D, x: number, y: number,
             ctx.fillText(s.text, left, cy);
         }
     }
+    ctx.restore();
+}
+
+/** Thin dashed line from a docked pill (x0, y0) to the annotation it belongs to (x1, y1). */
+export function drawLeader(ctx: CanvasRenderingContext2D, x0: number, y0: number, x1: number, y1: number, tint: Tint, alpha: number) {
+    if (alpha <= 0) return;
+    ctx.save();
+    ctx.globalAlpha *= Math.min(1, alpha) * 0.7;
+    ctx.setLineDash([4, 3]);
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = tint.stroke;
+    ctx.beginPath();
+    ctx.moveTo(x0, y0);
+    ctx.lineTo(x1, y1);
+    ctx.stroke();
     ctx.restore();
 }
 

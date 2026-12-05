@@ -170,6 +170,27 @@ test("toolbar layout: fabric's geometry, and each click lands in its slot", () =
     expect(P.layoutToolbar([], measure).w).toBe(0);
 });
 
+test("docked toolbar leads with a swatch and sits at the viewport's top centre", () => {
+    const measure = text => text.length * 6;
+    const slots = new P.PillSlots();
+    slots.register(slot("value", 0, { text: () => "abc" }));
+    const plain = P.layoutToolbar(slots.resolve(ctxOf({})), measure);
+    const docked = P.layoutToolbar(slots.resolve(ctxOf({})), measure, { swatch: true });
+    // pad 5 | swatch 8 | gap 5 | 18 | pad 5
+    expect(docked.swatch).toBe(true);
+    expect(docked.w).toBe(plain.w + 8 + 5);
+    expect(docked.zones[0].x).toBe(5 + 8 + 5);
+    expect(P.layoutToolbar([], measure, { swatch: true }).swatch).toBeUndefined();
+
+    const box = { minX: 100, maxX: 200, minY: 300 };
+    expect(P.placeToolbar(docked, box, 800, 600, "docked")).toEqual({ x: Math.round((800 - docked.w) / 2), y: 8 });
+    // Anchored: centred above the box, 16 px over its top edge.
+    expect(P.placeToolbar(plain, box, 800, 600, "anchored"))
+        .toEqual({ x: Math.round(150 - plain.w / 2), y: Math.round(300 - 16 - 19 / 2) });
+    // …and clamped into the viewport when the annotation runs off it.
+    expect(P.placeToolbar(plain, { minX: -500, maxX: -400, minY: -50 }, 800, 600, "anchored")).toEqual({ x: 2, y: 2 });
+});
+
 test("re-registering a slot id replaces it; unregister removes it", () => {
     const slots = new P.PillSlots();
     slots.register(slot("a", 0, { text: () => "one" }));

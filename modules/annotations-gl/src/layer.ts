@@ -50,8 +50,8 @@ import type {LabelProviders, LabelValue, Metrics} from "./labels";
 import {EMPTY_LABEL, measurementSummary, metricsOf, resolveLabel, scalebarUnits} from "./labels";
 import type {PillSlots, PillZone, Tint, ToolbarLayout} from "./pill";
 import {
-    COUNT_PILL_ICON, TOOLBAR, ValuePillCache, canvasMeasure, drawPillBitmap, drawToolbar, hasLiveComments, layoutToolbar, tintOf,
-    whenIconFontReady, zoneAt,
+    COUNT_PILL_ICON, ValuePillCache, canvasMeasure, drawLeader, drawPillBitmap, drawToolbar, hasLiveComments, layoutToolbar,
+    placeToolbar, tintOf, whenIconFontReady, zoneAt,
 } from "./pill";
 import type {AnnotationComment, AnnotationRecord, Bounds, CommentAuthor, GLAnnotationModel, LockState} from "./types";
 import {Flag, PERSISTENT_FLAGS, Shape} from "./types";
@@ -324,6 +324,8 @@ export class GLAnnotationLayer implements AnnotationLayer {
     private _pill: {x: number; y: number; id: number; layout: ToolbarLayout} | null = null;
     private _pillPressed = false;
     private _pillHover = false;
+    /** The pointer is on the toolbar pill (anywhere, not only on a button). */
+    private _pillOver = false;
     private _pillRec: {slot: number; revision: number; rec: AnnotationRecord} | null = null;
     private _primary = -1;
     private _lastCommit: Promise<void> = Promise.resolve();
@@ -645,6 +647,7 @@ export class GLAnnotationLayer implements AnnotationLayer {
         });
         this._on("canvas-exit", () => {
             this._setPillHover(false);
+            this._setPillOver(false);
             // Only a frame already scheduled may carry the exit: `undefined` means
             // none is, and anything else would keep the next move from scheduling one.
             if (this._hoverPending !== undefined) this._hoverPending = null;
@@ -666,6 +669,7 @@ export class GLAnnotationLayer implements AnnotationLayer {
                     }
                     const zone = this._pillZoneAt(e.position);
                     this._setPillHover(!!zone?.slot.slot.onClick);
+                    this._setPillOver(this._onPill(e.position));
                     if (zone) return;
                     // Coalesce hover hit-tests to one per frame.
                     const first = this._hoverPending === undefined;
@@ -1166,9 +1170,12 @@ export class GLAnnotationLayer implements AnnotationLayer {
         const slots = this.host.pillSlots.resolve(
             {viewer: this.viewer, layer: this, id: rec.id!, record: rec, label: this._labelOfSlot(slot)},
             (id, e) => this._warnOnce("pill slot", id, e));
-        const layout = layoutToolbar(slots, canvasMeasure(ctx));
+        // A drawing tool needs the area next to the annotation: the pill docks to the viewport top.
+        const placement = this._tool.pillPlacement === "anchored" ? "anchored" : "docked";
+        const docked = placement === "docked";
+        const layout = layoutToolbar(slots, canvasMeasure(ctx), {swatch: docked});
         if (!layout.zones.length) return;
-        // Top-middle of the annotation's box as seen on screen (the view may be rotated).
+        // The annotation's box as seen on screen (the view may be rotated).
         const b = this.store.bounds(slot);
         const sv = this._viewOfSlot(slot, v);
         let minX = Infinity, maxX = -Infinity, minY = Infinity;
@@ -1178,13 +1185,25 @@ export class GLAnnotationLayer implements AnnotationLayer {
             if (sx > maxX) maxX = sx;
             if (sy < minY) minY = sy;
         }
-        let x = (minX + maxX) / 2 - layout.w / 2;
-        let y = minY - TOOLBAR.ANCHOR_OFFSET - layout.h / 2;
-        // Keep it reachable when the annotation runs off the viewport.
-        x = Math.round(Math.max(2, Math.min(v.cssW - layout.w - 2, x)));
-        y = Math.round(Math.max(2, Math.min(v.cssH - layout.h - 2, y)));
-        drawToolbar(ctx, x, y, layout, this._tintOfSlot(slot), alpha);
+        const {x, y} = placeToolbar(layout, {minX, maxX, minY}, v.cssW, v.cssH, placement);
+        const tint = this._tintOfSlot(slot);
+        // Hovering a docked pill points at what it belongs to.
+        if (docked && this._pillOver) drawLeader(ctx, x + layout.w / 2, y + layout.h, (minX + maxX) / 2, minY, tint, alpha);
+        drawToolbar(ctx, x, y, layout, tint, alpha);
         this._pill = {x, y, id: rec.id!, layout};
+    }
+
+    /** Whether a viewer-relative position lies on the toolbar pill. */
+    private _onPill(pos: any): boolean {
+        const p = this._pill;
+        return !!p && !!pos && pos.x >= p.x && pos.x <= p.x + p.layout.w && pos.y >= p.y && pos.y <= p.y + p.layout.h;
+    }
+
+    private _setPillOver(on: boolean) {
+        if (on === this._pillOver) return;
+        this._pillOver = on;
+        // Only a docked pill draws anything for it (the leader line).
+        if (this._pill?.layout.swatch) this.requestRender();
     }
 
     /** Slot of the toolbar pill under a viewer-relative position, if the pill is there. */
