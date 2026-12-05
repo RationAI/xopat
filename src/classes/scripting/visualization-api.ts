@@ -656,6 +656,25 @@ export class XOpatVisualizationScriptApi extends XOpatScriptingApi implements Vi
         };
     }
 
+    /**
+     * World indices of every tiled image a harvested renderer configuration draws — what an
+     * off-screen pass over it must wait on. Live renderer configs carry world indices in
+     * `tiledImages`; the mirrors are index-aligned with the world. A background whose layers read
+     * several sources (one file per fluorescence channel) or an overlaid split (one background
+     * per region) draws more than world item 0, and a hidden or faulty overlay left out of the
+     * configuration is not waited on.
+     */
+    protected worldIndicesOfConfiguration(configuration: Record<string, any>): number[] {
+        const out = new Set<number>();
+        this.forEachShaderLayer(configuration, (layer: any) => {
+            const indices = Array.isArray(layer?.tiledImages) ? layer.tiledImages : [];
+            for (const index of indices) {
+                if (Number.isInteger(index) && index >= 0) out.add(index);
+            }
+        });
+        return [...out];
+    }
+
     protected forEachShaderLayer(
         shaderMap: Record<string, VisualizationShaderGroupOrLayer> | undefined,
         callback: (layer: VisualizationShaderGroupOrLayer, layerId: string, path: string[]) => void,
@@ -1630,12 +1649,16 @@ export class XOpatVisualizationScriptApi extends XOpatScriptingApi implements Vi
     ): Promise<{ canvas: HTMLCanvasElement; isComplete: boolean }> {
         const viewer: any = this.activeViewer;
         const configuration = this.harvestBackgroundConfiguration(viewer);
-        // Only the background item's pixels end up in this result, so completeness is defined over
-        // that item alone — otherwise a faulty overlay the pass never drew brands every background
-        // read incomplete forever. LIVE world items here, not mirrors: this branch measures the live
-        // world (the off-screen path narrows over its mirrors instead). Omitted for an empty world
-        // so the renderer falls back to its own default rather than being handed `[undefined]`.
-        const backgroundItem = viewer?.world?.getItemAt?.(0);
+        // Only the background layers' pixels end up in this result, so completeness is defined over
+        // the items those layers read (every channel source, every region of an overlaid split) —
+        // a faulty overlay the pass never drew must not brand every background read incomplete
+        // forever. LIVE world items here, not mirrors: this branch measures the live world (the
+        // off-screen path narrows over its mirrors instead). Falls back to world item 0, and is
+        // omitted for an empty world so the renderer uses its own default rather than `[undefined]`.
+        const drawnItems = this.worldIndicesOfConfiguration(configuration)
+            .map(i => viewer?.world?.getItemAt?.(i))
+            .filter(Boolean);
+        const waitItems = drawnItems.length ? drawnItems : [viewer?.world?.getItemAt?.(0)].filter(Boolean);
         // Serialize on the shared per-viewer standalone drawer — same single-flight guard as
         // the region-render path, so background readback never interleaves an off-screen
         // region pass and corrupts its raster.
@@ -1645,7 +1668,7 @@ export class XOpatVisualizationScriptApi extends XOpatScriptingApi implements Vi
                 configuration,
                 view: viewer.drawer,
                 result: "canvas",
-                ...(backgroundItem ? { waitImages: [backgroundItem] } : {}),
+                ...(waitItems.length ? { waitImages: waitItems } : {}),
             }), { kind: "viewport", label: options.label });
 
         const { canvas, isComplete } = this.unwrapExtract(out, "Failed to render the background layer.");
@@ -1758,12 +1781,17 @@ export class XOpatVisualizationScriptApi extends XOpatScriptingApi implements Vi
         await this.requirePixelReadConsent(this.activeViewer, $.t("scripting.consent.pixelReadViewportRender"));
         const viewer: any = this.activeViewer;
         const configuration = this.harvestLayerConfiguration(viewer, options?.layers);
+        // Completeness over the images these layers draw, not the whole live world.
+        const waitItems = this.worldIndicesOfConfiguration(configuration)
+            .map(i => viewer?.world?.getItemAt?.(i))
+            .filter(Boolean);
         const out = await this.runSerializedRegionTask(viewer, () =>
             (options.transparent ? this.getTransparentStandaloneDrawer() : this.getCurrentStandaloneDrawer()).extract({
                 mode: "second-pass",
                 configuration,
                 view: viewer.drawer,
                 result: "canvas",
+                ...(waitItems.length ? { waitImages: waitItems } : {}),
             }), { kind: "viewport", label: options.label });
 
         const { canvas, isComplete } = this.unwrapExtract(out, "Failed to render the selected layers.");
@@ -2043,9 +2071,6 @@ export class XOpatVisualizationScriptApi extends XOpatScriptingApi implements Vi
 
         const layers = options.layers === "background" ? "background" : "active";
         let configuration: Record<string, any>;
-        // Whether the pass ends up producing background pixels only — which is what decides the
-        // scope of its completeness, and is NOT always the mode the caller asked for (see below).
-        let rendersBackgroundOnly = layers === "background";
         if (layers === "background") {
             configuration = this.harvestBackgroundConfiguration(viewer);
         } else {
@@ -2054,11 +2079,9 @@ export class XOpatVisualizationScriptApi extends XOpatScriptingApi implements Vi
             // still answer must not hard-fail just because overlays are hidden/errored.
             configuration = this.harvestActiveConfiguration(viewer, { allowEmpty: true });
             if (!Object.keys(configuration).length) {
+                // Degraded to the raw slide: completeness follows the configuration actually drawn
+                // (below), so the pass never waits on the overlays whose absence caused the degrade.
                 configuration = this.harvestBackgroundConfiguration(viewer);
-                // Degraded to the raw slide, so this pass produces background pixels no matter what
-                // was asked for — and its completeness must be judged as such. Reading the REQUESTED
-                // mode here would wait on the very overlays whose absence caused the degrade.
-                rendersBackgroundOnly = true;
             }
         }
 
@@ -2090,8 +2113,13 @@ export class XOpatVisualizationScriptApi extends XOpatScriptingApi implements Vi
                 throw new Error(`Reference tiled image index ${refIndex} is out of range (0..${mirrors.length - 1}).`);
             }
 
-            // The images whose pixels this pass actually produces — what completeness MEANS here.
-            const waitSet = rendersBackgroundOnly ? [ref] : mirrors;
+            // The images whose pixels this pass actually produces — what completeness MEANS here:
+            // every tiled image the harvested layers draw (all channels of a multi-source
+            // background, every region of an overlaid split), never a hidden or faulty overlay.
+            const drawn = this.worldIndicesOfConfiguration(configuration)
+                .map(i => mirrors[i])
+                .filter(Boolean);
+            const waitSet = drawn.length ? drawn : [ref];
 
             const osd: any = OpenSeadragon as any;
             const bounds = ref.imageToViewportRectangle(
@@ -2127,11 +2155,9 @@ export class XOpatVisualizationScriptApi extends XOpatScriptingApi implements Vi
                 result: "canvas",
                 waitFullLoad: true,
                 loadTimeoutMs: Number.isFinite(options.timeoutMs as number) ? Number(options.timeoutMs) : 10000,
-                // Every mirror is DRAWN, but a background pass is only as complete as the REFERENCE
-                // image: waiting on an overlay this pass never renders — one that is hidden, or
-                // whose source is faulty — would hold the pass to its full budget and then brand
-                // the result incomplete forever. Ignored by bundles predating round 2; `waitSet`
-                // below corrects for those.
+                // Every mirror is DRAWN, but the pass is only as complete as the images its layers
+                // read: waiting on an overlay it never renders — hidden, or with a faulty source —
+                // would hold it to its full budget and brand the result incomplete forever.
                 waitImages: waitSet,
             });
             return this.unwrapExtract(out, "Failed to render the requested region.");

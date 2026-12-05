@@ -69,7 +69,10 @@ function install() {
 
     // Renderer ids: per-viewer namespace, then per-region namespace, interleaved per stack.
     const order = ["v1_rslider0_slide__r0", "v1_rslider0_h", "v1_rslider1_slide__r1", "v1_rslider1_h"];
-    const configs = Object.fromEntries(order.map((id) => [id, { id, type: id.endsWith("_h") ? "heatmap" : "identity" }]));
+    // Live renderer configs carry the world indices they draw in `tiledImages`.
+    const configs = Object.fromEntries(order.map((id, i) => [id, {
+        id, type: id.endsWith("_h") ? "heatmap" : "identity", tiledImages: [i],
+    }]));
     const overlaid = {
         id: 1,
         uniqueId: "overlaid",
@@ -97,7 +100,7 @@ function install() {
         active: plain,
         getViewerSlotIndex: (viewer) => viewers.indexOf(viewer),
     };
-    return { overlaid, plain, order };
+    return { overlaid, plain, order, world };
 }
 install();
 
@@ -130,6 +133,28 @@ test("background layers are found by role in an interleaved, region-namespaced s
     const viz = bind(XOpatVisualizationScriptApi, "visualization", "overlaid");
     expect(Object.keys(viz.harvestBackgroundConfiguration(overlaid))).toEqual([order[0], order[2]]);
     expect(Object.keys(viz.harvestLayerConfiguration(overlaid, "visualization"))).toEqual([order[1], order[3]]);
+});
+
+test("a capture waits on every image its layers draw, and only those @unit", async () => {
+    const { overlaid, world } = install();
+    const viz = bind(XOpatVisualizationScriptApi, "visualization", "overlaid");
+
+    // Both regions' backgrounds, never the heatmaps the background pass does not draw.
+    expect(viz.worldIndicesOfConfiguration(viz.harvestBackgroundConfiguration(overlaid))).toEqual([0, 2]);
+    expect(viz.worldIndicesOfConfiguration(viz.harvestLayerConfiguration(overlaid, "visualization"))).toEqual([1, 3]);
+
+    const passes = [];
+    viz.getCurrentStandaloneDrawer = () => ({
+        extract: async (options) => {
+            passes.push(options);
+            return { data: {}, fullyLoaded: true, stalled: false };
+        },
+    });
+    viz.runSerializedRegionTask = (_viewer, task) => task();
+    viz.cropAndScaleCanvas = (canvas) => canvas;
+
+    await viz.extractBackgroundCanvas();
+    expect(passes[0].waitImages).toEqual([world[0], world[2]]);
 });
 
 test("without a recorded role the positional split is the fallback @unit", () => {
