@@ -24,6 +24,10 @@ The module also carries a developer panel, independent of that plugin (switch it
    for the same viewer, so both renderings can be compared side by side.
    Native/GeoJSON files exported by either module import into the other.
 
+**Core requirement.** The engine maps screen ↔ image through the core's `viewer.regionFrames`
+(introduced after xOpat 3.3.2, see *Split slides* below). On an older core it falls back to one
+un-split view of the reference image and logs a warning once: drawing works, split slides do not.
+
 When both modules are loaded, both react to clicks. Use **Tools → Behaviour →
 React to mouse input** (or **Show the annotation layer**) to switch this one off
 while working with the other.
@@ -308,7 +312,8 @@ layer.add([{ type: CIRCLE, rings: [], params: { cx: 500, cy: 500, r: 120 } }]);
 Hit testing, area/length, the label, GeoJSON (`Polygon` / `LineString` / `Point`
 by base, parameters in `properties.xopatParams`) and the scripting geometry (the
 parameters by name) follow from `base`; `segments(rings)` adds decoration strokes
-(an arrow head), `metrics`, `wire`, `translate` override the defaults. A kind
+(an arrow head), `metrics`, `wire`, `translate` override the defaults; `fit(rings)`
+recovers the parameters from an outline (see *File formats*). A kind
 cannot be removed: live annotations reference its code.
 
 In the native format a custom kind is written as `{type: "gl-kind", factoryID,
@@ -661,6 +666,16 @@ is answered from this module's geometry code (`formats/native-bridge.ts`). DICOM
 (`plugins/dicom`) and EMPAIA (`modules/empaia-workbench`) register this way. Options a user chose
 for a format live in `module.formatOptions(format)` / `setFormatOption` (`"*"` for every format).
 
+**Rects and ellipses stay rects and ellipses.** Every format writes the real outline, so other
+tools see the right shape, plus a hint naming the kind: GeoJSON's `factoryID` (with the exact
+parameters in `xopatParams`), QuPath's `isEllipse` / `isRectangle`, ASAP's own `Type="Rectangle"`.
+On import, `shapeFromOutline` (`kinds.ts`) restores the kind. Stored parameters are used while
+they still match the outline; if another tool reshaped it, the kind's `fit(rings)` recovers
+them from the outline; if the outline is no longer that shape it stays a polygon. Nothing
+becomes an ellipse without the hint, however round it is. ASAP has no ellipse type, so an
+ellipse comes back from ASAP as a polygon. A custom kind gets the same treatment by
+implementing `fit`.
+
 ## Undo
 
 Interactive edits, creation, deletion and property changes are undoable through
@@ -693,7 +708,7 @@ When the core shows one slide as cropped regions (`src/VIRTUAL_VIEWPORTS_SPLIT.m
 store keeps **parent-global** pixels, exactly as on the un-split slide. A region is only a
 *view* through a core region frame (`viewer.regionFrames`, adapted in `src/region-views.ts`):
 its matrix is the region's own image→screen transform composed with the translation by its
-crop origin (and the mirror OSD applies to pixels only, for a flipped region). Rendering,
+crop origin (and the mirrors OSD applies to pixels only: a flipped region, a flipped viewport). Rendering,
 picking, tools, IO and the scripting API therefore all stay in one coordinate system, and a
 file saved while split opens unchanged on the un-split slide. Attribution and the region under
 the pointer are the core's answers too, so every element placing things on a split slide agrees.
@@ -711,6 +726,9 @@ pixels and renders them from the region that holds them.
   viewer's annotations; import is split by centre and each viewer claims its share once its
   crop is known. Anything not yet claimed is exported with the rest (`src/split-io.ts`).
 - Without a split there is one view and none of this costs anything.
+- Without `viewer.regionFrames` (an older core) the engine builds that one view itself and warns
+  once; split slides are then not understood. When no view can be built at all (no slide open),
+  pointer input is passed to the viewer instead of being swallowed, and that is logged once too.
 
 ## Crowded views (density handling)
 

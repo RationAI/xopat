@@ -16,7 +16,7 @@
  */
 import type {AnnotationRecord, GLAnnotationModel, PresetRecord} from "../types";
 import {Shape} from "../types";
-import {KINDS} from "../kinds";
+import {KINDS, shapeFromOutline} from "../kinds";
 import {normalizeColor} from "../presets";
 import {zRangeOfPlane} from "../records";
 import type {DecodeResult} from "./native";
@@ -92,7 +92,9 @@ export function encodeQuPath(model: GLAnnotationModel, options: QuPathOptions = 
             let cls = presets.get(rec.presetId);
             if (options.trimToDefaultPresets && (!cls || !known.has(String(cls.meta?.category?.value ?? cls.presetID)))) cls = QUPATH_CLASSES[0];
             if (cls) properties.classification = {name: String(cls.meta?.category?.value ?? cls.presetID), color: rgbOf(cls.color)};
+            // Only an outline is written: the hint lets the reader restore the shape (see `shapeFromOutline`).
             if (kind.id === "ellipse") properties.isEllipse = true;
+            else if (kind.id === "rect") properties.isRectangle = true;
             if (rec.locked || rec.readOnly) properties.isLocked = true;
             if (rec.layerId) properties.layer = rec.layerId;
             // QuPath's ROIs sit on one plane; a range keeps its first.
@@ -171,8 +173,10 @@ export function decodeQuPath(data: unknown, options: QuPathOptions = {}): Decode
             }
         }
         const own = hexOf(props.color);
-        for (const shape of shapes(feature?.geometry)) {
+        const hinted = KINDS.get(props.isEllipse === true ? Shape.ELLIPSE : props.isRectangle === true ? Shape.RECT : -1);
+        for (let shape of shapes(feature?.geometry)) {
             if (!shape) { result.skipped++; continue; }
+            if (hinted && shape.type === Shape.POLYGON) shape = shapeFromOutline(hinted, shape.rings) ?? shape;
             const rec: AnnotationRecord = {...shape, presetId};
             if (props.isLocked === true) rec.locked = true;
             const z = zRangeOfPlane(feature?.geometry?.plane ?? feature?.plane ?? props.plane);

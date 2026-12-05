@@ -145,10 +145,42 @@
      * @param {'background-raw'|'rendered'} [opts.source] which layer stack to
      *        read. `background-raw` (default) is the calibration-stable stain
      *        image; `rendered` is the post-shader overlay the user sees.
+     * @param {'reference'|'global'} [opts.space] what `bboxImagePx` is in.
+     *        `reference` (default): the referenced image's own pixels (the fabric
+     *        engine's canvas). `global`: the slide's global pixels (annotations-gl),
+     *        placed through the region holding the box (`viewer.regionFrames`).
      * @param {AbortSignal} [opts.signal]
      * @returns {Promise<{rgba:Uint8ClampedArray,width,height,downscale,source}|
      *                    {rgba:null,reason:string}>}
      */
+    /**
+     * The viewport rectangle a bbox is rendered from. The render is axis-aligned
+     * (`rotation: 0`), so a box seen through a rotated or mirrored region would come
+     * back turned against the annotation's mask: refused rather than measured wrong.
+     */
+    function viewportBoxOf(viewer, image, bbox, space) {
+        if (space === 'global') {
+            const frames = viewer.regionFrames;
+            if (!frames?.frameFor) return { reason: 'no-image' };
+            const box = { minX: bbox.x, minY: bbox.y, maxX: bbox.x + bbox.width, maxY: bbox.y + bbox.height };
+            const frame = frames.frameFor(box);
+            if (!frame) return { reason: 'not-on-region' };
+            const m = frames.matrix(frame);
+            if (!m) return { reason: 'degenerate-bounds' };
+            const det = m[0] * m[3] - m[1] * m[2];
+            if (Math.abs(m[1]) > 1e-9 * Math.abs(m[0]) || Math.abs(m[2]) > 1e-9 * Math.abs(m[3]) || det < 0) {
+                return { reason: 'rotated-region' };
+            }
+            return frames.boxToViewport(box) || { reason: 'degenerate-bounds' };
+        }
+        const tl = image.imageToViewportCoordinates(bbox.x, bbox.y);
+        const br = image.imageToViewportCoordinates(bbox.x + bbox.width, bbox.y + bbox.height);
+        return {
+            x: Math.min(tl.x, br.x), y: Math.min(tl.y, br.y),
+            width: Math.abs(br.x - tl.x), height: Math.abs(br.y - tl.y),
+        };
+    }
+
     async function sampleRegion(viewer, bboxImagePx, opts = {}) {
         if (!viewer || !bboxImagePx) return { rgba: null, reason: 'bad-args' };
         if (!(bboxImagePx.width > 0) || !(bboxImagePx.height > 0)) {
@@ -182,13 +214,9 @@
         // an explicit view; bounds in viewport coords, zoom = 1 / bounds.width
         // renders the region to fill the output canvas.
         const OSD = global.OpenSeadragon;
-        const tl = image.imageToViewportCoordinates(bboxImagePx.x, bboxImagePx.y);
-        const br = image.imageToViewportCoordinates(
-            bboxImagePx.x + bboxImagePx.width,
-            bboxImagePx.y + bboxImagePx.height
-        );
-        const bx = Math.min(tl.x, br.x), by = Math.min(tl.y, br.y);
-        const bw = Math.abs(br.x - tl.x), bh = Math.abs(br.y - tl.y);
+        const placed = viewportBoxOf(viewer, image, bboxImagePx, opts.space);
+        if (placed.reason) return { rgba: null, reason: placed.reason };
+        const { x: bx, y: by, width: bw, height: bh } = placed;
         if (!(bw > 0) || !(bh > 0)) return { rgba: null, reason: 'degenerate-bounds' };
 
         const bounds = new OSD.Rect(bx, by, bw, bh);
@@ -339,6 +367,7 @@
     NS.sampler = {
         projectChannel,
         sampleRegion,
+        viewportBoxOf,
         imageMppPerPx,
         backgroundConfig,
         renderedConfig,

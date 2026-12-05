@@ -15,7 +15,14 @@ export interface CanvasContextMenuContext {
     viewer: any;                       // OpenSeadragon.Viewer
     event: MouseEvent;
     osdPosition: { x: number; y: number };       // viewport coords (or fallback)
-    pixelPosition: { x: number; y: number };     // image-pixel coords (or fallback)
+    /**
+     * Image-pixel coords (or fallback). On a split slide these are the PARENT's
+     * global pixels — the coordinates content is stored in — taken through the
+     * region under the pointer (`viewer.regionFrames`).
+     */
+    pixelPosition: { x: number; y: number };
+    /** The region frame under the pointer (`viewer.regionFrames`), when known. */
+    frame?: import("./viewer-region-frames").RegionFrame;
     /**
      * Pre-resolved active target (e.g. an annotation). Set when the menu is
      * opened from a UI surface other than a right-click on the canvas, where
@@ -180,12 +187,14 @@ class CanvasContextMenuRegistry {
         source?: string;
         osdPosition?: { x: number; y: number };
         pixelPosition?: { x: number; y: number };
+        frame?: import("./viewer-region-frames").RegionFrame;
     }): boolean {
         const ctx: CanvasContextMenuContext = {
             viewer: opts.viewer,
             event: opts.event,
             osdPosition: opts.osdPosition ?? { x: 0, y: 0 },
             pixelPosition: opts.pixelPosition ?? { x: 0, y: 0 },
+            frame: opts.frame,
             active: opts.active,
             selection: opts.selection,
             source: opts.source,

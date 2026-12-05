@@ -244,19 +244,21 @@ export class Adjustments {
         const renderer = viewer?.drawer?.renderer;
         if (!renderer) return [];
         const order: string[] = Array.isArray(renderer.getShaderLayerOrder?.()) ? renderer.getShaderLayerOrder() : [];
-        const split = this.backgroundSplit(viewer, order.length);
+        const isBackground = this.backgroundLayerSet(viewer, order);
         const out: AdjustableLayer[] = [];
-        order.forEach((id, index) => {
+        let backgroundIndex = 0;
+        let visualizationIndex = 0;
+        order.forEach((id) => {
             const config = this.layerConfig(viewer, id);
             if (!config) return;
-            const role: LayerRole = index < split ? "background" : "visualization";
+            const role: LayerRole = isBackground.has(id) ? "background" : "visualization";
             const values = this.readValues(viewer, id);
             out.push({
                 id,
                 title: typeof config.name === "string" && config.name ? config.name : this.stripNamespace(viewer, id),
                 type: typeof config.type === "string" ? config.type : "",
                 role,
-                roleIndex: role === "background" ? index : index - split,
+                roleIndex: role === "background" ? backgroundIndex++ : visualizationIndex++,
                 dataReferences: this.dataReferencesOf(viewer, config, role),
                 values,
                 adjusted: this.isAdjusted(values),
@@ -518,9 +520,12 @@ export class Adjustments {
         return Array.isArray(vm?.viewers) ? vm.viewers.filter(Boolean) : [];
     }
 
-    private backgroundSplit(viewer: any, orderLength: number): number {
+    /** Background layer ids by role — an OVERLAID split interleaves bg/viz, so position is not enough. */
+    private backgroundLayerSet(viewer: any, order: string[]): Set<string> {
+        const ids = (window as any).UTILITIES?.getBackgroundShaderIds?.(viewer);
+        if (Array.isArray(ids)) return new Set(ids);
         const split = (window as any).UTILITIES?.getBackgroundShaderSplitIndex?.(viewer);
-        return Number.isInteger(split) ? Math.min(Math.max(0, split), orderLength) : 0;
+        return new Set(order.slice(0, Number.isInteger(split) ? Math.max(0, split) : 0));
     }
 
     private stripNamespace(viewer: any, id: string): string {

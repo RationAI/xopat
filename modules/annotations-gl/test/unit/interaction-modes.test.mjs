@@ -54,7 +54,12 @@ test.afterAll(() => {
 const S = { POLYGON: 1, RECT: 3 };
 const rect = (x, y, w = 10, h = 10) => ({ type: S.RECT, rings: [], params: { x, y, w, h, angle: 0 } });
 
-function makeLayer() {
+/**
+ * `coreFrames: false` = a core without `viewer.regionFrames` (the engine's fallback);
+ * `flipped` = the viewport is mirrored (800 px wide canvas); `slide: false` = nothing open.
+ */
+function makeLayer({ coreFrames = true, flipped = false, slide = true } = {}) {
+    const logs = [];
     const handlers = new Map(), priorities = new Map();
     const viewer = {
         canvas: dom.document.createElement("div"),
@@ -63,10 +68,12 @@ function makeLayer() {
             priorities.set(name, priority);
         },
         removeHandler() {},
-        viewport: { pixelFromPoint: p => p },
-        world: { getItemAt: () => ({ imageToViewportCoordinates: p => p }) },
+        viewport: { pixelFromPoint: p => p, getFlip: () => flipped, getContainerSize: () => ({ x: 800, y: 600 }) },
+        world: slide
+            ? { getItemCount: () => 1, getItemAt: () => ({ imageToViewportCoordinates: p => p }) }
+            : { getItemCount: () => 0, getItemAt: () => null },
     };
-    viewer.regionFrames = new RegionFrames(viewer);
+    if (coreFrames) viewer.regionFrames = new RegionFrames(viewer);
     const events = [];
     const presets = new m.PresetRegistry();
     const a = presets.create("#ff0000", "Tumor");
@@ -92,7 +99,7 @@ function makeLayer() {
         t: key => key,
         onLayerChanged() {},
         markDirty() {},
-        log() {},
+        log: (level, ...args) => logs.push({ level, text: args.join(" ") }),
     };
     layer = new m.GLAnnotationLayer(host, viewer);
     /** Raise a viewer event the way OpenSeadragon does; returns the event object the handlers saw. */
@@ -112,7 +119,7 @@ function makeLayer() {
         out.click = fire("canvas-click", lx, ly, { quick: points.length === 1, ...extra });
         return out;
     };
-    return { layer, host, events, tools, fire, gesture, handlers, priorities };
+    return { layer, host, events, tools, fire, gesture, handlers, priorities, logs, viewer };
 }
 
 const settle = () => new Promise(r => setTimeout(r, 5));
@@ -543,4 +550,44 @@ test("only an editable text opens the editor", async () => {
     host.editingEnabled = false;
     expect(layer.editText(t)).toBe(false);
     expect(layer.textEditId).toBe(-1);
+});
+
+// ------------------------------------------------------------------ coordinate source
+
+test("without core region frames the engine still draws, and says so once", async () => {
+    const { layer, gesture, logs } = makeLayer({ coreFrames: false });
+    const p = layer._toImage({ x: 100, y: 100 });
+    expect(Number.isFinite(p.x) && Number.isFinite(p.y)).toBe(true);
+    layer.setTool("rect");
+    expect(gesture([[10, 10], [60, 60]]).drags[0].preventDefaultAction).toBe(true);
+    await settle();
+    expect(layer.count).toBe(1);
+    gesture([[100, 100], [160, 160]]);
+    await settle();
+    expect(layer.count).toBe(2);
+    expect(logs.filter(l => l.level === "warn" && /regionFrames/.test(l.text))).toHaveLength(1);
+});
+
+test("with no slide to map through, a drawing press is left to the viewer (it pans)", () => {
+    const { layer, gesture } = makeLayer({ slide: false });
+    layer.setTool("rect");
+    const g = gesture([[10, 10], [60, 60]]);
+    expect(g.press.preventDefaultAction).toBeUndefined();
+    expect(g.drags[0].preventDefaultAction).toBeUndefined();
+    expect(layer.count).toBe(0);
+});
+
+test("under a viewport flip a press maps mirrored, and a click (pre-mirrored by OSD) lands on the same point", async () => {
+    for (const coreFrames of [true, false]) {
+        const { layer, fire } = makeLayer({ coreFrames, flipped: true });
+        const p = layer._toImage({ x: 700, y: 50 });
+        expect([p.x, p.y]).toEqual([100, 50]);
+        layer.setTool("point");
+        // OSD raises canvas-press with raw canvas px and canvas-click with x already mirrored.
+        fire("canvas-press", 700, 50);
+        fire("canvas-release", 700, 50);
+        fire("canvas-click", 100, 50);
+        await settle();
+        expect(layer.count).toBe(1);
+    }
 });

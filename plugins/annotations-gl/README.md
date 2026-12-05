@@ -18,8 +18,8 @@ The two annotation UIs never share a page. When `gui_annotations` or the fabric 
 npm run up:dev -- annotations-gl
 ```
 
-The `annotations-gl` preset loads the module and this plugin and switches the fabric stack off
-(`env/parts/demo/annotations-gl.json`). The toolbar appears in the drawing slot, the *Annotations*
+The `annotations-gl` preset loads the module and this plugin in place of the fabric annotations UI
+(`env/parts/annotations/gl.json`; compose it over any `data/*`). The toolbar appears in the drawing slot, the *Annotations*
 tab in each viewer's right side menu, settings under *Plugins → Annotations*, and measurements
 under *Tools → Annotations → Measurements*.
 

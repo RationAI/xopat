@@ -83,11 +83,10 @@ export class SamController {
     }
 
     /**
-     * Segment the feature at `point` (image px of `viewer`'s reference image)
-     * and hand the resulting polygon to `commit`. One segmentation at a time.
-     * The polygon is in the coordinates of that reference image — region-local
-     * when the viewer shows a virtual-region crop, which is what the viewer's
-     * annotation layer expects.
+     * Segment the feature at `point` and hand the resulting polygon to `commit`.
+     * One segmentation at a time. Both are in the slide's GLOBAL pixels — what
+     * annotations-gl stores — placed on the canvas through the core's region
+     * frames (`viewer.regionFrames`), so a split slide works like an un-split one.
      */
     segment(viewer: any, point: SamPoint, commit: (polygon: SamPoint[]) => void): boolean {
         if (this._processing) return false;
@@ -107,9 +106,10 @@ export class SamController {
             const ratio = OSDLib.pixelDensityRatio;
             const capture = await this.sam.captureViewportImage(viewer);
             if (!capture) return;
-            // Click position in the screenshot's device-pixel space: image →
-            // CSS viewer-element pixels → device pixels.
-            const el = ref.imageToViewerElementCoordinates(new OSDLib.Point(point.x, point.y));
+            // Click position in the screenshot's device-pixel space: global image px →
+            // CSS viewer-element pixels (through the region holding it) → device pixels.
+            const el = viewer.regionFrames?.globalToScreen?.(point);
+            if (!el) return;
             const result = await this.sam.runInference(capture.blob, { x: el.x * ratio, y: el.y * ratio });
             if (!result) return;
             const polygon = this.sam.maskToPolygon(result, ref, capture.width, capture.height, ratio, viewer);

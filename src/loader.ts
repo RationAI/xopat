@@ -9,6 +9,7 @@ import { pluginsCookieKey } from "./classes/app/deployment-key";
 import { ViewerShaderSourceController } from "./classes/app/viewer-shader-source-controller";
 import { ViewerFaultySourceRegistry } from "./classes/app/viewer-faulty-source-registry";
 import { ViewerDepthController } from "./classes/app/viewer-depth-controller";
+import { RegionFrames } from "./classes/app/viewer-region-frames";
 import { ViewerJoystickController } from "./classes/app/viewer-joystick-controller";
 import { ViewerRotationController } from "./classes/app/viewer-rotation-controller";
 import { ViewerScrollZoomController } from "./classes/app/viewer-scroll-zoom-controller";
@@ -45,6 +46,16 @@ const RIGHTS_DISPOSE_TOKEN = Symbol("XOpatElementRightsDisposer");
 const STORE_TOKEN = Symbol("XOpatViewerScratchStore");
 
 /**
+ * The id an element's data is stored under: `ioOwner` from its static meta when
+ * it is a plain element id, else the element id. Static meta is include.json
+ * merged with the deployment ENV block — operator-controlled, never a session.
+ */
+function resolveIoOwner(meta: any, id: string): string {
+    const v = meta?.ioOwner;
+    return typeof v === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(v) ? v : id;
+}
+
+/**
  * Walk an owner's include.json metadata, declare every rights-capability it
  * exposes (explicit + IO-derived), and register the IO guards that enforce
  * IO-derived ones. Returns a single disposer.
@@ -66,16 +77,6 @@ const STORE_TOKEN = Symbol("XOpatViewerScratchStore");
  * Defensive: every `XOpatUser.declareCapability` call is independent — a single
  * malformed entry will not block the others.
  */
-/**
- * The id an element's data is stored under: `ioOwner` from its static meta when
- * it is a plain element id, else the element id. Static meta is include.json
- * merged with the deployment ENV block — operator-controlled, never a session.
- */
-function resolveIoOwner(meta: any, id: string): string {
-    const v = meta?.ioOwner;
-    return typeof v === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(v) ? v : id;
-}
-
 function registerOwnerRights(ownerId: string, meta: any): () => void {
     if (!meta) return () => undefined;
     const guards: Array<() => void> = [];
@@ -5375,6 +5376,10 @@ form.submit();
             // Per-viewer focal-plane (z-stack) navigator. Swaps the active plane
             // on the reference tiled image without re-entering the open pipeline.
             (viewer as any).__depthController = new ViewerDepthController(viewer);
+            // Per-viewer region frames: where the slide's GLOBAL pixels land on the
+            // canvas, split into virtual regions or not. Public API for anything that
+            // places content on the slide (src/VIRTUAL_VIEWPORTS_SPLIT.md).
+            (viewer as any).regionFrames = new RegionFrames(viewer);
             // Per-viewer joystick navigation (mode toggled via the
             // core.viewport.toggleJoystick shortcut). No-op until the mode is on.
             (viewer as any).__joystickController = new ViewerJoystickController(viewer);
@@ -5491,6 +5496,7 @@ form.submit();
                 event.preventDefault();
                 let osdPos: { x: number; y: number } = { x: 0, y: 0 };
                 let pixelPos: { x: number; y: number } = { x: 0, y: 0 };
+                let frame: any;
                 try {
                     const rect = (viewer.element as HTMLElement).getBoundingClientRect();
                     const offsetX = orig.clientX - rect.left;
@@ -5499,8 +5505,14 @@ form.submit();
                     if (Pt && viewer.viewport) {
                         const vp = viewer.viewport.pointFromPixel(new Pt(offsetX, offsetY));
                         osdPos = { x: vp.x, y: vp.y };
+                        // Global slide pixels through the region under the pointer, so a
+                        // split slide reports the coordinates content is stored in.
+                        const hit = (viewer as any).regionFrames?.frameAt?.({ x: offsetX, y: offsetY });
                         const tiledImage = viewer.world?.getItemAt?.(0);
-                        if (tiledImage && typeof tiledImage.viewportToImageCoordinates === "function") {
+                        if (hit) {
+                            pixelPos = hit.global;
+                            frame = hit.frame;
+                        } else if (tiledImage && typeof tiledImage.viewportToImageCoordinates === "function") {
                             const ip = tiledImage.viewportToImageCoordinates(vp);
                             pixelPos = { x: ip.x, y: ip.y };
                         } else {
@@ -5515,6 +5527,7 @@ form.submit();
                     viewer,
                     osdPosition: osdPos,
                     pixelPosition: pixelPos,
+                    frame,
                     source: 'canvas',
                 });
             });

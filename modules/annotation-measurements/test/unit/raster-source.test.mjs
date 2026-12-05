@@ -111,3 +111,38 @@ test("the layer config is copied, not aliased into the renderer's state @unit", 
     cfg.background.visible = 0;
     expect(live.visible).toBe(1);
 });
+
+// ---------------------------------------------------------------- where it samples
+
+const { RegionFrames } = await import("../../../../src/classes/app/viewer-region-frames.ts");
+
+/** A split viewer: region items of "slide" (px / 1000 = viewport, optionally rotated 90°), viewport × 500 = screen. */
+function splitViewer(regions) {
+    globalThis.OpenSeadragon = globalThis.OpenSeadragon ?? {};
+    globalThis.OpenSeadragon.Point = globalThis.OpenSeadragon.Point ?? function (x, y) { this.x = x; this.y = y; };
+    const items = regions.map(({ rect, dx = 0, rotated = false }) => ({
+        source: { dimensions: { x: rect.w, y: rect.h }, getParentId: () => "slide", getRegionPx: () => rect },
+        imageToViewportCoordinates: p => rotated ? { x: -p.y / 1000 + dx, y: p.x / 1000 } : { x: p.x / 1000 + dx, y: p.y / 1000 },
+    }));
+    const viewer = {
+        world: { getItemCount: () => items.length, getItemAt: i => items[i] },
+        viewport: { pixelFromPoint: p => ({ x: p.x * 500, y: p.y * 500 }), pointFromPixel: p => new globalThis.OpenSeadragon.Point(p.x / 500, p.y / 500) },
+    };
+    viewer.regionFrames = new RegionFrames(viewer);
+    return viewer;
+}
+
+test("a global bbox is sampled from the region that holds it @unit", () => {
+    const viewer = splitViewer([{ rect: { x: 0, y: 0, w: 1000, h: 1000 } }, { rect: { x: 4000, y: 0, w: 1000, h: 1000 }, dx: 2 }]);
+    const box = sampler.viewportBoxOf(viewer, viewer.world.getItemAt(0), { x: 4100, y: 200, width: 300, height: 100 }, "global");
+    expect(box.x).toBeCloseTo(2.1, 9);
+    expect(box.y).toBeCloseTo(0.2, 9);
+    expect(box.width).toBeCloseTo(0.3, 9);
+    expect(box.height).toBeCloseTo(0.1, 9);
+    expect(sampler.viewportBoxOf(viewer, null, { x: 2000, y: 0, width: 10, height: 10 }, "global")).toEqual({ reason: "not-on-region" });
+});
+
+test("a rotated region is refused, not measured against a turned mask @unit", () => {
+    const viewer = splitViewer([{ rect: { x: 0, y: 0, w: 1000, h: 1000 }, rotated: true, dx: 1 }]);
+    expect(sampler.viewportBoxOf(viewer, null, { x: 100, y: 100, width: 50, height: 50 }, "global")).toEqual({ reason: "rotated-region" });
+});

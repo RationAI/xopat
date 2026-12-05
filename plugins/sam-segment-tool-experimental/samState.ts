@@ -61,9 +61,16 @@ export function defineSegmentAnythingState(OSDAnnotationsRef: any): any {
                 return false;
             }
             const visualProps = this.context.presets.getAnnotationOptions(isLeftClick);
-            return this.controller.segment(viewer, point, polygon => {
+            // The fabric canvas speaks the reference image's own pixels; SAM speaks the
+            // slide's global ones. Translate through that image's region frame both ways.
+            const frames = viewer.regionFrames;
+            const ref = viewer.scalebar?.getReferencedTiledImage?.() || viewer.world?.getItemAt?.(0);
+            const frame = frames?.list?.().find((f: any) => f.tiledImage === ref) ?? frames?.list?.()[0];
+            if (!frame) return false;
+            return this.controller.segment(viewer, frames.toGlobal(frame, point), polygon => {
                 const factory = this.context.getAnnotationObjectFactory("polygon");
-                this.context.getFabric(viewer).addAnnotation(factory.create(polygon, visualProps));
+                const local = polygon.map((p: any) => frames.toLocal(frame, p));
+                this.context.getFabric(viewer).addAnnotation(factory.create(local, visualProps));
             });
         }
     }

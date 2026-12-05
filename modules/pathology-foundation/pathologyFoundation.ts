@@ -1608,8 +1608,8 @@ interface SlideSurvey {
     slideCoverage: number;
     coverageScope: CoverageScope;
     regions: SlideRegion[];
-    /** Ref-local polygons of the detected islands, for `annotate`. */
-    localPolys: Array<Point[]>;
+    /** Parent-global polygons of the detected islands, for `annotate`. */
+    polys: Array<Point[]>;
     mask: MaskResult;
     /** Reads a tissue fraction for any parent-global box out of {@link mask}. */
     sampler: MaskSampler;
@@ -2160,13 +2160,12 @@ class PathologyFoundation extends (XOpatModuleSingleton as any) {
         // handed the downscaled raster orientation uses.
         const { driverId, mask, bg } = await this._runTissueMask(viewer, options?.driver);
         this._requireAnnotations();
-        const ref = this._ref(viewer);
         const ratio = OSD.pixelDensityRatio;
 
         const minArea = 0.003 * mask.width * mask.height;
         const contours = this._traceOuterContours(mask).filter(pts => polygonArea(pts) >= minArea);
         const polys = contours.map(pts =>
-            this._contourToImage(pts, ref, mask, mask.width * bg.scale, mask.height * bg.scale, ratio)
+            this._contourToImage(viewer, pts, mask, mask.width * bg.scale, mask.height * bg.scale, ratio)
         );
 
         const total = mask.width * mask.height;
@@ -2224,8 +2223,8 @@ class PathologyFoundation extends (XOpatModuleSingleton as any) {
         if (!viewer) throw new Error("exploreSlide() requires a viewer.");
         const { survey, raster } = await this._surveySlide(viewer, options);
 
-        if (options?.annotate && survey.localPolys.length) {
-            this._commitPolygons(viewer, survey.localPolys);
+        if (options?.annotate && survey.polys.length) {
+            this._commitPolygons(viewer, survey.polys);
         }
 
         let hint: string | null | undefined;
@@ -2770,7 +2769,6 @@ class PathologyFoundation extends (XOpatModuleSingleton as any) {
         }
 
         const ref = this._ref(viewer);
-        const cropped = this._croppedSourceOf(ref);
         const slideMeta = this._slideMeta(viewer, ref);
         const slideDimsKnown = slideMeta.width > 0 && slideMeta.height > 0;
 
@@ -2784,9 +2782,6 @@ class PathologyFoundation extends (XOpatModuleSingleton as any) {
             x: surveyBounds.x + (px / mask.width) * surveyBounds.width,
             y: surveyBounds.y + (py / mask.height) * surveyBounds.height,
         });
-        // Annotations are committed in ref-LOCAL coords (the fabric canvas expects
-        // the region's own coordinates for a virtual-region crop).
-        const toLocal = (p: Point): Point => (cropped ? cropped.fromParentImageCoordinates(p) : p);
 
         const total = mask.width * mask.height;
         const minArea = Math.max(1, (options?.minAreaFraction ?? 0.001) * total);
@@ -2802,7 +2797,7 @@ class PathologyFoundation extends (XOpatModuleSingleton as any) {
         // coverage) from a legitimately all-tissue rectangle (high coverage).
         const slideCoverage = total ? countFilled(mask.binaryMask) / total : 0;
 
-        const localPolys: Array<Point[]> = [];
+        const polys: Array<Point[]> = [];
         const regions: SlideRegion[] = [];
         this._traceOuterContours(mask)
             .map(pts => ({ pts, area: polygonArea(pts) }))
@@ -2828,7 +2823,7 @@ class PathologyFoundation extends (XOpatModuleSingleton as any) {
                 // genuinely yields one and must be kept, else exploreSlide reports blank on
                 // solid tissue.
                 if (surveyArea > 0 && bounds.width * bounds.height > 0.999 * surveyArea && slideCoverage < 0.9) return;
-                localPolys.push(imagePoly.map(toLocal));
+                polys.push(imagePoly);
                 const index = regions.length;
                 regions.push({
                     index,
@@ -2852,7 +2847,7 @@ class PathologyFoundation extends (XOpatModuleSingleton as any) {
             regions: this._numberByReadingOrder(this._resegmentCollapsedScope(
                 this._mergeRegions(regions), mask, mapParent, surveyBounds, coverageScope, slideCoverage
             )),
-            localPolys,
+            polys,
             mask,
             sampler: maskSampler(mask, surveyBounds),
             driverId,
@@ -5481,17 +5476,13 @@ class PathologyFoundation extends (XOpatModuleSingleton as any) {
         if (key) this._overviews.set(key, result);
     }
 
-    /** Draw a region's bbox as a polygon annotation (crop-aware, in the ref's local image coords). */
+    /** Draw a region's bbox (parent-global) as a polygon annotation. */
     private _annotateRegionBox(viewer: any, bounds: Bounds): void {
-        const ref = this._ref(viewer);
-        const cropped = this._croppedSourceOf(ref);
-        const toLocal = (x: number, y: number): Point =>
-            cropped ? cropped.fromParentImageCoordinates({ x, y }) : { x, y };
         const poly = [
-            toLocal(bounds.x, bounds.y),
-            toLocal(bounds.x + bounds.width, bounds.y),
-            toLocal(bounds.x + bounds.width, bounds.y + bounds.height),
-            toLocal(bounds.x, bounds.y + bounds.height),
+            { x: bounds.x, y: bounds.y },
+            { x: bounds.x + bounds.width, y: bounds.y },
+            { x: bounds.x + bounds.width, y: bounds.y + bounds.height },
+            { x: bounds.x, y: bounds.y + bounds.height },
         ];
         this._commitPolygons(viewer, [poly]);
     }
@@ -5505,14 +5496,14 @@ class PathologyFoundation extends (XOpatModuleSingleton as any) {
         // pixels must line up with the geometry rather than a downscaled proxy.
         const { driverId, mask, bg } = await this._runTissueMask(viewer, options?.driver);
         const imageRings = this._annotationRings(viewer, annotationId);
-        const ref = this._ref(viewer);
+        const toScreen = this._annotationToScreen(viewer, imageRings);
         const ratio = OSD.pixelDensityRatio;
         // image → CSS → device px → RASTER px. The last step is 1:1 for this read, but
         // is applied explicitly so the mapping states its assumption instead of relying
         // on it: a raster that is not device-sized would otherwise misalign silently.
         const maskRings = imageRings.map(ring =>
             ring.map((p: Point) => {
-                const ve = ref.imageToViewerElementCoordinates(new OSD.Point(p.x, p.y));
+                const ve = toScreen(p);
                 return { x: (ve.x * ratio) / bg.scale, y: (ve.y * ratio) / bg.scale };
             })
         );
@@ -5553,8 +5544,9 @@ class PathologyFoundation extends (XOpatModuleSingleton as any) {
 
         let point: Point | undefined;
         if (options?.point) {
-            const ref = this._ref(viewer);
-            const ve = ref.imageToViewerElementCoordinates(new OSD.Point(options.point.x, options.point.y));
+            // The point is in the slide's global pixels; the screenshot is the canvas.
+            const ve = this._frames(viewer).globalToScreen(options.point);
+            if (!ve) throw new Error("The point is not on a region shown in this viewer.");
             point = { x: ve.x * OSD.pixelDensityRatio, y: ve.y * OSD.pixelDensityRatio };
         }
 
@@ -5743,13 +5735,13 @@ class PathologyFoundation extends (XOpatModuleSingleton as any) {
     // ---- interactive helpers (local; reuse core conversions / annotation selection) ----
 
     /**
-     * Ask the user to click a point on the viewport; resolve with its IMAGE
-     * coordinates (or null on cancel/timeout). Reuses the tiled image's own
-     * `viewerElementToImageCoordinates` conversion.
+     * Ask the user to click a point on the viewport; resolve with its coordinates
+     * in the slide's GLOBAL pixels (or null on cancel/timeout), through the region
+     * clicked (`viewer.regionFrames`).
      */
     async pickViewportPoint(viewer: any, opts?: { message?: string; timeoutMs?: number }): Promise<Point | null> {
         if (!viewer) throw new Error("A viewer is required.");
-        const ref = this._ref(viewer);
+        const frames = this._frames(viewer);
         const Dialogs = (window as any).Dialogs;
         const message = opts?.message || t("pathology.clickPointPrompt");
         const timeoutMs = opts?.timeoutMs ?? 60000;
@@ -5766,7 +5758,8 @@ class PathologyFoundation extends (XOpatModuleSingleton as any) {
             const onClick = (event: any) => {
                 if (!event?.quick) return;               // ignore drags/pans
                 event.preventDefaultAction = true;       // suppress OSD zoom-on-click
-                const img = ref.viewerElementToImageCoordinates(event.position);
+                const img = frames.screenToGlobal({ x: event.position.x, y: event.position.y });
+                if (!img) return;                        // a click between regions picks nothing
                 finish({ x: img.x, y: img.y });
             };
             const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") finish(null); };
@@ -5900,10 +5893,28 @@ class PathologyFoundation extends (XOpatModuleSingleton as any) {
         });
     }
 
-    /** The virtual-region crop source of a tiled image (region↔parent mapping), or null. */
-    private _croppedSourceOf(item: any): any {
-        const s = item?.source;
-        return s && typeof s.getParentId === "function" && s.getParentId() ? s : null;
+    /** The core's region frames of a viewer (`viewer.regionFrames`): global pixels ↔ canvas. */
+    private _frames(viewer: any): any {
+        const frames = viewer?.regionFrames;
+        if (!frames) throw new Error("The viewer cannot place slide coordinates.");
+        return frames;
+    }
+
+    /**
+     * Annotation coordinates → viewer CSS px. annotations-gl keeps the slide's global
+     * pixels (placed through the region holding the shape); the fabric engine keeps
+     * the reference item's own.
+     */
+    private _annotationToScreen(viewer: any, rings: Point[][]): (p: Point) => Point {
+        if (annotationsGL()) {
+            const frames = this._frames(viewer);
+            const b = boundsOfPolygons(rings);
+            const frame = b ? frames.frameFor({ minX: b.x, minY: b.y, maxX: b.x + b.width, maxY: b.y + b.height }) : null;
+            if (!frame) throw new Error("The annotation is not on a region shown in this viewer.");
+            return p => frames.globalToScreen(p, frame) ?? { x: NaN, y: NaN };
+        }
+        const ref = this._ref(viewer);
+        return p => ref.imageToViewerElementCoordinates(new OSD.Point(p.x, p.y));
     }
 
     /** True when a driver implementing `feature` is available (never throws). */
@@ -5922,18 +5933,10 @@ class PathologyFoundation extends (XOpatModuleSingleton as any) {
      * dimensions — where the survey covers what the user is looking at because nothing else
      * is knowable, rather than because it was asked for.
      */
-    private _currentViewParentBounds(viewer: any, ref: any, cropped: any): Bounds | null {
-        const vp = viewer?.viewport;
-        if (!vp?.getBounds || typeof ref?.viewportToImageCoordinates !== "function") return null;
+    private _currentViewParentBounds(viewer: any): Bounds | null {
         try {
-            const b = vp.getBounds(true);
-            const toParent = (p: Point): Point => (cropped ? cropped.toParentImageCoordinates(p) : p);
-            const tl = toParent(ref.viewportToImageCoordinates(new OSD.Point(b.x, b.y), true));
-            const br = toParent(ref.viewportToImageCoordinates(new OSD.Point(b.x + b.width, b.y + b.height), true));
-            const x = Math.min(tl.x, br.x), y = Math.min(tl.y, br.y);
-            const width = Math.abs(br.x - tl.x), height = Math.abs(br.y - tl.y);
-            if (!(width > 0) || !(height > 0)) return null;
-            return { x, y, width, height };
+            const b = this._frames(viewer).viewportBounds();
+            return b && b.width > 0 && b.height > 0 ? b : null;
         } catch (_e) {
             return null;
         }
@@ -5962,12 +5965,11 @@ class PathologyFoundation extends (XOpatModuleSingleton as any) {
 
     private _resolveScopeBounds(viewer: any, scope?: ExplorationScope): { bounds: Bounds; coverageScope: CoverageScope } {
         const ref = this._ref(viewer);
-        const cropped = this._croppedSourceOf(ref);
         const meta = this._slideMeta(viewer, ref);
         const slideDimsKnown = meta.width > 0 && meta.height > 0;
 
         const currentView = (): Bounds => {
-            const view = this._currentViewParentBounds(viewer, ref, cropped);
+            const view = this._currentViewParentBounds(viewer);
             if (!view) throw new Error("The current view could not be mapped onto the slide.");
             // Clamped when the slide extent is known: the viewport routinely extends past the
             // slide edge, and a survey of glass beyond it is budget spent on nothing.
@@ -6002,22 +6004,18 @@ class PathologyFoundation extends (XOpatModuleSingleton as any) {
         // returns a best-effort overview instead of throwing — the result is then scoped
         // "current-view", and regions can't be slide-clamped.
         if (!slideDimsKnown) {
-            const view = this._currentViewParentBounds(viewer, ref, cropped);
+            const view = this._currentViewParentBounds(viewer);
             if (!view) throw new Error("The slide dimensions are unavailable; cannot build an overview.");
             return { bounds: view, coverageScope: "current-view" };
         }
+        // "The slide" is what the reference item shows: on a split slide its region
+        // (the crop's rect in global pixels), else the whole image.
+        const rect = this._frames(viewer).list().find((f: any) => f.tiledImage === ref)?.rect;
         const content = ref?.getContentSize?.();
-        const localBR: Point = { x: content?.x || meta.width, y: content?.y || meta.height };
-        const toParent = (p: Point): Point => (cropped ? cropped.toParentImageCoordinates(p) : p);
-        const pTL = toParent({ x: 0, y: 0 });
-        const pBR = toParent(localBR);
         return {
-            bounds: {
-                x: Math.min(pTL.x, pBR.x),
-                y: Math.min(pTL.y, pBR.y),
-                width: Math.abs(pBR.x - pTL.x),
-                height: Math.abs(pBR.y - pTL.y),
-            },
+            bounds: rect
+                ? { x: rect.x, y: rect.y, width: rect.w, height: rect.h }
+                : { x: 0, y: 0, width: content?.x || meta.width, height: content?.y || meta.height },
             coverageScope: "whole-slide",
         };
     }
@@ -6076,13 +6074,12 @@ class PathologyFoundation extends (XOpatModuleSingleton as any) {
         const contentSize = ref?.getContentSize?.();
         const regionW = contentSize?.x ?? 0;
         const regionH = contentSize?.y ?? 0;
-        const cropped = this._croppedSourceOf(ref);
-        const parentDims = cropped?.getParentDimensions?.();
+        const global = viewer?.regionFrames?.globalSize?.();
         const scalebar = viewer?.scalebar;
         const mpp = scalebar?.micronsPerPixel?.();
         return {
-            width: parentDims?.x ?? regionW,
-            height: parentDims?.y ?? regionH,
+            width: global?.width ?? regionW,
+            height: global?.height ?? regionH,
             micronsPerPixel: (mpp ?? null) as number | null,
             magnification: (scalebar?.magnification || null) as number | null,
         };
@@ -6319,13 +6316,14 @@ class PathologyFoundation extends (XOpatModuleSingleton as any) {
             label?: string;
         }
     ): Promise<RegionRaster> {
-        const { region, nativeMag } = this._regionRenderGeometry(viewer, bounds);
+        const { region, refIndex, nativeMag } = this._regionRenderGeometry(viewer, bounds);
 
         // The output size is the core render's decision (`region-render-size.ts`: never
         // upsampled past native, shrunk to `maxPixels`) — this only says what is wanted. An
         // uncalibrated slide cannot honour a magnification, so it falls back to the area budget.
         const byMagnification = typeof opts?.magnification === "number" && opts.magnification > 0 && !!nativeMag;
         return this._renderRegionAt(viewer, bounds, region, nativeMag, {
+            refIndex,
             ...(byMagnification
                 ? { magnification: opts!.magnification }
                 : { targetPixels: opts?.targetPixels ?? REGION_ANALYZE_TARGET_PIXELS }),
@@ -6382,12 +6380,13 @@ class PathologyFoundation extends (XOpatModuleSingleton as any) {
             // Re-derived per attempt: `_regionRenderGeometry` reads the live world, and a
             // virtual-region crop can map the same parent-global bounds to a different local
             // extent than the planner sized against.
-            const { region, nativeMag } = this._regionRenderGeometry(viewer, field.bounds);
+            const { region, refIndex, nativeMag } = this._regionRenderGeometry(viewer, field.bounds);
             const size = rasterSizeFor(region, asked.downsample);
 
             let raster: RegionRaster;
             try {
                 raster = await this._renderRegionAt(viewer, field.bounds, region, nativeMag, {
+                    refIndex,
                     outWidth: size.width,
                     outHeight: size.height,
                     // +1 row of slack absorbs the renderer's own rounding without admitting a clamp.
@@ -6443,34 +6442,26 @@ class PathologyFoundation extends (XOpatModuleSingleton as any) {
     }
 
     /**
-     * Parent-global bounds → the ref-local region the renderer works in, plus the
-     * scalebar basis both render paths quote magnification against.
+     * Parent-global bounds → the world item and its own region the renderer works in
+     * (`viewer.regionFrames.renderTarget`: the region holding the box, cropped and
+     * un-mirrored), plus the scalebar basis both render paths quote magnification against.
      */
     private _regionRenderGeometry(viewer: any, bounds: Bounds): {
-        region: Bounds; aspect: number; nativeMag: number | null;
+        region: Bounds; refIndex: number; aspect: number; nativeMag: number | null;
     } {
         if (!viewer) throw new Error("A viewer is required.");
         if (!bounds || !(bounds.width > 0) || !(bounds.height > 0)) {
             throw new Error("A region with positive width and height is required.");
         }
-        const ref = this._ref(viewer);
-        const cropped = this._croppedSourceOf(ref);
-
-        // parent-global → ref-local (identity when the slide is not a virtual-region crop)
-        const toLocal = (x: number, y: number): Point =>
-            cropped ? cropped.fromParentImageCoordinates({ x, y }) : { x, y };
-        const tl = toLocal(bounds.x, bounds.y);
-        const br = toLocal(bounds.x + bounds.width, bounds.y + bounds.height);
-        const region: Bounds = {
-            x: Math.min(tl.x, br.x),
-            y: Math.min(tl.y, br.y),
-            width: Math.abs(br.x - tl.x),
-            height: Math.abs(br.y - tl.y),
-        };
+        const target = this._frames(viewer).renderTarget({
+            minX: bounds.x, minY: bounds.y, maxX: bounds.x + bounds.width, maxY: bounds.y + bounds.height,
+        });
+        if (!target) throw new Error("The requested region is not shown in this viewer.");
+        const region: Bounds = target.region;
         if (!(region.width > 0) || !(region.height > 0)) {
             throw new Error("The requested region maps to an empty area of the slide.");
         }
-        return { region, aspect: region.width / region.height, nativeMag: viewer?.scalebar?.magnification || null };
+        return { region, refIndex: target.refIndex, aspect: region.width / region.height, nativeMag: viewer?.scalebar?.magnification || null };
     }
 
     /** The shared render + raster assembly behind `_renderRegionRaster` and `_renderField`. */
@@ -6480,6 +6471,8 @@ class PathologyFoundation extends (XOpatModuleSingleton as any) {
         region: Bounds,
         nativeMag: number | null,
         opts: {
+            /** World item whose pixels `region` is in (from `_regionRenderGeometry`). */
+            refIndex?: number;
             /** Exact output size (a planned field), OR one of the two requests below. */
             outWidth?: number;
             outHeight?: number;
@@ -6495,7 +6488,7 @@ class PathologyFoundation extends (XOpatModuleSingleton as any) {
         if (!viz?.renderRegionPixels) {
             throw new Error("The visualization API is unavailable; cannot render the slide region.");
         }
-        const refIndex = this._worldIndexOf(viewer, this._ref(viewer));
+        const refIndex = opts.refIndex ?? this._worldIndexOf(viewer, this._ref(viewer));
         // The render's own tile-load budget — a REAL wait now, so the default is the bounded one.
         // A caller that knows its render is worth more (the survey, whose coverage decides the whole
         // walk) opts into a longer budget explicitly; everything else, including any call site added
@@ -6674,7 +6667,9 @@ class PathologyFoundation extends (XOpatModuleSingleton as any) {
      * the UI, else a dedicated "Pathology" class created once.
      */
     private _glPresetId(gl: any): string {
-        const active = gl.activePresetId?.();
+        // The class bound in the UI, not the engine's fallback: `activePresetId`
+        // always answers (a default class when none is bound).
+        const active = gl.boundPresetId?.("primary");
         if (active && gl.presets.byId(active)) return active;
         const id = this._pathologyPresetId != null ? String(this._pathologyPresetId) : "pathology";
         if (!gl.presets.byId(id)) {
@@ -6698,14 +6693,19 @@ class PathologyFoundation extends (XOpatModuleSingleton as any) {
             // One undo step for the whole result.
             return records.length ? layer.add(records) : [];
         }
+        // The fabric engine draws in a region's own pixels: polygons arrive global.
         const context = this._annotations();
         const factory = context.getAnnotationObjectFactory("polygon");
         const visualProps = this._resolveVisualProps(context);
         const fabric = context.getFabric(viewer);
+        const frames = this._frames(viewer);
         const ids: Array<string | number> = [];
         for (const poly of polys) {
             if (!poly || poly.length < 3) continue;
-            const annotation = factory.create(poly, visualProps);
+            const b = boundsOfPolygons([poly]);
+            const frame = b && frames.frameFor({ minX: b.x, minY: b.y, maxX: b.x + b.width, maxY: b.y + b.height });
+            if (!frame) continue;
+            const annotation = factory.create(poly.map(p => frames.toLocal(frame, p)), visualProps);
             fabric.addAnnotation(annotation);
             const id = annotation?.incrementId ?? annotation?.id;
             if (id !== undefined && id !== null) ids.push(id);
@@ -6833,9 +6833,14 @@ class PathologyFoundation extends (XOpatModuleSingleton as any) {
      * via the pixel-density ratio, then map through the viewer's tiled image —
      * keeping the viewer's on-screen offset intact (essential in a grid).
      */
+    /**
+     * Screenshot-mask contour → the slide's GLOBAL pixels, through the core's region
+     * frames. One frame per contour — the region under its centre — so an outline is
+     * never split across two regions' transforms.
+     */
     private _contourToImage(
+        viewer: any,
         points: Point[],
-        ref: any,
         mask: MaskResult,
         screenshotWidth: number,
         screenshotHeight: number,
@@ -6843,11 +6848,15 @@ class PathologyFoundation extends (XOpatModuleSingleton as any) {
     ): Point[] {
         const sx = screenshotWidth / mask.width;
         const sy = screenshotHeight / mask.height;
-        // REGION-LOCAL when `ref` is a virtual-region crop — correct as long as
-        // the polygon is handed to the same region's fabric canvas.
-        return points.map(pt =>
-            ref.viewerElementToImageCoordinates(new OSD.Point((pt.x * sx) / ratio, (pt.y * sy) / ratio))
-        );
+        const css = points.map(pt => ({ x: (pt.x * sx) / ratio, y: (pt.y * sy) / ratio }));
+        const frames = this._frames(viewer);
+        let cx = 0, cy = 0;
+        for (const p of css) { cx += p.x; cy += p.y; }
+        const n = css.length || 1;
+        const frame = frames.frameAt({ x: cx / n, y: cy / n })?.frame ?? frames.list()[0];
+        const out = css.map(p => frames.screenToGlobal(p, frame));
+        if (out.some((p: Point | null) => !p)) throw new Error("The mask could not be mapped onto the slide.");
+        return out as Point[];
     }
 
     /**
@@ -6898,14 +6907,15 @@ class PathologyFoundation extends (XOpatModuleSingleton as any) {
             return { polygon: null, status: "empty", statusMessage: "No traceable contour in the segmentation mask." };
         }
         return {
-            polygon: this._contourToImage(largest, ref, mask, screenshotWidth, screenshotHeight, ratio),
+            polygon: this._contourToImage(viewer, largest, mask, screenshotWidth, screenshotHeight, ratio),
             status: "ok",
         };
     }
 
     /**
-     * Trace a binary mask into the single largest region as a polygon in image
-     * coordinates. Public helper the SAM plugin (point-prompted) delegates to.
+     * Trace a binary mask into the single largest region as a polygon in the slide's
+     * GLOBAL pixels (`viewer.regionFrames`). Public helper the SAM plugin
+     * (point-prompted) delegates to. `ref` is no longer used and kept for callers.
      */
     maskToPolygon(
         mask: MaskResult,

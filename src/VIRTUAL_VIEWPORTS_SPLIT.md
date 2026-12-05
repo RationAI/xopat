@@ -174,6 +174,24 @@ apart by `(R - I)·dc`. A source must still never ask for a flip, since OSD hono
 drawing but not when converting coordinates, which would leave annotations unmirrored on mirrored
 pixels (`src/tile-source.ts`).
 
+**Telling background from visualization layers.** Each region's stack is shader-id namespaced by the
+region (`v<viewer>_r<region>_<id>`) and the stacks are appended one after another, so the renderer
+order alternates background and visualization layers. Neither a config background id nor a single
+split position (`UTILITIES.getBackgroundShaderSplitIndex`) separates them. The open pipeline records
+the background renderer ids as it assembles them (`viewer.__backgroundShaderIds`); use
+`UTILITIES.getBackgroundShaderIds(viewer)`, which falls back to the positional split for a renderer
+the pipeline did not configure. Load keys carry the region crop (`#crop:` suffix), so the faulty-source
+registry and item reuse on rebuild treat each region's items separately.
+
+**What the scripting API reports.** `application.getGlobalInfo()` describes the split per viewer
+(`virtualization: {mode, regionCount, regions}`), so an assistant knows the pane shows cuts of one slide.
+`visualization.describeData()` reads the pipeline's data→world map (`viewer.__dataToWorldIndex`):
+an overlay drawn once per region lists every world item in `worldIndices`, and the synthetic
+per-region `config.data` entries are reported as `role: "region"` rows (`regionOf` = the parent's
+data reference) instead of unrelated backgrounds. `viewer.captureRegion` takes parent-global pixels
+but resolves them through the FIRST region's cut, since in an overlaid pane one parent pixel may
+appear in several regions or in none. `viewer.getViewportScreenshot()` shows the composed pane.
+
 ### `sidebyside`
 Each region opens as a **separate viewer**, but all of them resolve identity to the **parent**
 (above), so IO keys by `parent::parent` and binds to the parent's sinks — exactly like the un-split
@@ -202,8 +220,11 @@ for elements that put content on the slide (annotations, measurements, overlays,
 - **Store in parent-global pixels.** Export then needs no translation and a file opens in any mode.
 - **Draw and interact through a frame.** `list()` gives the frames (one unbounded frame, index
   `-1`, when the slide is not split); `matrix(frame)` maps global pixels to viewer CSS pixels,
-  with the crop origin, the region transform, viewport rotation and the flip OSD applies only
-  when drawing; `frameAt(screenPt)` is the topmost region under a pointer, with the global point.
+  with the crop origin, the region transform, viewport rotation and both flips OSD applies only
+  when drawing (the tiled image's, image-locally; the viewport's, across the canvas width);
+  `frameAt(screenPt)` is the topmost region under a pointer, with the global point. Screen points
+  are raw canvas CSS pixels — a DOM offset or a `canvas-press` position. OSD hands `canvas-click`
+  an already-mirrored position under a viewport flip; un-mirror it first (`UPSTREAM.md`).
 - **Attribute with `attribute(box)`** — the one rule: the region containing the box centre
   (`-1` when none). `partition(items, boxOf)` groups by it, which is what a `sidebyside` region
   viewer takes of the parent's shared payload.

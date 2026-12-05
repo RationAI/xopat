@@ -18,6 +18,7 @@ import { ViewerFaultySourceRegistry } from "./viewer-faulty-source-registry";
 import { installEventIsolation } from "./event-isolation";
 import { ViewerScrollZoomController } from "./viewer-scroll-zoom-controller";
 import { ViewerKineticPanController } from "./viewer-kinetic-pan-controller";
+import { RegionFrames } from "./viewer-region-frames";
 import { computeOsdPerformanceOptions, getDeviceClass } from "./osd-performance";
 import { createHttpClientAdapter } from "../http-client";
 import { FLEX_SHARED_CONTEXT_KEY } from "./flex-renderer-context";
@@ -164,6 +165,8 @@ export function setupIsolatedViewer(options: IsolatedViewerOptions): IsolatedVie
     // and drag momentum (see ViewerManager.add()).
     (viewer as any).__scrollZoomController = new ViewerScrollZoomController(viewer);
     (viewer as any).__kineticPanController = new ViewerKineticPanController(viewer);
+    // Global slide px <-> canvas px, split or not (src/VIRTUAL_VIEWPORTS_SPLIT.md).
+    (viewer as any).regionFrames = new RegionFrames(viewer);
 
     const attachResolver = (drawer: any) => {
         if (!drawer || drawer.__xopatShaderResolverAttached) return;

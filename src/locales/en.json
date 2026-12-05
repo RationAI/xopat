@@ -218,6 +218,14 @@
         "previous": "Previous focal plane",
         "next": "Next focal plane"
       },
+      "zStackDzi": {
+        "title": "Multi-plane DZI",
+        "notStandard": "xOpat's own extension of Deep Zoom: one DZI pyramid per focal plane. Not a standard format.",
+        "dimensions": "Dimensions",
+        "levels": "Pyramid levels",
+        "planes": "Focal planes",
+        "spacing": "Plane spacing"
+      },
       "scalebar": {
         "home": "Fit the whole slide",
         "resetView": "Reset rotation and fit the whole slide",

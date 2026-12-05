@@ -298,6 +298,8 @@ declare global {
             id: string;
             /** Scalebar plugin reference */
             scalebar: any;
+            /** Region frames: global slide px <-> canvas CSS px, split or not (src/VIRTUAL_VIEWPORTS_SPLIT.md). */
+            regionFrames: import("../classes/app/viewer-region-frames").RegionFrames;
             /** Gesture settings for mouse */
             gestureSettingsMouse: any;
             /** Toggle demo/error page overlay */
@@ -543,6 +545,18 @@ declare global {
             getPostData(level: number, x: number, y: number, data?: string): string | null;
             /** Legacy: switch the tile transfer format; `"zip"` swaps in the unzipit download path. */
             setFormat(format: string): void;
+        }
+
+        /**
+         * Static multi-plane DeepZoom — an xOpat extension of DZI, not a standard:
+         * a `{"ZStack": {planes, spacingUm?, labels?, Image}}` descriptor, tiles at
+         * `<name>_files/p<plane>/<level>/<col>_<row>.<fmt>`. Implements the z-stack
+         * contract (`src/ZSTACK.md`). `src/classes/tile-sources/zstack-dzi-tile-source.ts`.
+         */
+        class ZStackDziTileSource extends TileSource {
+            zStack?: { count: number; index: number; spacingUm?: number; labels?: string[] };
+            fileId?: string;
+            setZDepth(index: number): void;
         }
 
         class Tools {

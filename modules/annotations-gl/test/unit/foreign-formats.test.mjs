@@ -13,6 +13,8 @@ const m = await buildFrom("foreign-formats-entry", `
     export {bridgeNativeFormat, factoryShim} from "./formats/native-bridge";
     export {decodeNative, nativeModelOf} from "./formats/native";
     export {normalizeRecord, geometryOf} from "./records";
+    export {encodeGeoJSON, decodeGeoJSON} from "./formats/geojson";
+    export {ellipseRing, rectRing} from "./geometry";
 `);
 test.afterAll(cleanup);
 
@@ -226,4 +228,61 @@ test("a classes-only native model carries every class; with annotations only the
     expect(withObjects.presets.map(p => p.presetID)).toEqual(["tumor"]);
     expect(m.nativeModelOf(model([]), "1").presets).toHaveLength(2);
     expect(m.nativeModelOf(model([]), "1", false).presets).toBeUndefined();
+});
+
+// ------------------------------------------------------------------ rect / ellipse survive outline-only formats
+
+const near = (got, want, eps) => Object.entries(want).forEach(([k, v]) => expect(Math.abs(got[k] - v), `${k}: ${got[k]} vs ${v}`).toBeLessThan(eps));
+const ellipse = { cx: 1000.5, cy: 2000.25, rx: 80, ry: 30, angle: 33 };
+const rect = { x: 500, y: 700, w: 120, h: 40, angle: -20 };
+const shapes = () => [
+    { type: S.ELLIPSE, presetId: "tumor", rings: [m.ellipseRing(ellipse)], params: { ...ellipse } },
+    { type: S.RECT, presetId: "tumor", rings: [m.rectRing(rect)], params: { ...rect } },
+];
+
+test("QuPath keeps a rotated ellipse and rect, by the hint it writes next to the outline", () => {
+    const text = m.encodeQuPath(model(shapes()));
+    const props = JSON.parse(text).features.map(f => f.properties);
+    expect([props[0].isEllipse, props[1].isRectangle]).toEqual([true, true]);
+    const back = m.decodeQuPath(text).objects;
+    expect(back.map(o => o.type)).toEqual([S.ELLIPSE, S.RECT]);
+    near(back[0].params, ellipse, 0.5);
+    near(back[1].params, rect, 1e-6);
+    expect(valid(back)).toBe(true);
+});
+
+test("an outline without the hint stays a polygon, however round it is", () => {
+    const text = JSON.stringify({ type: "FeatureCollection", features: [{ type: "Feature",
+        geometry: { type: "Polygon", coordinates: [Array.from({ length: 64 }, (_, i) => [Math.cos(i / 10) * 50, Math.sin(i / 10) * 50])] },
+        properties: { objectType: "annotation" } }] });
+    expect(m.decodeQuPath(text).objects.map(o => o.type)).toEqual([S.POLYGON]);
+    // A hint on an outline that is not that shape is ignored too.
+    const lying = JSON.parse(m.encodeQuPath(model([{ type: S.POLYGON, presetId: "tumor", rings: [[0, 0, 100, 0, 50, 10]] }])));
+    lying.features[0].properties.isEllipse = true;
+    expect(m.decodeQuPath(JSON.stringify(lying)).objects.map(o => o.type)).toEqual([S.POLYGON]);
+});
+
+test("ASAP keeps a rect as its own Rectangle type; an ellipse has none and is written as a polygon", () => {
+    const xml = m.encodeAsapXml(model(shapes()));
+    expect(xml).toContain('Type="Rectangle"');
+    const back = m.decodeAsapXml(xml).objects;
+    expect(back.map(o => o.type)).toEqual([S.POLYGON, S.RECT]);
+    near(back[1].params, rect, 1e-6);
+});
+
+test("GeoJSON: parameters lost or outdated by another tool fall back to the outline", () => {
+    const fc = JSON.parse(m.encodeGeoJSON(model(shapes())));
+    // Another tool dropped the parameters: the kind is read back from the outline.
+    delete fc.features[0].properties.xopatParams;
+    // Another tool moved the rect by 10 px and left our parameters as they were: the outline wins.
+    fc.features[1].geometry.coordinates[0] = fc.features[1].geometry.coordinates[0].map(([x, y]) => [x + 10, y]);
+    let back = m.decodeGeoJSON(JSON.stringify(fc)).objects;
+    expect(back.map(o => o.type)).toEqual([S.ELLIPSE, S.RECT]);
+    near(back[0].params, ellipse, 0.5);
+    near(back[1].params, { ...rect, x: rect.x + 10 }, 0.01);
+    // Reshaped into something that is no longer a rect: it stays the polygon the tool made.
+    fc.features[1].geometry.coordinates[0][1] = [0, 0];
+    back = m.decodeGeoJSON(JSON.stringify(fc)).objects;
+    expect(back[1].type).toBe(S.POLYGON);
+    expect(valid(back)).toBe(true);
 });

@@ -28,6 +28,52 @@ export function rectFromCorners(r: Ring): RectParams {
     return {x: x0, y: y0, w, h, angle: Math.abs(angle) < 1e-9 ? 0 : angle};
 }
 
+/**
+ * Rect params of a four-corner outline in either winding, or null when it does
+ * not have four corners. Whether the corners are square is for the caller to
+ * check (see `shapeFromOutline` in kinds.ts).
+ */
+export function rectFromRing(r: Ring): RectParams | null {
+    if (r.length !== 8) return null;
+    const ux = r[2] - r[0], uy = r[3] - r[1], vx = r[6] - r[0], vy = r[7] - r[1];
+    // rectRing turns from the first edge towards the last: the other winding is read backwards.
+    return rectFromCorners(ux * vy - uy * vx >= 0 ? r : [r[0], r[1], r[6], r[7], r[4], r[5], r[2], r[3]]);
+}
+
+/**
+ * The ellipse with the same area moments as a closed outline, or null for a
+ * degenerate one. Exact for a true ellipse; a sampled one comes out a fraction
+ * of its sagitta smaller.
+ */
+export function ellipseFromRing(r: Ring): EllipseParams | null {
+    const n = r.length >> 1;
+    if (n < 3) return null;
+    // Relative to the first vertex: slide coordinates are large, the moments are squared.
+    const ox = r[0], oy = r[1];
+    let a = 0, sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0;
+    for (let i = 0; i < n; i++) {
+        const j = (i + 1) % n;
+        const x0 = r[i * 2] - ox, y0 = r[i * 2 + 1] - oy, x1 = r[j * 2] - ox, y1 = r[j * 2 + 1] - oy;
+        const c = x0 * y1 - x1 * y0;
+        a += c;
+        sx += (x0 + x1) * c;
+        sy += (y0 + y1) * c;
+        sxx += (x0 * x0 + x0 * x1 + x1 * x1) * c;
+        syy += (y0 * y0 + y0 * y1 + y1 * y1) * c;
+        sxy += (x0 * y1 + 2 * x0 * y0 + 2 * x1 * y1 + x1 * y0) * c;
+    }
+    a /= 2;
+    if (!(Math.abs(a) > 1e-9)) return null;
+    const cx = sx / (6 * a), cy = sy / (6 * a);
+    const vxx = sxx / (12 * a) - cx * cx, vyy = syy / (12 * a) - cy * cy, vxy = sxy / (24 * a) - cx * cy;
+    // A filled ellipse has covariance eigenvalues rx²/4 and ry²/4.
+    const mid = (vxx + vyy) / 2, d = Math.hypot((vxx - vyy) / 2, vxy);
+    const l1 = mid + d, l2 = mid - d;
+    if (!(l2 > 0)) return null;
+    const angle = Math.atan2(2 * vxy, vxx - vyy) / 2 / DEG;
+    return {cx: cx + ox, cy: cy + oy, rx: 2 * Math.sqrt(l1), ry: 2 * Math.sqrt(l2), angle: Math.abs(angle) < 1e-9 ? 0 : angle};
+}
+
 /** Number of segments that keeps the polygonal ellipse within ~0.25 px of the curve. */
 export function ellipseSegments(rx: number, ry: number): number {
     const r = Math.max(Math.abs(rx), Math.abs(ry), 1e-6);
@@ -228,6 +274,15 @@ export function distToRingSq(px: number, py: number, r: Ring, closed: boolean): 
 }
 
 /** Douglas–Peucker on a flat ring. Keeps first and last point. */
+/** Largest distance from a vertex of either closed ring to the other ring. */
+export function outlineDeviation(a: Ring, b: Ring): number {
+    let worst = 0;
+    for (const [p, q] of [[a, b], [b, a]] as const) {
+        for (let i = 0; i + 1 < p.length; i += 2) worst = Math.max(worst, distToRingSq(p[i], p[i + 1], q, true));
+    }
+    return Math.sqrt(worst);
+}
+
 export function simplify(r: Ring, tolerance: number): number[] {
     const n = r.length >> 1;
     if (n <= 2 || tolerance <= 0) return Array.from(r);

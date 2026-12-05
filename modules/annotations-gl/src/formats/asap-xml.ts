@@ -15,6 +15,7 @@
 import type {AnnotationRecord, GLAnnotationModel, PresetRecord} from "../types";
 import {Shape} from "../types";
 import {normalizeColor} from "../presets";
+import {KINDS, shapeFromOutline} from "../kinds";
 import type {DecodeResult} from "./native";
 
 const MAX_ANNOTATIONS = 5_000_000;
@@ -51,7 +52,9 @@ export function encodeAsapXml(model: GLAnnotationModel, options: {exportsObjects
             // Text has no outline; everything else is written as its first ring.
             const ring = rec.type === Shape.TEXT ? undefined : rec.rings[0];
             if (!ring || ring.length < 2) return;
-            out.push(`<Annotation Name="Annotation ${i}" Type="Polygon" PartOfGroup="${escapeXml(rec.presetId || "None")}">`, "<Coordinates>");
+            // ASAP has a rectangle but no ellipse: that one stays a polygon outside xOpat.
+            const type = rec.type === Shape.RECT ? "Rectangle" : "Polygon";
+            out.push(`<Annotation Name="Annotation ${i}" Type="${type}" PartOfGroup="${escapeXml(rec.presetId || "None")}">`, "<Coordinates>");
             for (let k = 0, n = 0; k + 1 < ring.length; k += 2, n++) {
                 out.push(`<Coordinate Order="${n}" X="${ring[k]}" Y="${ring[k + 1]}"/>`);
             }
@@ -123,7 +126,8 @@ export function decodeAsapXml(data: unknown): DecodeResult {
         const group = a.PartOfGroup && a.PartOfGroup !== "None" ? a.PartOfGroup.slice(0, 256) : "";
         // ASAP's own types: a dot is a point, anything with fewer than three corners is a line.
         const type = points.length === 1 ? Shape.POINT : points.length === 2 || /line|spline/i.test(a.Type ?? "") ? Shape.POLYLINE : Shape.POLYGON;
-        const rec: AnnotationRecord = {type, presetId: group, rings: [ring]};
+        const rect = /^rectangle$/i.test(a.Type ?? "") ? shapeFromOutline(KINDS.get(Shape.RECT)!, [ring]) : null;
+        const rec: AnnotationRecord = rect ? {...rect, presetId: group} : {type, presetId: group, rings: [ring]};
         if (type === Shape.POINT) rec.params = {x: ring[0], y: ring[1]};
         result.objects.push(rec);
         const color = normalizeColor(a.Color);

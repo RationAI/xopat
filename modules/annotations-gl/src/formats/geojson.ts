@@ -9,7 +9,7 @@ import {normalizeRecord, sanitizeComments, zRangeOfPlane} from "../records";
 import {isFiniteRing} from "../geometry";
 import type {AnnotationRecord, GLAnnotationModel, LayerRecord, PresetRecord, ShapeCode} from "../types";
 import {Shape} from "../types";
-import {KINDS} from "../kinds";
+import {KINDS, shapeFromOutline} from "../kinds";
 import type {DecodeResult} from "./native";
 import {PROPS} from "../props";
 
@@ -273,8 +273,9 @@ export function decodeGeoJSON(data: unknown): DecodeResult {
                     }
                 }
                 if (bad || !rings.length) { out.skipped++; break; }
-                if (declared === Shape.RECT && xp) push({...common, type: Shape.RECT, rings, params: xp});
-                else if (declared === Shape.ELLIPSE && xp) push({...common, type: Shape.ELLIPSE, rings, params: xp});
+                // A rect or ellipse stays one even when the file lost its parameters or another tool reshaped it.
+                const shape = kind?.builtin ? shapeFromOutline(kind, rings, xp) : null;
+                if (shape) push({...common, ...shape});
                 else if (rings.length === 1) push({...common, type: Shape.POLYGON, rings});
                 else push({...common, type: Shape.MULTIPOLYGON, rings});
                 break;

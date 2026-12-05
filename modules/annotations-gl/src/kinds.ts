@@ -17,8 +17,8 @@ import type {AnnotationRecord, EllipseParams, RectParams, TextParams} from "./ty
 import {Shape} from "./types";
 import type {Ring} from "./geometry";
 import {
-    areaEvenOdd, dedupeRing, distToRingSq, ellipseRing, isFiniteRing, pointInRing, pointInRingsEvenOdd, rectRing,
-    ringLength, textRing, translateRing, vertexAngle,
+    areaEvenOdd, boundsOfRings, dedupeRing, distToRingSq, ellipseFromRing, ellipseRing, isFiniteRing, outlineDeviation,
+    pointInRing, pointInRingsEvenOdd, rectFromRing, rectRing, ringLength, textRing, translateRing, vertexAngle,
 } from "./geometry";
 
 /** `area`: closed rings with a fill. `path`: open stroke. `marker`: a screen-constant dot. `text` is built-in only. */
@@ -70,6 +70,12 @@ export interface ShapeKind {
     insertable?: boolean;
     /** Validate untrusted input and derive the rings. Return null to reject. */
     normalize?(rec: KindRecord): KindGeometry | null;
+    /**
+     * Parameters read back from an outline, for a format that stores this kind
+     * only as its outline plus a hint naming the kind. Any guess will do: it is
+     * kept only when its outline matches the stored one (see `shapeFromOutline`).
+     */
+    fit?(rings: Ring[]): Record<string, number> | null;
     /** Extra stroke segments `[x0,y0,x1,y1, …]` in image pixels (arrow head, angle arc). */
     segments?(rings: ArrayLike<number>[]): number[];
     handles?(rec: AnnotationRecord): KindHandle[];
@@ -163,6 +169,29 @@ export function normalizeKind(k: ShapeKind, rec: KindRecord): KindGeometry | nul
     if (k.paramLayout?.length || k.base === "text") return null;
     const rings = normalizeRings(rec, {closed: k.base === "area", multi: !!k.multiRing, min: minVerticesOf(k)});
     return rings ? {rings} : null;
+}
+
+/**
+ * A parametric kind (rect, ellipse, ...) recovered from the outline a format
+ * stored, or null when the outline is not that shape: the caller then keeps the
+ * plain geometry. Stored parameters win while they still describe the outline;
+ * once another tool reshaped it the outline wins, refitted when it still is that
+ * shape. A plain polygon is never turned into a shape without the hint.
+ */
+export function shapeFromOutline(k: RegisteredKind, rings: Ring[], params?: unknown): KindRecord | null {
+    if (!k.paramLayout?.length || rings.length !== 1 || rings[0].length < 6) return null;
+    const outline = dedupeRing(rings[0], true);
+    const b = boundsOfRings([outline]);
+    // Tolerant enough for a coarse sampling of a curve, far below any real reshape.
+    const tol = Math.max(1, 0.02 * Math.hypot(b.maxX - b.minX, b.maxY - b.minY));
+    for (const p of [params, k.fit?.([outline])]) {
+        if (!p || typeof p !== "object") continue;
+        const g = normalizeKind(k, {type: k.code, rings: [], params: p as any});
+        if (g?.params && g.rings.length === 1 && outlineDeviation(g.rings[0], outline) <= tol) {
+            return {type: k.code, rings: g.rings.map(r => Array.from(r)), params: paramsOfKind(k, g.params) as any};
+        }
+    }
+    return null;
 }
 
 export function paramsOfKind(k: ShapeKind, q: ArrayLike<number>): Record<string, number> | undefined {
@@ -391,6 +420,7 @@ const BUILTIN: [number, ShapeKind][] = [
     [Shape.POLYLINE, {id: "polyline", base: "path", icon: "ph-line-segments"}],
     [Shape.RECT, {
         id: "rect", base: "area", icon: "ph-rectangle", paramLayout: ["x", "y", "w", "h", "angle"],
+        fit: rings => rectFromRing(rings[0]) as any,
         normalize(rec) {
             const p: any = rec.params;
             if (!p || !fin(p.x) || !fin(p.y) || !fin(p.w) || !fin(p.h)) return null;
@@ -430,6 +460,7 @@ const BUILTIN: [number, ShapeKind][] = [
     }],
     [Shape.ELLIPSE, {
         id: "ellipse", base: "area", icon: "ph-circle", paramLayout: ["cx", "cy", "rx", "ry", "angle"],
+        fit: rings => ellipseFromRing(rings[0]) as any,
         normalize(rec) {
             const p: any = rec.params;
             if (!p || !fin(p.cx) || !fin(p.cy) || !fin(p.rx) || !fin(p.ry)) return null;

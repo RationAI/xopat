@@ -359,13 +359,28 @@ export interface VisualizationDataSourceInfo {
      * visualization it has selected. The list itself covers the WHOLE session — every viewer.
      */
     inActiveViewer: boolean;
-    role: "background" | "overlay" | "unbound";
+    /**
+     * `"region"` = not a source of its own: one region of a virtually split background (the
+     * `regionOf` entry cropped to region `regionIndex` of `application.getGlobalInfo()`'s
+     * `virtualization.regions`).
+     */
+    role: "background" | "overlay" | "unbound" | "region";
     /**
      * Whether the source is currently present in the viewer's world. Only a loaded source can
      * be measured: `probeData` on an unloaded one throws.
      */
     loaded: boolean;
+    /** First of `worldIndices`. */
     worldIndex: number | null;
+    /**
+     * Every world item showing this source. Several when an overlaid split draws it once per
+     * region; a split background lists its regions' items.
+     */
+    worldIndices: number[];
+    /** For `role: "region"`: the `dataReference` of the split background it is cut from. */
+    regionOf?: number | null;
+    /** For `role: "region"`: index into the split's regions, when it could be matched. */
+    regionIndex?: number | null;
     width: number | null;
     height: number | null;
     /** Whatever the tile source publishes about itself (channels, µm/px, vendor fields). */

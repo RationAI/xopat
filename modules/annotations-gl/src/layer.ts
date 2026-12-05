@@ -37,7 +37,7 @@ import type {ChangeSource, GuardRegistry} from "./guards";
 import type {AnnotationSync} from "./sync";
 import {Extra, NO_REGION} from "./gl/renderer";
 import type {ViewPass} from "./gl/renderer";
-import {attributeBox, isSplit, regionViewsOf, splitParentOf, viewAt, viewMatrix} from "./region-views";
+import {attributeBox, hasCoreFrames, isSplit, regionViewsOf, splitParentOf, viewAt, viewMatrix} from "./region-views";
 import type {RegionView} from "./region-views";
 import {Z_ALL} from "./store";
 import {Suppress, isWithheld, planDensity} from "./density";
@@ -280,6 +280,8 @@ export class GLAnnotationLayer implements AnnotationLayer {
     private _tracker: any = null;
     private readonly _handlers: [string, (e: any) => void][] = [];
     private _lastView: ScreenView | null = null;
+    /** Coordinate warnings already logged (once per layer each). */
+    private _viewWarned = {fallback: false, none: false};
     /** What annotations are seen through: one view, or one per region of a split slide (`region-views.ts`). */
     private _views: RegionView[] = [];
     private _viewsKey = "";
@@ -516,7 +518,8 @@ export class GLAnnotationLayer implements AnnotationLayer {
             this._pressed = !!p && this._tool.onPress(p, e);
             // A tool that holds the slide still does so for the whole gesture,
             // whether or not it has a use for this particular press.
-            this._gestureHeld = this._pressed || this._navLocked();
+            // An unmappable press (no view yet) leaves the slide to the viewer.
+            this._gestureHeld = !!p && (this._pressed || this._navLocked());
             if (this._gestureHeld) e.preventDefaultAction = true;
         }, GESTURE_GATE_PRIORITY);
         this._on("canvas-drag", e => {
@@ -550,15 +553,16 @@ export class GLAnnotationLayer implements AnnotationLayer {
         });
         this._on("canvas-click", e => {
             if (!this._enabled()) return;
-            if (this._pillClick(e)) { e.preventDefaultAction = true; return; }
+            const pos = this._clickPos(e);
+            if (this._pillClick(e, pos)) { e.preventDefaultAction = true; return; }
             if (this._navHeld) return;
             const locked = this._navLocked();
             if (locked) e.preventDefaultAction = true;
             // With the slide held still there is no pan to tell a click from, so
             // distance alone decides: OSD's `quick` also wants the release within
             // 300 ms, which would drop a slow, careful click on a vertex.
-            if (!(locked && this._pressAt ? !this._strayed && this._nearPress(e.position) : e.quick)) return;
-            const p = this._toImage(e.position);
+            if (!(locked && this._pressAt ? !this._strayed && this._nearPress(pos) : e.quick)) return;
+            const p = this._toImage(pos);
             if (p && this._tool.onClick(p, e)) e.preventDefaultAction = true;
         }, GESTURE_GATE_PRIORITY);
         this._on("canvas-double-click", e => {
@@ -692,6 +696,10 @@ export class GLAnnotationLayer implements AnnotationLayer {
      * event wiring). A changed set re-attributes annotations to regions.
      */
     private _syncViews() {
+        if (!this._viewWarned.fallback && !hasCoreFrames(this.viewer)) {
+            this._viewWarned.fallback = true;
+            this.host.log("warn", "[annotations-gl] core has no viewer.regionFrames: un-split fallback, split slides unsupported");
+        }
         const views = regionViewsOf(this.viewer);
         const key = views.map(v => v.rect ? `${v.index}:${v.rect.minX},${v.rect.minY},${v.rect.maxX},${v.rect.maxY}` : "-").join("|");
         this._views = views;
@@ -788,10 +796,28 @@ export class GLAnnotationLayer implements AnnotationLayer {
         }
     }
 
+    /**
+     * A `canvas-click` position as raw canvas px. Vendored OSD mirrors it under a
+     * viewport flip before raising the event (press/drag/release it does not),
+     * while view matrices map to raw canvas px. See UPSTREAM.md.
+     */
+    private _clickPos(e: any): {x: number; y: number} | undefined {
+        const pos = e?.position, vp = this.viewer?.viewport;
+        if (!pos || !vp?.getFlip?.()) return pos;
+        return {x: (vp.getContainerSize?.()?.x ?? 0) - pos.x, y: pos.y};
+    }
+
     private _toImage(pos: any): Pt | null {
         if (!this._lastView) this._lastView = this.view();
         this._pickView(pos);
         const v = this._lastView;
+        if (!v && pos && !this._viewWarned.none && this.viewer?.world?.getItemCount?.() > 0) {
+            // A slide is open but nothing maps the canvas to it: say so once instead of
+            // silently dropping every gesture.
+            this._viewWarned.none = true;
+            this.host.log("warn", "[annotations-gl] no region frames, pointer input disabled"
+                + (hasCoreFrames(this.viewer) ? "" : " (core lacks viewer.regionFrames)"));
+        }
         if (!v || !pos) return null;
         const [a, b, c, d, e, f] = v.m;
         const det = a * d - b * c;
@@ -1145,9 +1171,9 @@ export class GLAnnotationLayer implements AnnotationLayer {
         return zoneAt(p.layout, pos.x - p.x) ?? (pos.x - p.x < p.layout.w / 2 ? zones[0] : zones[zones.length - 1]) ?? null;
     }
 
-    private _pillClick(e: any): boolean {
+    private _pillClick(e: any, pos: any = e.position): boolean {
         const p = this._pill;
-        const zone = this._pillZoneAt(e.position);
+        const zone = this._pillZoneAt(pos);
         if (!p || !zone) return false;
         const fn = zone.slot.slot.onClick;
         const rec = fn ? this.get(p.id) : null;
@@ -2511,18 +2537,9 @@ export class GLAnnotationLayer implements AnnotationLayer {
     private _localRegion(region: unknown): {region?: unknown; refIndex?: number} {
         const r = region as {x?: number; y?: number; width?: number; height?: number} | undefined;
         if (!this.split || !r || typeof r !== "object" || !(Number(r.width) > 0) || !(Number(r.height) > 0)) return {};
-        const x = Number(r.x) || 0, y = Number(r.y) || 0, w = Number(r.width), h = Number(r.height);
-        const idx = attributeBox(this.viewer, x, y, x + w, y + h);
-        const view = this._views.find(v => v.index === idx);
-        const rect = view?.rect;
-        if (!view || !rect) return {};
-        const world = this.viewer.world;
-        let refIndex = -1;
-        for (let i = 0, n = world?.getItemCount?.() ?? 0; i < n; i++) if (world.getItemAt(i) === view.ti) { refIndex = i; break; }
-        if (refIndex < 0) return {};
-        let lx = x - rect.minX;
-        if (typeof view.ti.getFlip === "function" && view.ti.getFlip() === true) lx = (rect.maxX - rect.minX) - lx - w;
-        return {region: {x: lx, y: y - rect.minY, width: w, height: h}, refIndex};
+        const x = Number(r.x) || 0, y = Number(r.y) || 0;
+        const target = this.viewer.regionFrames?.renderTarget?.({minX: x, minY: y, maxX: x + Number(r.width), maxY: y + Number(r.height)});
+        return target ?? {};
     }
 
     snap(x: number, y: number, radiusPx = this.host.settings.snapPx): {x: number; y: number; id: number} | null {

@@ -1181,6 +1181,14 @@ interface XOpatUtilities {
      */
     getBackgroundShaderSplitIndex(viewer: OpenSeadragon.Viewer): number;
 
+    /**
+     * Renderer ids of the viewer's background shader layers, in render order.
+     * Prefer this over {@link getBackgroundShaderSplitIndex}: an OVERLAID
+     * virtual split interleaves background and visualization layers per region,
+     * so no single split index separates them.
+     */
+    getBackgroundShaderIds(viewer: OpenSeadragon.Viewer): string[];
+
     toggleVisualizationInspector(enabled?: boolean): boolean;
 
     toggleValueInspector(enabled?: boolean): boolean;
