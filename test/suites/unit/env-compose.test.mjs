@@ -206,7 +206,7 @@ test("a proxy alias with a relative or cleared baseURL is fine @unit", () => {
 /* ---------------------------------------------------- the shipped library */
 
 test("the standalone layers reproduce env/env.default.json exactly @unit", () => {
-    const composed = composeEnv(["base/core", "data/wsi-service", "auth/none", "chat/standalone-optional", "flags/standalone-plugins"], {}).env;
+    const composed = composeEnv(["base/core", "data/wsi-service", "auth/none", "chat/openai", "chat/anthropic", "voice/chat-provider", "flags/standalone-plugins"], {}).env;
     expect(sorted(composed)).toEqual(sorted(readJsonc("env/env.default.json")));
 });
 
@@ -288,15 +288,15 @@ test("artifactPathPrefix admits the paths the bundle template emits @unit", () =
 
 test("storage-persistent enables the module whose namespaces it binds @unit", () => {
     // `storage/persistent-30d` binds and retains `vercel-ai-chat-sdk` namespaces
-    // only, so composing it with `chat/off` configured durability for a disabled
-    // module — the deployment had nothing to restart over.
+    // only, so composing it without a chat provider configured durability for a
+    // module nothing loads — the deployment had nothing to restart over.
     const { env } = composeEnv(["storage-persistent"], {});
     const bound = Object.keys(env.core.server.secure.storage.bindings);
     expect(bound).toContain("vercel-ai-chat-sdk");
     expect(env.modules["vercel-ai-chat-sdk"].enabled).toBe(true);
-    // All three conversational providers register; an unset key resolves to the
-    // "" state (bring-your-own-key), so none of them is a required variable.
-    for (const id of ["chat-anthropic", "chat-openai", "chat-openai-compatible"]) {
+    // Both providers register; an unset key resolves to the "" state
+    // (bring-your-own-key), so neither is a required variable.
+    for (const id of ["chat-anthropic", "chat-openai"]) {
         expect(env.plugins[id].enabled, id).toBe(true);
     }
     expect(composeEnv(["storage-persistent"], {}).layers
@@ -429,10 +429,35 @@ test("a missing ENV file still yields an empty object @unit", () => {
 /* ------------------------------------------------ presets as starting points */
 
 test("a fragment named directly replaces the preset's fragment in its dimension @unit", () => {
-    const result = composeEnv(["default", "chat/byok"], {});
+    const result = composeEnv(["default", "data/tiff-webtiff"], {});
     expect(result.conflicts).toEqual([]);
-    expect(result.replaced).toEqual([{ replaced: "chat/off", by: "chat/byok", preset: "default" }]);
-    expect(result.layers.map((l) => l.id)).not.toContain("chat/off");
+    expect(result.replaced).toEqual([{ replaced: "data/synthetic-dzi", by: "data/tiff-webtiff", preset: "default" }]);
+    expect(result.layers.map((l) => l.id)).not.toContain("data/synthetic-dzi");
+});
+
+test("a preset's own layer replaces what it extends in the same dimension @unit", () => {
+    const result = composeEnv(["annotations-gl-zstack"], {});
+    expect(result.conflicts).toEqual([]);
+    const ids = result.layers.map((l) => l.id);
+    expect(ids).toContain("data/synthetic-zstack");
+    expect(ids).not.toContain("data/synthetic-dzi");
+    expect(ids).toContain("annotations/gl");
+    expect(result.replaced).toContainEqual({ replaced: "data/synthetic-dzi", by: "data/synthetic-zstack", preset: "default" });
+});
+
+test("chat providers stack instead of excluding each other @unit", () => {
+    const { conflicts, env } = composeEnv(["default", "chat/anthropic", "chat/openai", "chat/openai-compatible"], {});
+    expect(conflicts).toEqual([]);
+    for (const id of ["chat-anthropic", "chat-openai", "chat-openai-compatible"]) expect(env.plugins[id].enabled, id).toBe(true);
+});
+
+test("one annotation engine at a time @unit", () => {
+    const { conflicts } = composeEnv(["default", "annotations/fabric", "annotations/gl"], {});
+    expect(conflicts.map((c) => c.kind)).toContain("dimension");
+    // ...and pathology composes over either.
+    for (const engine of ["annotations/fabric", "annotations/gl"]) {
+        expect(composeEnv(["default", engine, "pathology/foundation"], {}).conflicts, engine).toEqual([]);
+    }
 });
 
 test("a replaced fragment leaves no process-env default behind @unit", () => {
@@ -443,7 +468,7 @@ test("a replaced fragment leaves no process-env default behind @unit", () => {
 });
 
 test("two fragments named directly in one dimension still conflict @unit", () => {
-    const { conflicts } = composeEnv(["base/core", "chat/off", "chat/byok"], {});
+    const { conflicts } = composeEnv(["base/core", "data/synthetic-dzi", "data/tiff-webtiff"], {});
     expect(conflicts.map((c) => c.kind)).toContain("dimension");
 });
 
@@ -458,7 +483,7 @@ test("no preset needs an external image server unless it says so @unit", () => {
 /* ----------------------------------------------------- named deployments */
 
 test("--deployment builds the same env a deployments fragment would @unit", () => {
-    const base = ["base/core", "data/synthetic-dzi", "auth/none", "chat/off"];
+    const base = ["base/core", "data/synthetic-dzi", "auth/none"];
     const flagged = composeEnv(base, {
         deployments: { webtiff: ["data/tiff-webtiff"], geotiff: ["data/tiff-geotiff"] },
     });
@@ -480,16 +505,16 @@ test("a default deployment that was never defined is refused @unit", () => {
 /* --------------------------------------------------------- variable report */
 
 test("a variable is reported by who decided its value @unit", () => {
-    const result = composeEnv(["wsi-service", "chat/openai-compatible-cerit"], {});
+    const result = composeEnv(["wsi-service", "chat/openai-compatible"], {});
     const byName = (user) => Object.fromEntries(describeVariables(result, { user }).map((v) => [v.name, v]));
 
     const untouched = byName({});
     expect(untouched.WSI_PORT).toMatchObject({ status: "default", source: "$meta.defaults", value: "8080" });
     expect(untouched.WSI_PORT.layers).toEqual(["data/wsi-service"]);
     expect(untouched.WSI_PORT.description).toBeTruthy();
-    expect(untouched.CERIT_API_KEY).toMatchObject({ status: "unset", required: true });
+    expect(untouched.OPENAI_COMPATIBLE_BASE_URL).toMatchObject({ status: "unset", required: true });
 
-    const configured = byName({ WSI_PORT: "9002", CERIT_API_KEY: "sk-not-a-real-key" });
+    const configured = byName({ WSI_PORT: "9002", OPENAI_COMPATIBLE_API_KEY: "sk-not-a-real-key" });
     expect(configured.WSI_PORT.status).toBe("set");
     // What the user set may be a credential: its value is never echoed.
     expect(JSON.stringify(configured)).not.toContain("sk-not-a-real-key");

@@ -1,6 +1,6 @@
 {
   "$meta": {
-    "description": "Self-hosted MedGemma vision provider — composes alongside any chat/* choice",
+    "description": "Self-hosted MedGemma vision provider (pathology-medgemma) — stacks with any chat/* provider",
     "hint": "Needs a MedGemma endpoint at MEDGEMMA_BASE_URL; a loopback one also needs XOPAT_SSRF_ALLOWED_HOSTS=localhost",
     "env": {
       "MEDGEMMA_API_KEY": "API key for the MedGemma endpoint, when it wants one",
@@ -10,9 +10,9 @@
     "defaults": { "MEDGEMMA_BASE_URL": "http://localhost:11434/v1", "MEDGEMMA_MODEL": "medgemma-4b-it" }
   },
   /**
-   * Deliberately dimensionless: MedGemma answers vision inference, not
-   * conversation, so it stacks with whichever `chat/*` provider is composed
-   * rather than competing for the panel.
+   * Vision inference, not conversation: it stacks with whichever `chat/*`
+   * providers are composed. Pulls `vercel-ai-chat-sdk` through the plugin's own
+   * dependencies.
    *
    * `baseUrl` MUST be an absolute http(s) URL, and there is no SSRF-guard
    * bypass for "trusted" endpoints — a loopback host like the default one is

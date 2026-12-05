@@ -108,7 +108,7 @@ wrong demo. Set \`XOPAT_FIXTURE_BASE\` to fetch from a mirror.
 
 There is also a slide that needs **no** download at all — \`npm run fixtures:synthetic\`
 generates a DeepZoom pyramid from tracked code, which is what makes
-\`npm run up:dev -- synthetic\` the one deployment with zero external dependencies.
+\`npm run up:dev -- default\` the one deployment with zero external dependencies.
 ${unpublished.length ? `
 :::caution Not published yet
 

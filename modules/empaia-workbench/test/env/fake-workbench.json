@@ -6,7 +6,7 @@
  * test before they leave the page.
  */
 {
-  "$base": ["base/core", "auth/none", "chat/off"],
+  "$base": ["base/core", "auth/none"],
   "core": {
     "server": {
       "security": { "frameAncestors": ["http://workbench.test"] },

@@ -204,11 +204,13 @@ function suggestions(selector, presets) {
  *
  * One rule lets a preset be a starting point rather than a sealed unit: a
  * selector given **directly** replaces whatever a preset put in the same
- * dimension. `default chat/byok` is the default deployment with a different
- * assistant — not a conflict between `chat/off` and `chat/byok`. Two direct
- * selectors in one dimension are still two answers to one question, and still
- * conflict. A preset's `override` block is kept as written; it is the preset's
- * own last word and may now refer to a layer that is gone.
+ * dimension. `default data/tiff-webtiff` is the default deployment over other
+ * slides — not a conflict between `data/synthetic-dzi` and `data/tiff-webtiff`.
+ * Two direct selectors in one dimension are still two answers to one question,
+ * and still conflict. The same rule holds along `extends`: a preset's own layer
+ * replaces what its parent put in that dimension. A preset's `override` block
+ * is kept as written; it is the preset's own last word and may now refer to a
+ * layer that is gone.
  *
  * @returns {{layers: Layer[], defaults: object, env: object, unresolvableVars: object[],
  *            replaced: {replaced: string, by: string, preset: string}[]}}
@@ -225,6 +227,8 @@ export function expandSelectors(selectors, opts = {}) {
     const env = {};
     const unresolvableVars = [];
     const seen = new Set();
+    const replaced = [];
+    const isPeer = (l) => l.dimension && l.role !== "base" && l.role !== "override";
 
     const push = (layer) => {
         const existing = byId.get(layer.id);
@@ -269,11 +273,24 @@ export function expandSelectors(selectors, opts = {}) {
         if (seen.has(`preset:${name}`)) throw new Error(`[env-compose] circular preset chain at ${name}`);
         seen.add(`preset:${name}`);
         const preset = presets[name];
+        const inheritedFrom = layers.length;
         for (const parent of asList(preset.extends)) {
             if (!presets[parent]) throw new Error(`[env-compose] preset "${name}" extends unknown preset "${parent}"`);
             addPreset(parent, role);
         }
+        const inherited = layers.slice(inheritedFrom);
+        const ownFrom = layers.length;
         for (const sel of asList(preset.layers)) resolve(sel, role, name);
+        // A preset's own layer replaces what it inherited in the same dimension,
+        // so `extends` is a real starting point: `annotations-gl-zstack` is
+        // `annotations-gl` with another data source, not a restated layer list.
+        for (const own of layers.slice(ownFrom).filter(isPeer)) {
+            for (const old of inherited.filter((l) => isPeer(l) && l.dimension === own.dimension && layers.includes(l))) {
+                layers.splice(layers.indexOf(old), 1);
+                byId.delete(old.id);
+                replaced.push({ replaced: old.id, by: own.id, preset: old.via });
+            }
+        }
         scanProcessEnvValues(preset.env, `preset:${name} env`, unresolvableVars);
         Object.assign(env, preset.env ?? {});
         if (isPlainObject(preset.override) && Object.keys(preset.override).length) {
@@ -323,10 +340,8 @@ export function expandSelectors(selectors, opts = {}) {
     }
 
     // A direct selector replaces a preset's answer in the same dimension.
-    const replaced = [];
-    const peer = (l) => l.dimension && l.role !== "base" && l.role !== "override";
-    for (const direct of layers.filter((l) => peer(l) && !l.via)) {
-        for (const other of layers.filter((l) => peer(l) && l.via && l.dimension === direct.dimension)) {
+    for (const direct of layers.filter((l) => isPeer(l) && !l.via)) {
+        for (const other of layers.filter((l) => isPeer(l) && l.via && l.dimension === direct.dimension)) {
             layers.splice(layers.indexOf(other), 1);
             replaced.push({ replaced: other.id, by: direct.id, preset: other.via });
         }

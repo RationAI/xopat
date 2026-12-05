@@ -1,0 +1,31 @@
+{
+  "$meta": {
+    "description": "pathology-foundation loaded at startup: tissue mask, survey, segmentation — local, no key, no network"
+  },
+  /**
+   * `pathology-foundation` is not a dependency of any annotations UI, so
+   * without this the measurements workspace finds no pathology module and the
+   * tissue-mask action is simply absent. The built-in tissue detector is
+   * dependency-free and nothing leaves the viewer; `drivers` stays empty. A
+   * remote vision driver is `vision/medgemma`.
+   *
+   * It still `requires` the fabric `annotations` module, which the loader pulls
+   * in — so it composes over `annotations/fabric` and `annotations/gl` alike.
+   *
+   * Timeouts are raised over their 6s/15s/20s defaults, which assume a tile
+   * server on the same network. A browser-side decode (`data/tiff-webtiff`: a
+   * 683 MB pyramid read by byte range) is slower on first touch, and too low a
+   * value returns every field as `reason: "unread"` — a latency problem that
+   * looks like an unreadable slide. Harmless with a fast server. Deployment
+   * knobs (static meta), which is why they live here and not in a session.
+   */
+  "modules": {
+    "pathology-foundation": {
+      "enabled": true,
+      "permaLoad": true,
+      "fieldLoadTimeoutMs": 15000,
+      "surveyLoadTimeoutMs": 40000,
+      "renderQueueTimeoutMs": 40000
+    }
+  }
+}

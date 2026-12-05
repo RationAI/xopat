@@ -5,7 +5,7 @@
     "requires": []
   },
   /**
-   * Rides the `chat/openai-server-key` fragment: the transcription request goes to the
+   * Rides the `chat/openai` fragment: the transcription request goes to the
    * managed chat-openai provider (server-held key), so this layer holds no secret.
    *
    * Two prompt gates open here, and BOTH default to 0 = no prompt at all:

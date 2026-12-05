@@ -1,0 +1,43 @@
+{
+  "$meta": {
+    "description": "Anthropic chat provider — operator key from ANTHROPIC_API_KEY, or bring-your-own-key when unset",
+    "env": {
+      "ANTHROPIC_API_KEY": "Anthropic API key held by the server; unset = each user enters their own"
+    }
+  },
+  /**
+   * One provider, nothing else. Dimensionless on purpose: chat providers STACK
+   * (`chat/anthropic chat/openai` registers both), and none of them switches
+   * another off — a fragment only states what it turns on.
+   *
+   * `apiKey` is three-state (`plugins/chat-anthropic/server.json`): a string is
+   * the operator's key, `""` means "a key is required but none is configured"
+   * (the panel shows the bring-your-own-key hint), `false` declares the endpoint
+   * keyless. An UNSET `<% VAR %>` resolves to `""`, so this fragment composes for
+   * anyone and degrades to BYOK — hence no `requires`. NEVER put a placeholder
+   * *string* here: it is indistinguishable from a real key.
+   *
+   * Login: nothing here asks for it. `plugins.chat-anthropic.authMode: "jwt"` +
+   * `authContext: "core"` makes the provider report `requiresLogin`; the
+   * `auth/*` fragment's `rpcVerifiers` entry enforces it.
+   */
+  "core": {
+    "server": {
+      "secure": {
+        "plugins": {
+          "chat-anthropic": {
+            "providerDefaults": {
+              "apiKey": "<% ANTHROPIC_API_KEY %>"
+            }
+          }
+        }
+      }
+    }
+  },
+  "plugins": {
+    "chat-anthropic": { "enabled": true, "permaLoad": true }
+  },
+  "modules": {
+    "vercel-ai-chat-sdk": { "enabled": true }
+  }
+}
