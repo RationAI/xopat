@@ -176,6 +176,118 @@ export function fillSmallHoles(mask: {data: Uint8Array; width: number; bounds: {
     }
 }
 
+type Bounds = {minX: number; minY: number; maxX: number; maxY: number};
+
+/**
+ * One separable pass of a square dilation (`erode` false) or erosion over the
+ * lines of a `lw`×`lh` window. Cells outside the window are empty.
+ */
+function morphPass(a: Uint8Array, lw: number, lh: number, r: number, horizontal: boolean, erode: boolean): Uint8Array {
+    const out = new Uint8Array(a.length);
+    const len = horizontal ? lw : lh, lines = horizontal ? lh : lw;
+    const prefix = new Int32Array(len + 1);
+    for (let line = 0; line < lines; line++) {
+        const at = (i: number) => horizontal ? line * lw + i : i * lw + line;
+        for (let i = 0; i < len; i++) prefix[i + 1] = prefix[i] + a[at(i)];
+        for (let i = 0; i < len; i++) {
+            const lo = i - r, hi = i + r;
+            const sum = prefix[Math.min(len - 1, hi) + 1] - prefix[Math.max(0, lo)];
+            out[at(i)] = erode ? (lo >= 0 && hi < len && sum === 2 * r + 1 ? 1 : 0) : (sum > 0 ? 1 : 0);
+        }
+    }
+    return out;
+}
+
+/**
+ * Morphological closing (dilate, then erode) with a (2r+1)² square: fills gaps
+ * and notches up to 2r cells wide, so the many small fills of one wand stroke
+ * over textured tissue become one region. Computed in a window padded by r
+ * around the bounds — past the frame edge too, so a shape the view cuts keeps
+ * its edge and nothing grows into the border. Returns a new mask; the input is
+ * left alone (it is still the "visited" set of the fills to come).
+ */
+export function closeMask(mask: {data: Uint8Array; width: number; height: number; bounds: Bounds}, radius: number): Region {
+    const {data, width: w, height: h, bounds: b} = mask;
+    const r = Math.max(0, Math.floor(radius));
+    const x0 = b.minX - r, y0 = b.minY - r;
+    const lw = b.maxX - b.minX + 1 + 2 * r, lh = b.maxY - b.minY + 1 + 2 * r;
+    let a = new Uint8Array(lw * lh);
+    for (let y = b.minY; y <= b.maxY; y++) {
+        for (let x = b.minX; x <= b.maxX; x++) if (data[y * w + x]) a[(y - y0) * lw + x - x0] = 1;
+    }
+    if (r > 0) {
+        a = morphPass(a, lw, lh, r, true, false);
+        a = morphPass(a, lw, lh, r, false, false);
+        a = morphPass(a, lw, lh, r, true, true);
+        a = morphPass(a, lw, lh, r, false, true);
+    }
+    const out = new Uint8Array(w * h);
+    let minX = w, minY = h, maxX = -1, maxY = -1;
+    for (let y = Math.max(0, y0); y < Math.min(h, y0 + lh); y++) {
+        for (let x = Math.max(0, x0); x < Math.min(w, x0 + lw); x++) {
+            if (!a[(y - y0) * lw + x - x0]) continue;
+            out[y * w + x] = 1;
+            if (x < minX) minX = x;
+            if (x > maxX) maxX = x;
+            if (y < minY) minY = y;
+            if (y > maxY) maxY = y;
+        }
+    }
+    return {data: out, bounds: maxX < 0 ? null : {minX, minY, maxX, maxY}};
+}
+
+/**
+ * The largest 4-connected component of a mask, as a new mask with its bounds
+ * and area; null when the mask is empty. Pieces touching only by a corner are
+ * separate: the outline tracer would make separate rings of them anyway.
+ */
+export function largestComponent(mask: {data: Uint8Array; width: number; bounds: Bounds | null}): (Region & {area: number}) | null {
+    const {data, width: w, bounds: b} = mask;
+    if (!b) return null;
+    const bw = b.maxX - b.minX + 1, bh = b.maxY - b.minY + 1;
+    const label = new Int32Array(bw * bh);
+    const stack = new Int32Array(bw * bh);
+    let best = 0, bestArea = 0, next = 0;
+    for (let start = 0; start < bw * bh; start++) {
+        const sx0 = start % bw;
+        if (label[start] || !data[((start - sx0) / bw + b.minY) * w + sx0 + b.minX]) continue;
+        const id = ++next;
+        let top = 0, area = 0;
+        stack[top++] = start;
+        label[start] = id;
+        while (top > 0) {
+            const k = stack[--top];
+            area++;
+            const x = k % bw, y = (k - x) / bw;
+            for (let d = 0; d < 4; d++) {
+                const nx = x + (d === 0 ? 1 : d === 1 ? -1 : 0), ny = y + (d === 2 ? 1 : d === 3 ? -1 : 0);
+                if (nx < 0 || ny < 0 || nx >= bw || ny >= bh) continue;
+                const nk = ny * bw + nx;
+                if (label[nk] || !data[(ny + b.minY) * w + nx + b.minX]) continue;
+                label[nk] = id;
+                stack[top++] = nk;
+            }
+        }
+        if (area > bestArea) {
+            best = id;
+            bestArea = area;
+        }
+    }
+    if (!best) return null;
+    const out = new Uint8Array(data.length);
+    let minX = Infinity, minY = Infinity, maxX = -1, maxY = -1;
+    for (let k = 0; k < bw * bh; k++) {
+        if (label[k] !== best) continue;
+        const x = k % bw, y = (k - x) / bw, gx = x + b.minX, gy = y + b.minY;
+        out[gy * w + gx] = 1;
+        if (gx < minX) minX = gx;
+        if (gx > maxX) maxX = gx;
+        if (gy < minY) minY = gy;
+        if (gy > maxY) maxY = gy;
+    }
+    return {data: out, bounds: {minX, minY, maxX, maxY}, area: bestArea};
+}
+
 /** Cells of a frame whose alpha is above `threshold`, with their bounds (null when none). */
 export function alphaMask(image: Frame, threshold = 10): Region {
     const {data, width: w, height: h} = image;

@@ -19,6 +19,7 @@ import {applyGeometry, flagsOf, geometryOf, insertRecord, normalizeRecord, recor
 import {PROPS} from "./props";
 import {maskToRings} from "./brush";
 import {brushEngine, splitIslands} from "./brush-engine";
+import {areaEvenOdd} from "./geometry";
 import type {BrushSession} from "./brush-engine";
 import type {Mask} from "./brush";
 import type {AnnotationFilterSpec, FilterSubject} from "./filters";
@@ -214,6 +215,8 @@ type State = Map<number, AnnotationRecord | null>;
 const LABEL_CACHE_LIMIT = 20_000;
 /** How far a release may be from its press and still be a click while the slide is held still. */
 const CLICK_TOLERANCE_PX = 5;
+/** A piece a boolean cuts off smaller than this many screen pixels is a crumb, not an annotation. */
+const MIN_PIECE_CELLS = 16;
 /**
  * Priority of the handlers that decide whether a gesture reaches the viewer.
  * They must run before anything that acts on the answer: the core kinetic-pan
@@ -255,7 +258,7 @@ export class GLAnnotationLayer implements AnnotationLayer {
     private _editing: Map<number, AnnotationRecord> | null = null;
     private _editBefore: Map<number, AnnotationRecord> | null = null;
     /** The brush stroke being painted: its engine session, the record drawn meanwhile, and the points not applied yet. */
-    private _brush: {session: BrushSession; target: number; rec: AnnotationRecord; pending: number[]} | null = null;
+    private _brush: {session: BrushSession; target: number; rec: AnnotationRecord; pending: number[]; cell: number} | null = null;
     /** id → working record shown until the GPU caught up with the committed edit. */
     private readonly _ghosts = new Map<number, AnnotationRecord>();
     /** id → armed (the change has been applied to the store). */
@@ -1826,7 +1829,7 @@ export class GLAnnotationLayer implements AnnotationLayer {
             ? this.beginEdit([target]).get(target)
             : {type: Shape.POLYGON as any, rings: [], presetId: this.host.activePresetId(this._button)} as AnnotationRecord;
         if (!rec) return false;
-        this._brush = {session, target, rec, pending: []};
+        this._brush = {session, target, rec, pending: [], cell};
         return true;
     }
 
@@ -1852,7 +1855,7 @@ export class GLAnnotationLayer implements AnnotationLayer {
             this.requestRender();
             return;
         }
-        this._applyBoolean(b.target, rings);
+        this._applyBoolean(b.target, rings, b.cell);
         this.requestRender();
     }
 
@@ -1891,7 +1894,7 @@ export class GLAnnotationLayer implements AnnotationLayer {
         if (this.host.editingEnabled !== true || !rings.length) return;
         // A new annotation is the shape itself: nothing to combine it with.
         if (target < 0) {
-            if (mode === "add") this._applyBoolean(-1, rings);
+            if (mode === "add") this._applyBoolean(-1, rings, cell);
             return;
         }
         let res: number[][] | null;
@@ -1905,7 +1908,7 @@ export class GLAnnotationLayer implements AnnotationLayer {
             this.host.log("warn", "[annotations-gl] brush needs a 2D canvas");
             return;
         }
-        this._applyBoolean(target, res);
+        this._applyBoolean(target, res, cell);
     }
 
     /**
@@ -1913,10 +1916,16 @@ export class GLAnnotationLayer implements AnnotationLayer {
      * holes, never several islands: when the outcome falls apart, the largest
      * piece stays the annotation and every other piece becomes an annotation of
      * its own, in the same undo step. Nothing left means the annotation is removed.
+     *
+     * Crumbs — pieces under {@link MIN_PIECE_CELLS} cells (`cell`: image size of
+     * one screen pixel) — are dropped instead of becoming annotations: an eraser
+     * or a wand edge leaves slivers nobody meant to draw, and each one would be
+     * an annotation of its own, with its own label and its own save request.
      */
-    private _applyBoolean(target: number, rings: number[][]) {
+    private _applyBoolean(target: number, rings: number[][], cell: number) {
         const shape = (r: number[][]) => ({type: (r.length === 1 ? Shape.POLYGON : Shape.MULTIPOLYGON) as any, rings: r});
-        const parts = splitIslands(rings);
+        const minPiece = MIN_PIECE_CELLS * (cell > 0 ? cell * cell : 1);
+        const parts = splitIslands(rings).filter((p, i) => i === 0 || areaEvenOdd(p) >= minPiece);
         if (target < 0) {
             for (const p of parts) this.create(shape(p));
             return;
@@ -1932,8 +1941,11 @@ export class GLAnnotationLayer implements AnnotationLayer {
             this.replaceGeometry(target, null);
             return;
         }
-        // The pieces cut off share class, layer and properties; identity, comments and stacking stay with the original.
-        const {id: _id, uid: _uid, comments: _comments, order: _order, params: _params, foreign: _foreign, ...shared} = prev;
+        // The pieces cut off share class and layer; identity, comments, stacking and extension
+        // properties stay with the original — props may hold a remote id (a sink's record id),
+        // and a piece carrying it would be saved, updated or deleted as the original.
+        const {id: _id, uid: _uid, comments: _comments, order: _order, params: _params, foreign: _foreign,
+            props: _props, carry: _carry, ...shared} = prev;
         const extra: AnnotationRecord[] = [];
         for (const p of parts.slice(1)) {
             const rec = normalizeRecord({...shared, ...shape(p), id: this.store.allocateId(), created: Date.now()});

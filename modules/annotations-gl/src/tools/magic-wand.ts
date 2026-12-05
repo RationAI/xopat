@@ -5,9 +5,15 @@
  * Nothing is detected while merely hovering. The viewport is read once per
  * view, at CSS-pixel resolution, and a stroke works on that frozen frame; every
  * seed compares against the average colour of its neighbourhood, and a stroke
- * only ever grows its region. The region is then united with — or cut out of —
- * the annotation by the same raster boolean the brush uses, so holes,
- * multipolygons and undo behave exactly as they do for the brush.
+ * only ever grows its region. Before it is used, the region is cleaned: a
+ * closing merges the many small fills a drag over textured tissue makes, small
+ * holes are filled and only the largest piece is kept — one stroke, one
+ * outline, never a cloud of crumbs. That outline is then united with — or cut
+ * out of — the annotation by the same boolean the brush uses, so holes and undo
+ * behave exactly as they do for the brush.
+ *
+ * Everything is measured in frame cells (about one screen pixel), so the result
+ * looks the same at every zoom; finer detail is a matter of zooming in.
  */
 import {Tool, modsOf, wheelAdjusts, wheelDirection} from "../tools";
 import type {Pt, ToolHost} from "../tools";
@@ -15,7 +21,7 @@ import type {ToolDescriptor} from "../tool-registry";
 import type {ScreenView} from "../overlay";
 import {toImage, toScreen} from "../overlay";
 import {isAreaCode} from "../kinds";
-import {fillSmallHoles, growRegion, maskOutlines, seedsAlong} from "./raster";
+import {closeMask, fillSmallHoles, growRegion, largestComponent, maskOutlines, seedsAlong} from "./raster";
 import type {Region} from "./raster";
 
 /** Shared by every viewer: tolerance and source layer are properties of the tool, not of one viewport. */
@@ -39,6 +45,10 @@ export const WAND = {
     /** A fill covering more of the frame than this is a leak, not a region. */
     LEAK_RATIO: 0.6,
     MAX_HOLE_AREA: 400,
+    /** Gaps between fills up to twice this many frame pixels are closed. */
+    CLOSE_RADIUS: 3,
+    /** A cleaned region smaller than this many frame pixels is not a shape. */
+    MIN_AREA: 16,
 };
 
 interface Snapshot {
@@ -208,10 +218,14 @@ export class MagicWandTool extends Tool {
             this.host.notify(this.host.t("tools.wand.noData"));
             return;
         }
-        if (this._grow(stroke, snapshot)) {
-            stroke.grown = true;
+        const grown = this._grow(stroke, snapshot);
+        // A removing stroke that began on empty ground edits the first annotation it reaches.
+        const reached = !stroke.add && stroke.target < 0 && !!stroke.lastPoint
+            && (stroke.target = this._pickTarget(stroke.lastPoint)) >= 0;
+        if (grown || reached) {
+            if (grown) stroke.grown = true;
             const now = performance.now();
-            if (now - stroke.previewAt > 80) {
+            if (reached || now - stroke.previewAt > 80) {
                 stroke.previewAt = now;
                 stroke.preview = this._outlines(stroke, snapshot);
             }
@@ -243,10 +257,25 @@ export class MagicWandTool extends Tool {
         return grown;
     }
 
-    /** The region as image-space rings, through the view the frame was read under. */
-    private _outlines(stroke: Stroke, snap: Snapshot): number[][] {
+    /**
+     * What the stroke has detected, as it will be used: gaps between the fills
+     * closed, only the largest piece, its small holes filled. A copy — the raw
+     * region stays the set the next fills skip. Null when nothing usable is left.
+     */
+    private _cleaned(stroke: Stroke, snap: Snapshot): Region | null {
         const region = stroke.region;
-        if (!region?.bounds) return [];
+        if (!region?.bounds) return null;
+        const closed = closeMask({data: region.data, width: snap.width, height: snap.height, bounds: region.bounds}, WAND.CLOSE_RADIUS);
+        const main = largestComponent({data: closed.data, width: snap.width, bounds: closed.bounds});
+        if (!main || main.area < WAND.MIN_AREA) return null;
+        fillSmallHoles({data: main.data, width: snap.width, bounds: main.bounds!}, WAND.MAX_HOLE_AREA);
+        return main;
+    }
+
+    /** The cleaned region as image-space rings, through the view the frame was read under. */
+    private _outlines(stroke: Stroke, snap: Snapshot): number[][] {
+        const region = this._cleaned(stroke, snap);
+        if (!region) return [];
         const sx = snap.view.cssW / snap.width, sy = snap.view.cssH / snap.height;
         return maskOutlines({w: snap.width, h: snap.height, data: region.data}, (gx, gy) => toImage(snap.view, gx * sx, gy * sy));
     }
@@ -254,12 +283,10 @@ export class MagicWandTool extends Tool {
     private _finish(stroke: Stroke, snap: Snapshot | null) {
         if (this._stroke === stroke) this._stroke = null;
         this.host.requestRender();
-        const region = stroke.region;
-        if (!snap || !region?.bounds) {
+        if (!snap || !stroke.region?.bounds) {
             if (stroke.leaked) this.host.notify(this.host.t("tools.wand.coversViewport"));
             return;
         }
-        fillSmallHoles({data: region.data, width: snap.width, bounds: region.bounds}, WAND.MAX_HOLE_AREA);
         const rings = this._outlines(stroke, snap);
         if (!rings.length) return;
         let target = stroke.target;
@@ -272,15 +299,25 @@ export class MagicWandTool extends Tool {
     draw(ctx: CanvasRenderingContext2D, v: ScreenView): void {
         const s = this._stroke;
         if (!s?.preview.length) return;
-        ctx.save();
-        ctx.beginPath();
-        for (const ring of s.preview) {
-            for (let i = 0; i + 1 < ring.length; i += 2) {
-                const [x, y] = toScreen(v, ring[i], ring[i + 1]);
-                if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+        const trace = (rings: number[][]) => {
+            ctx.beginPath();
+            for (const ring of rings) {
+                for (let i = 0; i + 1 < ring.length; i += 2) {
+                    const [x, y] = toScreen(v, ring[i], ring[i + 1]);
+                    if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+                }
+                ctx.closePath();
             }
-            ctx.closePath();
+        };
+        // Removing shows only what will be taken away: the part inside the annotation it edits.
+        const clip = s.add ? null : (s.target >= 0 ? this.host.recordOf(s.target)?.rings : null);
+        if (!s.add && !clip?.length) return;
+        ctx.save();
+        if (clip) {
+            trace(clip);
+            ctx.clip("evenodd");
         }
+        trace(s.preview);
         ctx.globalAlpha = 0.25;
         ctx.fillStyle = s.add ? this.host.presetColor() : "#ff0000";
         ctx.fill("evenodd");

@@ -57,6 +57,7 @@ const m = await buildFrom("pixel-tools-entry", `
     export {magicWandTool, WAND} from "./tools/magic-wand";
     export {viewportSegmentationTool, segmentFrame, overlayShaderIds} from "./tools/viewport-segmentation";
     export * as raster from "./tools/raster";
+    export {PROPS} from "./props";
 `);
 test.afterAll(() => {
     cleanup();
@@ -194,6 +195,45 @@ test("small closed holes are filled; holes open to the edge or too large are lef
     expect(data[3 * w + 3]).toBe(1);
     expect(data[3 * w + 7]).toBe(0);
     expect(data[0]).toBe(0);
+});
+
+test("closing merges masks a few cells apart, keeps a rectangle as it is and keeps an edge the view cuts", () => {
+    const w = 30, h = 12;
+    const mask = rects => {
+        const data = new Uint8Array(w * h);
+        let minX = w, minY = h, maxX = -1, maxY = -1;
+        for (const [x0, y0, x1, y1] of rects) for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
+            data[y * w + x] = 1;
+            minX = Math.min(minX, x); maxX = Math.max(maxX, x); minY = Math.min(minY, y); maxY = Math.max(maxY, y);
+        }
+        return { data, width: w, height: h, bounds: { minX, minY, maxX, maxY } };
+    };
+    const count = d => d.reduce((a, v) => a + v, 0);
+    // Two blocks 4 cells apart become one with radius 2; the input is left alone.
+    const two = mask([[2, 2, 10, 10], [14, 2, 22, 10]]);
+    const closed = m.raster.closeMask(two, 2);
+    expect(count(two.data)).toBe(128);
+    expect(closed.data[5 * w + 12]).toBe(1);
+    expect(m.raster.largestComponent({ data: closed.data, width: w, bounds: closed.bounds }).area).toBe(160);
+    // A rectangle is its own closing, also where it touches the frame edge.
+    const edge = mask([[0, 0, 8, 12]]);
+    const same = m.raster.closeMask(edge, 3);
+    expect(count(same.data)).toBe(96);
+    expect(same.bounds).toEqual({ minX: 0, minY: 0, maxX: 7, maxY: 11 });
+});
+
+test("only the largest connected piece of a mask is kept", () => {
+    const w = 20, h = 10;
+    const data = new Uint8Array(w * h);
+    for (let y = 1; y < 7; y++) for (let x = 1; x < 7; x++) data[y * w + x] = 1;   // 36
+    for (let y = 1; y < 3; y++) for (let x = 12; x < 14; x++) data[y * w + x] = 1; // 4
+    data[7 * w + 7] = 1;                                                           // corner only: separate
+    const main = m.raster.largestComponent({ data, width: w, bounds: { minX: 1, minY: 1, maxX: 13, maxY: 7 } });
+    expect(main.area).toBe(36);
+    expect(main.bounds).toEqual({ minX: 1, minY: 1, maxX: 6, maxY: 6 });
+    expect(main.data[1 * w + 12]).toBe(0);
+    expect(main.data[7 * w + 7]).toBe(0);
+    expect(m.raster.largestComponent({ data: new Uint8Array(w * h), width: w, bounds: null })).toBeNull();
 });
 
 test("a mask's outlines come back in image space through the given mapping, holes included", () => {
@@ -371,6 +411,29 @@ test("magic wand: a drag unions what its seeds reach, and the frame is read only
     fire("canvas-release", 150, 80);
     await settle();
     expect(reads).toHaveLength(1);
+});
+
+test("magic wand: a drag over speckled tissue makes one annotation, not one per speck", async () => {
+    const { layer, fire } = makeLayer();
+    // Red specks 8 px wide with 3 px white gaps: every seed fills one speck on its own.
+    const specks = [];
+    for (let y = 20; y < 64; y += 11) for (let x = 20; x < 108; x += 11) specks.push([x, y, x + 8, y + 8, RED]);
+    specks.push([150, 20, 160, 30, RED]); // far away, reached by the drag's end only
+    frameFor = () => frame(200, 100, WHITE, specks);
+    layer.setTool("magic-wand");
+    fire("canvas-press", 24, 24);
+    // Through the speck centres, row by row.
+    for (let row = 0; row < 4; row++) {
+        for (let col = 0; col < 8; col++) fire("canvas-drag", 24 + 11 * (row % 2 ? 7 - col : col), 24 + 11 * row);
+    }
+    fire("canvas-drag", 155, 25);
+    fire("canvas-release", 155, 25);
+    await settle(400);
+    expect(layer.tool.busy).toBe(false);
+    expect(layer.count).toBe(1);
+    const id = layer.find().ids[0];
+    expect(layer.bbox(id)).toEqual({ minX: 20, minY: 20, maxX: 105, maxY: 61 });
+    expect(layer.get(id).rings.length).toBe(1);
 });
 
 test("magic wand: a tolerance that floods the view adds nothing and says so; without layers it says that", async () => {
@@ -626,6 +689,26 @@ test("erasing everything removes the annotation; erasing a middle leaves one out
     fire("canvas-release", 50, 40);
     await settle(10);
     expect(layer.count).toBe(0);
+});
+
+test("a boolean drops crumbs it cuts off, and a piece cut off never takes the original's properties", async () => {
+    m.PROPS.register("pixel-tools-test", { remoteId: "string" });
+    const { layer, ids } = await withSquares(SQUARE);
+    layer.setProps(ids[0], { remoteId: "server-1" });
+    const slot = () => layer.store.slotOf(ids[0]);
+    // A band at x 4..8: the 4 px piece left of it is under 16 cells of 4 px — dropped.
+    layer.combine(slot(), [[4, -1, 8, -1, 8, 41, 4, 41]], "remove", 4);
+    await settle(10);
+    expect(layer.count).toBe(1);
+    expect(layer.bbox(ids[0]).minX).toBeGreaterThanOrEqual(8);
+    // At one image pixel per cell the same kind of cut leaves a real piece: a new annotation, without the remote id.
+    layer.combine(slot(), [[40, -1, 44, -1, 44, 41, 40, 41]], "remove", 1);
+    await settle(10);
+    expect(layer.count).toBe(2);
+    const cut = layer.find().ids.find(id => id !== ids[0]);
+    expect(layer.get(ids[0]).props?.remoteId).toBe("server-1");
+    expect(layer.get(cut).props?.remoteId).toBeUndefined();
+    expect(layer.get(cut).presetId).toBe(layer.get(ids[0]).presetId);
 });
 
 test("combining a shape far from its target does not make an island either", async () => {

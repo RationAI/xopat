@@ -124,7 +124,7 @@ Everything in `plugins/annotations` has a counterpart here unless listed below.
   `button` (code in a descriptor) are not rendered.
 - *Filters*: annotation ids are typed in, not picked from a list of every id; layer and group
   filters are added.
-- *Magic wand*: the detected outline is smoothed by simplification rather than a border blur.
+- *Magic wand*: gaps between fills are closed and only the largest piece is kept — one stroke, one outline — smoothed by simplification rather than a border blur.
 - *Mode keys* keep their letters (Q select; hold W draw, E/R brush, Z correct, T wand, U segment,
   F fixed area) and are remappable in the Keymap panel.
 

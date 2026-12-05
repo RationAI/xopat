@@ -48,11 +48,29 @@ export const BRUSH_ENGINES: Record<BrushEngineId, BrushEngine> = {vector: vector
  * first. More than one means the rings describe several islands.
  */
 export function splitIslands(rings: number[][]): number[][][] {
-    const usable = rings.filter(r => r.length >= 6);
+    const usable = rings.filter(hasThreeVertices);
     if (usable.length < 2) return usable.length ? [usable] : [];
     const parts = groupEvenOdd(usable).map(g => [usable[g.outer], ...g.holes.map(h => usable[h])]);
     if (parts.length < 2) return parts;
     return parts.map(p => ({p, a: areaEvenOdd(p)})).sort((x, y) => y.a - x.a).map(x => x.p);
+}
+
+/**
+ * At least three distinct vertices on the whole-pixel grid. A ring below that is a
+ * sliver of sub-pixel noise: nothing to see, and formats that store integer
+ * coordinates (EMPAIA, GeoJSON exports rounded to pixels) would write a
+ * degenerate polygon the receiving side rejects.
+ */
+function hasThreeVertices(r: number[]): boolean {
+    if (r.length < 6) return false;
+    let fx = Math.round(r[0]), fy = Math.round(r[1]), sx = NaN, sy = NaN;
+    for (let i = 2; i + 1 < r.length; i += 2) {
+        const x = Math.round(r[i]), y = Math.round(r[i + 1]);
+        if (x === fx && y === fy) continue;
+        if (Number.isNaN(sx)) { sx = x; sy = y; continue; }
+        if (x !== sx || y !== sy) return true;
+    }
+    return false;
 }
 
 /** The engine of a setting value; anything unknown is the default vector engine. */

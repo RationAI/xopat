@@ -637,7 +637,10 @@ first, else the topmost. Painting on empty ground starts a new annotation whatev
 an erasing stroke pressed beside every shape starts on the first one it reaches. An annotation
 is one outline with holes, never several islands: when an eraser (or `combine`) cuts a shape
 apart, the largest piece stays the annotation and each other piece becomes an annotation of its
-own with the same class, layer and properties, in the same undo step.
+own with the same class and layer, in the same undo step. Custom properties (`props`, `carry`)
+stay with the original only: they may hold a remote record id. Pieces under 16 screen pixels
+(`cell`²) are crumbs and are dropped, as are rings with fewer than three distinct whole-pixel
+vertices.
 
 Two engines do the adding and cutting (`src/brush-engine.ts`), chosen by the `brushEngine`
 setting in `include.json` / the deployment ENV:
@@ -771,8 +774,11 @@ more than `densityCoverage` (0.35) of it — about 440 dots or 45 markers per
 - DICOM SR and EMPAIA formats reach this module through `registerNativeFormat`.
   The bridge was tested with a stand-in codec; neither real SR files nor a
   Workbench session were run through it.
-- The magic wand smooths its outline by simplification, where the fabric module
-  blurs the mask border first: outlines of the same region differ slightly.
+- The magic wand closes the gaps between its fills (a 3-cell morphological closing), keeps
+  only the largest piece and smooths by simplification, where the fabric module blurs the
+  mask border and keeps every island in one multipolygon: outlines of the same region differ
+  slightly, and one stroke is always one outline. A removing stroke previews only the part
+  inside the annotation it edits.
 - A right-button drag reaches a tool through the layer's own pointer tracker
   (the viewer raises no drag for that button).
 - Value pills are drawn only while at most `labelMaxCount` labelled annotations
