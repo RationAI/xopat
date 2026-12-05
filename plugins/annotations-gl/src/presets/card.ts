@@ -56,7 +56,8 @@ export class PresetCard extends (UI.BaseComponent as any) {
         (this as any).classMap = {base: options.expanded ? ROW_SELECTED : ROW_BASE};
     }
 
-    get id(): string { return this.o.preset.presetID; }
+    /** Not `id`: BaseComponent owns that field (the DOM id) and assigns it. */
+    get presetId(): string { return this.o.preset.presetID; }
 
     setExpanded(on: boolean) {
         this._expanded = on;
@@ -73,7 +74,7 @@ export class PresetCard extends (UI.BaseComponent as any) {
 
     create(): HTMLElement {
         if (this.root) return this.root;
-        const row: HTMLElement = div({...(this as any).commonProperties, "data-preset-id": this.id});
+        const row: HTMLElement = div({...(this as any).commonProperties, "data-preset-id": this.presetId});
         row.append(this._head(), this._body());
         this.root = row;
         return row;
