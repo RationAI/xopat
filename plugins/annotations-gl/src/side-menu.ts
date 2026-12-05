@@ -20,6 +20,7 @@ interface ViewerUI {
     classList: HTMLElement;
     panelHost: HTMLElement;
     panel: ViewerPanel | null;
+    section: {node: HTMLElement; destroy(): void} | null;
 }
 
 export interface SideMenuOptions {
@@ -27,6 +28,8 @@ export interface SideMenuOptions {
     openSettings(): void;
     /** Builds the per-viewer panel under the classes; null for none. */
     panel?(viewer: any): ViewerPanel | null;
+    /** A section between the classes and the panel (regions of interest); null for none. */
+    section?(viewer: any): {node: HTMLElement; destroy(): void} | null;
 }
 
 /**
@@ -71,7 +74,8 @@ export class SideMenu {
         const panelHost: HTMLElement = div({class: "flex-1 min-h-0 mt-2"});
         if (panel) panelHost.append(panel.create());
 
-        const ui: ViewerUI = {viewer, toggle, classes, classList, panelHost, panel};
+        const section = options.section?.(viewer) ?? null;
+        const ui: ViewerUI = {viewer, toggle, classes, classList, panelHost, panel, section};
         this._ui.set(viewerId, ui);
         this._paint(ui);
         return {
@@ -81,7 +85,7 @@ export class SideMenu {
             body: div({class: "flex flex-col w-full h-full"},
                 div({class: "flex flex-row items-center justify-between w-full mb-2 px-1"},
                     toggle, h3({class: "text-lg font-bold"}, host.t("menu.title")), div({class: "flex items-center gap-1"}, settings)),
-                classes, panelHost),
+                classes, section?.node ?? null, panelHost),
         };
     }
 
@@ -107,6 +111,7 @@ export class SideMenu {
         if (!ui) return;
         this._ui.delete(viewerId!);
         ui.panel?.destroy();
+        ui.section?.destroy();
     }
 
     private _repaint() {
@@ -123,7 +128,7 @@ export class SideMenu {
         ui.classList.replaceChildren(buildBindList(host, presets, {maxHeight: "132px", empty}));
         // A layer that takes no input reads as such, rather than as controls that do nothing.
         const off = !gl.visible || !gl.interactionEnabled;
-        for (const el of [ui.classes, ui.panelHost]) {
+        for (const el of [ui.classes, ui.panelHost, ...(ui.section ? [ui.section.node] : [])]) {
             el.style.opacity = off ? "0.45" : "";
             el.style.pointerEvents = off ? "none" : "";
             if (off) el.setAttribute("aria-disabled", "true"); else el.removeAttribute("aria-disabled");

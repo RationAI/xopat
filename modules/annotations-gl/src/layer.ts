@@ -24,6 +24,9 @@ import type {BrushSession} from "./brush-engine";
 import type {Mask} from "./brush";
 import type {AnnotationFilterSpec, FilterSubject} from "./filters";
 import {OwnedFilters, compileFilters, normalizeFilters} from "./filters";
+import {RoiIndex, constrainToRois} from "./roi";
+import type {RoiStatsCalibrated, RoiStats} from "./roi";
+import {presetIsRoi} from "./presets";
 import {baseLockState} from "./policies";
 import type {PolicyRegistry} from "./policies";
 import {drawRecord, drawText, toScreen} from "./overlay";
@@ -118,6 +121,11 @@ export interface LayerSettings extends Omit<RenderSettings, RenderTuningKey> {
      * or `"ghost"` (drawn faded, not pickable).
      */
     zOffPlane?: "hide" | "ghost";
+    /**
+     * `"clip"`: while the viewer has regions of interest, new and reshaped
+     * annotations are cut to them (see `roi.ts`). `"off"` (default): no constraint.
+     */
+    roiConstraint?: "off" | "clip";
 }
 
 /** Opacity factor of an off-plane annotation in `"ghost"` mode. */
@@ -127,7 +135,7 @@ const Z_GHOST_ALPHA = 0.25;
 export type LayerEventName = "annotation-create" | "annotation-delete" | "annotation-update"
     | "annotation-selection-changed" | "comments-control-clicked" | "annotation-more-clicked"
     | "annotation-drawn" | "annotation-refused" | "annotation-edit-start" | "annotation-edit-end"
-    | "annotation-hover" | "import" | "annotation-filter-change";
+    | "annotation-hover" | "import" | "annotation-filter-change" | "roi-changed" | "roi-stats";
 
 /**
  * Why a change happened. `user`: a tool gesture, menu or key. `api`: a call on
@@ -206,6 +214,9 @@ export interface LayerHost {
     log(level: "warn" | "error", ...args: any[]): void;
 }
 
+/** Style the module defines for regions of interest (see `index.ts`). */
+export const ROI_STYLE = "annotations-gl.roi";
+
 /** Changes above this many annotations are applied without an undo entry. */
 export const HISTORY_LIMIT = 50_000;
 
@@ -248,6 +259,9 @@ export class GLAnnotationLayer implements AnnotationLayer {
     readonly layers = new LayerRegistry();
     readonly groups = new GroupRegistry();
     readonly chunks: ChunkIndex;
+    /** Regions of interest of this viewer (see `roi.ts`). @internal */
+    readonly roiIndex: RoiIndex;
+    private _roiTimer: any = 0;
     readonly renderer: GLRenderer;
     readonly root: HTMLDivElement;
     private readonly _overlay: HTMLCanvasElement;
@@ -267,6 +281,12 @@ export class GLAnnotationLayer implements AnnotationLayer {
     /** The text annotation being typed into, in place. */
     private _textEdit: {slot: number; id: number; editor: TextEditor} | null = null;
     private _generation = 0;
+    /**
+     * Ids whose create a destination refused for good (and rolled back). The
+     * item never existed there, so nothing may bring it back here: not a later
+     * rollback, not an undo or redo of a step that touched it.
+     */
+    private readonly _lost = new Set<number>();
     private _destroyed = false;
     private _raf = 0;
     private _changeRaf = 0;
@@ -347,6 +367,7 @@ export class GLAnnotationLayer implements AnnotationLayer {
     constructor(private host: LayerHost, readonly viewer: any) {
         const s = host.settings;
         this.chunks = new ChunkIndex(this.store, host.chunkCapacity);
+        this.roiIndex = new RoiIndex(this.store, this.chunks, host.presets);
         this.layers.enabled = host.layersEnabled !== false;
 
         const doc = viewer.canvas.ownerDocument as Document;
@@ -379,6 +400,8 @@ export class GLAnnotationLayer implements AnnotationLayer {
         }));
 
         this._wireStore();
+        this._offs.push(this.roiIndex.on((added, removed) => this._onRoisChanged(added, removed)));
+        this._offs.push(() => this.roiIndex.destroy());
         this._wireViewer();
         this._offPresets = host.presets.on(() => { this._labelCache.clear(); this.requestRender(); });
         this._offs.push(host.labelProviders.on(() => this.invalidateLabels()));
@@ -1433,6 +1456,7 @@ export class GLAnnotationLayer implements AnnotationLayer {
             props: rec.props && Object.keys(rec.props).length ? rec.props : undefined,
             carry: rec.carry && Object.keys(rec.carry).length ? rec.carry : undefined,
             text: rec.type === Shape.TEXT ? String((rec.params as any)?.text ?? "") : undefined,
+            roi: rec.roi ? true : undefined,
         });
     }
 
@@ -1553,19 +1577,23 @@ export class GLAnnotationLayer implements AnnotationLayer {
             sync?.mirror(this, before, after, origin === "history" ? "redo" : "do");
         };
         apply(options.source ?? "api");
+        // Undo/redo leave out annotations whose create was refused meanwhile (`_lost`).
+        const replay = (from: State, to: State, phase: "undo" | "redo") => {
+            if (this._destroyed || gen !== this._generation) return;
+            const prior = this._live(from), next = this._live(to);
+            if (!next.size) return;
+            this._withPrior(prior, () => this._applyState(next, "history"));
+            sync?.mirror(this, prior, next, phase);
+        };
         const history = (globalThis as any).APPLICATION_CONTEXT?.history;
         if (options.history === false || !history?.push || history.isRecordingEnabled === false || after.size > HISTORY_LIMIT) return;
         // `push` runs `forward` once on record: that run is the change already applied above.
         let recorded = false;
         const fwd = () => {
             if (!recorded) { recorded = true; return; }
-            apply("history");
+            replay(before, after, "redo");
         };
-        const back = () => {
-            if (this._destroyed || gen !== this._generation) return;
-            this._withPrior(after, () => this._applyState(before, "history"));
-            sync?.mirror(this, after, before, "undo");
-        };
+        const back = () => replay(after, before, "undo");
         this._record(history.push(fwd, back, {name: this.host.t("history." + name)}));
     }
 
@@ -1583,7 +1611,29 @@ export class GLAnnotationLayer implements AnnotationLayer {
      */
     revertSync(id: number, record: AnnotationRecord | null) {
         if (this._destroyed) return;
+        // Its create was refused: a later refusal's rollback must not resurrect it.
+        if (record && this._lost.has(id)) return;
         this._applyState(new Map([[id, record]]), "history");
+    }
+
+    /**
+     * The destination refused this annotation's create and it was rolled back:
+     * it never existed there. From now on rollbacks and undo/redo leave it out.
+     */
+    markLost(id: number) {
+        this._lost.add(id);
+    }
+
+    /** `state` without the ids in `_lost` (itself when there are none to drop). */
+    private _live(state: State): State {
+        if (!this._lost.size) return state;
+        let out: State | null = null;
+        for (const id of state.keys()) {
+            if (!this._lost.has(id)) continue;
+            out ??= new Map(state);
+            out.delete(id);
+        }
+        return out ?? state;
     }
 
     /**
@@ -1753,7 +1803,7 @@ export class GLAnnotationLayer implements AnnotationLayer {
         const id = this.store.allocateId();
         const user = (globalThis as any).XOpatUser?.instance?.();
         const full = normalizeRecord({
-            ...rec, id, presetId, layerId: layer.id, created: Date.now(), props: o.props,
+            ...rec, id, presetId, layerId: layer.id, created: Date.now(), props: o.props, roi: o.roi === true,
             // Drawn on a focal plane: it belongs to that plane (re-scope with `setZRange`).
             zRange: this._newZRange(),
             author: user?.id ? {id: user.id, name: user.name} : undefined,
@@ -2286,6 +2336,139 @@ export class GLAnnotationLayer implements AnnotationLayer {
 
     private _emitEdit(name: "annotation-edit-start" | "annotation-edit-end", ids: number[], extra: Record<string, unknown> = {}) {
         if (ids.length) this.host.emit(name, {viewer: this.viewer, layer: this, ids, count: ids.length, ...extra});
+    }
+
+    // ================================================================ regions of interest
+
+    /** Runtime ids of this viewer's regions of interest, oldest slot first. */
+    rois(): number[] {
+        return this.roiIndex.slots().map(s => this.store.idOf(s));
+    }
+
+    /** An ROI by its own flag or by its class. */
+    isRoi(id: number): boolean {
+        const s = this.store.slotOf(id);
+        return s >= 0 && this.roiIndex.isRoiSlot(s);
+    }
+
+    /** An ROI because its class has the ROI role (so its own flag cannot take it back). */
+    isRoiByClass(id: number): boolean {
+        const s = this.store.slotOf(id);
+        return s >= 0 && presetIsRoi(this.host.presets.byIndex(this.store.preset[s]));
+    }
+
+    /** Mark annotations as regions of interest, or take the mark back (one undo step). Returns the ids changed. */
+    setRoi(ids: number[], on: boolean, options: MutationOptions = {}): number[] {
+        const targets = ids.filter(id => !!this.get(id)?.roi !== on);
+        if (!targets.length) return [];
+        return this.updateMany(targets, r => {
+            const {roi: _old, ...rest} = r;
+            return on ? {...rest, roi: true} : rest;
+        }, {...options, label: "roi"});
+    }
+
+    /** Ids (not ROIs) whose centroid lies inside the ROI, on a plane the ROI is on. */
+    inRoi(roiId: number, options: {limit?: number} = {}): Uint32Array {
+        const s = this.store.slotOf(roiId);
+        if (s < 0 || !this.roiIndex.has(s)) return new Uint32Array(0);
+        const slots = this.roiIndex.members(s, options.limit ?? Infinity);
+        const out = new Uint32Array(slots.length);
+        for (let i = 0; i < slots.length; i++) out[i] = this.store.idOf(slots[i]);
+        return out;
+    }
+
+    /** ROIs whose outline holds the annotation's centroid. */
+    roiOf(id: number): number[] {
+        const s = this.store.slotOf(id);
+        return s < 0 ? [] : this.roiIndex.roisOf(s).map(r => this.store.idOf(r));
+    }
+
+    /** Counts and areas per class inside ROIs (all of them by default), computed now. */
+    roiStats(ids?: number | number[]): RoiStatsCalibrated[] {
+        const list = ids === undefined ? this.rois() : Array.isArray(ids) ? ids : [ids];
+        const rev = this.dataRevision;
+        const out: RoiStatsCalibrated[] = [];
+        for (const id of list) {
+            const s = this.store.slotOf(id);
+            if (s < 0 || !this.roiIndex.has(s)) continue;
+            const st = this.roiIndex.stats(s, rev);
+            if (st) out.push(this._calibrate(st));
+        }
+        return out;
+    }
+
+    /**
+     * Statistics of one ROI for a display that redraws often (a pill, a panel):
+     * the last result at once, recomputed in the background after the data
+     * changed (event `roi-stats` when fresh numbers are in).
+     */
+    roiSummary(id: number): RoiStatsCalibrated | null {
+        const s = this.store.slotOf(id);
+        if (s < 0 || !this.roiIndex.has(s)) return null;
+        const rev = this.dataRevision;
+        const cached = this.roiIndex.cachedStats(s);
+        if (cached && cached.rev !== rev) {
+            this._scheduleRoiRefresh();
+            return this._calibrate(cached.stats);
+        }
+        const st = this.roiIndex.stats(s, rev);
+        return st ? this._calibrate(st) : null;
+    }
+
+    /** Pixels per metre of the slide, or 0 when it is not calibrated. */
+    private _ppm(): number {
+        const ppm = this.viewer?.scalebar?.pixelsPerMeter;
+        return typeof ppm === "number" && Number.isFinite(ppm) && ppm > 1 ? ppm : 0;
+    }
+
+    private _calibrate(s: RoiStats): RoiStatsCalibrated {
+        const ppm = this._ppm();
+        const um2 = (px: number) => px / (ppm * ppm) * 1e12;
+        const out: RoiStatsCalibrated = {
+            ...s,
+            byPreset: s.byPreset.map(l => ({...l, fraction: s.areaPx > 0 ? l.areaPx / s.areaPx : 0,
+                ...(ppm ? {areaUm2: um2(l.areaPx)} : {})})),
+        };
+        if (ppm) {
+            out.areaUm2 = um2(s.areaPx);
+            out.densityPerMm2 = out.areaUm2 > 0 ? s.total / (out.areaUm2 / 1e6) : 0;
+        }
+        return out;
+    }
+
+    private _scheduleRoiRefresh() {
+        if (this._roiTimer || this._destroyed) return;
+        this._roiTimer = setTimeout(() => {
+            this._roiTimer = 0;
+            if (this._destroyed) return;
+            const rev = this.dataRevision;
+            for (const s of this.roiIndex.slots()) this.roiIndex.stats(s, rev);
+            this.requestRender();
+            this.host.emit("roi-stats", {viewer: this.viewer, layer: this});
+        }, 250);
+    }
+
+    private _onRoisChanged(added: number[], removed: number[]) {
+        if (this.host.styles.indexOf(ROI_STYLE)) {
+            // Another owner's style on the annotation wins; only our own mark is taken back.
+            const mark = added.filter(id => this.styleOf(id) === null);
+            if (mark.length) this.setStyle(mark, ROI_STYLE);
+            const unmark = removed.filter(id => this.styleOf(id) === ROI_STYLE);
+            if (unmark.length) this.setStyle(unmark, null);
+        }
+        this._labelCache.clear();
+        this.requestRender();
+        this.host.emit("roi-changed", {viewer: this.viewer, layer: this, added, removed});
+    }
+
+    /**
+     * What `roiConstraint: "clip"` makes of a record (see `constrainToRois`):
+     * itself, a clipped copy, or null to refuse. ROIs are never constrained.
+     * @internal
+     */
+    constrainToRois(rec: AnnotationRecord): AnnotationRecord | null {
+        if (rec.roi || presetIsRoi(this.host.presets.byId(rec.presetId))) return rec;
+        return constrainToRois(rec, this.roiIndex);
     }
 
     // ================================================================ load / evict / groups
@@ -3555,6 +3738,7 @@ export class GLAnnotationLayer implements AnnotationLayer {
         this.store.batch(() => {
             if (replace) {
                 this._generation++;
+                this._lost.clear();
                 this._ghosts.clear();
                 this._pendingReveal.clear();
                 this.store.clear();
@@ -3577,6 +3761,7 @@ export class GLAnnotationLayer implements AnnotationLayer {
 
     clearAll() {
         this._generation++;
+        this._lost.clear();
         if (this._editing) this.cancelEdit();
         this._tool.cancel();
         this._ghosts.clear();
@@ -3635,6 +3820,7 @@ export class GLAnnotationLayer implements AnnotationLayer {
         this._destroyed = true;
         if (this._raf) cancelAnimationFrame(this._raf);
         if (this._changeRaf) cancelAnimationFrame(this._changeRaf);
+        if (this._roiTimer) clearTimeout(this._roiTimer);
         for (const [name, fn] of this._handlers) this.viewer.removeHandler(name, fn);
         this._tracker?.destroy?.();
         this._offPresets?.();

@@ -135,6 +135,7 @@ export class PresetEditor {
                 onField: (id, field, value) => { presets.updateField(id, field, value); },
                 onMetaAdd: (id, name) => presets.addMeta(id, name),
                 onMetaDelete: (id, key) => presets.removeMeta(id, key),
+                onRoi: (id, on) => presets.setRoi(id, on),
                 onDelete: id => { presets.remove(id); },
             },
         });

@@ -97,6 +97,7 @@ export function decodeNative(data: unknown): DecodeResult {
             private: obj.private === true,
             locked: obj.locked === true,
             readOnly: obj.readOnly === true,
+            roi: obj.roi === true,
             author: obj.author,
             created: obj.created,
             comments: obj.comments,
@@ -186,6 +187,7 @@ export function encodeNativeObject(rec: AnnotationRecord, ctx: EncodeContext): R
     if (rec.private) o.private = true;
     if (rec.locked) o.locked = true;
     if (rec.readOnly) o.readOnly = true;
+    if (rec.roi) o.roi = true;
     if (rec.zRange) o.zRange = [rec.zRange[0], rec.zRange[1]];
     const persisted = PROPS.persisted(rec.props);
     if (persisted) for (const [k, v] of Object.entries(persisted)) if (!(k in o)) o[k] = v;

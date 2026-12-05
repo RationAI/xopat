@@ -6,7 +6,8 @@
  * annotations. Independent of the fabric-based `annotations` module: both can be
  * loaded at once, each keeps its own data, IO bundle and UI. See README.md.
  */
-import {GLAnnotationLayer} from "./layer";
+import {GLAnnotationLayer, ROI_STYLE} from "./layer";
+import {ROI_GUARD_OWNER, roiConstraintGuard} from "./roi";
 import type {LayerEventName, LayerHost, LayerSettings, RenderTuning, RenderTuningKey} from "./layer";
 import type {AnnotationsEngine} from "./api";
 import {PresetRegistry} from "./presets";
@@ -173,6 +174,8 @@ class AnnotationsGLModule extends (XOpatModuleSingleton as any) implements Layer
             commentsEnabled: this.getOption("commentsEnabled", meta("commentsEnabled", true) !== false) !== false,
             // A display preference: annotations of other focal planes hidden, or ghosted.
             zOffPlane: this.getOption("zOffPlane", meta("zOffPlane", "hide")) === "ghost" ? "ghost" : "hide",
+            // A working preference of the user: "draw only inside regions of interest".
+            roiConstraint: this.getOption("roiConstraint", meta("roiConstraint", "off")) === "clip" ? "clip" : "off",
         };
         this.chunkCapacity = clamp(meta("chunkCapacity"), 256, 65536, 2048);
         this.layersEnabled = meta("layers", true) !== false;
@@ -194,6 +197,7 @@ class AnnotationsGLModule extends (XOpatModuleSingleton as any) implements Layer
         // Before the first layer exists: a layer reads `sync` when it commits.
         if (meta("ioEnabled", true) !== false) this._initSync();
         this._wireTools();
+        this._wireRois();
         this._wireVocabulary();
         this.policies.on(() => {
             for (const l of this._layers.values()) l.requestRender();
@@ -559,6 +563,31 @@ class AnnotationsGLModule extends (XOpatModuleSingleton as any) implements Layer
         });
     }
 
+    // ------------------------------------------------------------ regions of interest
+
+    private _roiGuardOff: (() => void) | null = null;
+
+    /** The ROI look, and the "draw only inside ROIs" guard while it is switched on. */
+    private _wireRois() {
+        this.styles.define(ROI_STYLE, {fillOpacity: 0, strokeScale: 1.5, dash: [10, 6]});
+        this._applyRoiGuard();
+    }
+
+    /**
+     * The constraint is a guard like any extension's, registered only while it
+     * is on: with it off, an edit does not pay for it.
+     */
+    private _applyRoiGuard() {
+        const on = this.settings.roiConstraint === "clip";
+        if (on === !!this._roiGuardOff) return;
+        if (!on) {
+            this._roiGuardOff?.();
+            this._roiGuardOff = null;
+            return;
+        }
+        this._roiGuardOff = this.guards.register(ROI_GUARD_OWNER, roiConstraintGuard(() => this.t("messages.roiOutside")));
+    }
+
     // ------------------------------------------------------------ extension: styles, props, guards
 
     /**
@@ -856,6 +885,11 @@ class AnnotationsGLModule extends (XOpatModuleSingleton as any) implements Layer
         if (rest.zOffPlane !== undefined) {
             this.settings.zOffPlane = rest.zOffPlane === "ghost" ? "ghost" : "hide";
             this.setOption("zOffPlane", this.settings.zOffPlane);
+        }
+        if (rest.roiConstraint !== undefined) {
+            this.settings.roiConstraint = rest.roiConstraint === "clip" ? "clip" : "off";
+            this.setOption("roiConstraint", this.settings.roiConstraint);
+            this._applyRoiGuard();
         }
         if (rest.densityMode !== undefined) {
             this.settings.densityMode = densityModeOf(rest.densityMode);
@@ -1406,6 +1440,10 @@ class AnnotationsGLModule extends (XOpatModuleSingleton as any) implements Layer
                 kind: ctx?.meta?.kind, reason: (result as any)?.userMessage ?? (result as any)?.reason, result};
         };
         pipeline.addHandler("io:refused", (e: any) => {
+            if (mine(e?.ctx)) this.raiseEvent("annotation-sync-failed", describe(e.ctx, e.result));
+        });
+        // An update/delete dropped unsent because the create before it was refused.
+        pipeline.addHandler("io:dropped", (e: any) => {
             if (mine(e?.ctx)) this.raiseEvent("annotation-sync-failed", describe(e.ctx, e.result));
         });
         pipeline.addHandler("io:reverted", (e: any) => {

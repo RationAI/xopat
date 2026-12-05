@@ -705,6 +705,48 @@ what all data written before has, so nothing needs migrating.
   its `geometry.plane.z` (one plane: a range keeps its first). A `{type: "plane", values}`
   filter keeps annotations on any of the listed planes.
 
+## Regions of interest
+
+An annotation is a **region of interest** (ROI) when its record says so (`roi: true`,
+persisted) or when its class has the ROI role (`presets.setRoi(id, true)` →
+`meta.role = "roi"`). Any closed shape can be one; the fixed-area tool creates ROIs by
+default (its *Region of interest* option). ROIs are drawn dashed and unfilled (style
+`annotations-gl.roi`; another owner's `setStyle` on the same annotation wins).
+
+```js
+const layer = gl.layerFor(viewer);
+layer.setRoi(ids, true);              // one undo step; `false` takes the flag back
+layer.rois();                         // ids of this viewer's ROIs
+layer.inRoi(roiId);                   // Uint32Array of ids whose centroid lies inside
+layer.roiOf(id);                      // ROIs holding an annotation
+layer.roiStats();                     // [{roiId, areaPx, areaUm2?, total, densityPerMm2?, byPreset: [...]}]
+layer.roiSummary(roiId);              // cached; refreshed in the background (event `roi-stats`)
+gl.updateSettings({roiConstraint: "clip"});   // draw only inside ROIs
+```
+
+- **Membership** is *centroid inside* (area centroid of the outline; the box middle for
+  lines, points, text), even-odd (holes count as outside), on overlapping focal planes. ROIs
+  are regions, never members of another ROI. Hidden or filtered annotations still count.
+- **Areas** are clipped: a member crossing the border contributes only the part inside
+  (Clipper2, `src/clip.ts`); members wholly inside skip the clipper.
+- **Cost.** The ROI set is kept from store events (a full rescan only after a clear or when a
+  class gains or loses the role). A query walks the chunks under the ROI's box; a chunk wholly
+  inside the ROI contributes its members without a per-member test. Statistics are cached per
+  data revision; `roiSummary` never computes in a render path after the first time.
+- **Constraint** (`roiConstraint: "clip"`, a user preference, default `"off"`) is a guard
+  registered only while on: new and reshaped closed shapes are cut to the union of the ROIs on
+  their planes (a cut rectangle or ellipse becomes a polygon, several pieces a multipolygon);
+  lines, points and text must lie inside as they are; anything wholly outside is refused. A
+  viewer with no ROI is not constrained, an ROI itself never is, and a change that leaves the
+  shape alone (class, comment) passes. Like every guard it does not run for load, import or
+  undo.
+- **Events.** `roi-changed` `{viewer, layer, added, removed}`, `roi-stats` `{viewer, layer}`.
+- **Files.** Native writes `roi: true` on the object, GeoJSON in `properties.roi`. QuPath,
+  ASAP and the native bridges (DICOM SR, EMPAIA) drop it; a class role travels with the
+  class (`meta.role`).
+- **Scripting.** `annotationsRead.listRois()`, `roiStats(ref?)`, `listInRoi(ref, page)`;
+  `annotationsWrite.setRoi(refs, value)`, `setRoiConstraint(mode)`. Records carry `roi: true`.
+
 ## Split slides (virtual regions)
 
 When the core shows one slide as cropped regions (`src/VIRTUAL_VIEWPORTS_SPLIT.md`), the
@@ -840,7 +882,8 @@ EMPAIA Annotation Service model. None of it is built.
 - Time / channel scope per annotation (focal planes are done, see *Focal planes*); true 3D
   annotations (volumes) — `zRange` is already an interval for that reason.
 - Zoom range per annotation (`npp_viewing`).
-- Hierarchy: parent ROI ↔ results, nested collections, `find({within: id})`.
+- Hierarchy: nested collections, results tied to the ROI they were computed in. (Counting
+  inside an ROI is done — see *Regions of interest*.)
 - Per-annotation order beyond one render chunk.
 
 **Integration**
@@ -848,7 +891,7 @@ EMPAIA Annotation Service model. None of it is built.
   (reports, training masks, DICOM SEG export, assistant vision). Raster → vector
   from SEG exists in pieces (`applyMask`).
 - `applyMask` that combines with the target (union / subtract) instead of replacing it.
-- Statistics: counts and area per class or group inside a box or ROI.
+- Statistics per group (per class inside an ROI is done — see *Regions of interest*).
 - Deep links: `#xopat-annotation?viewer=…&uid=…` in the `markdown` module.
 - Live collaboration: a `SESSION` provider over record-level operations.
 - A review workflow for AI output (accept / reject) as a reference extension —

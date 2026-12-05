@@ -59,6 +59,9 @@
     "labelMinPx": 24,
     // Default of the "comments on annotations" display toggle.
     "commentsEnabled": true,
+    // Default of "draw only inside regions of interest" (a user preference):
+    // "clip" cuts new and reshaped shapes to the slide's ROIs, "off" does not.
+    "roiConstraint": "off",
     // Annotation layers. Set to false when the destination has nowhere to keep
     // them: no layer is created, no annotation carries a layer id, nothing about
     // layers is read from or written to files and per-record storage, and the

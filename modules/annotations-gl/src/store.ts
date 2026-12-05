@@ -27,6 +27,8 @@ export interface SlotExtra {
     foreign?: {kind: string; params?: Record<string, number | string>};
     props?: Record<string, unknown>;
     carry?: Record<string, unknown>;
+    /** Acts as a region of interest (see `roi.ts`). */
+    roi?: true;
 }
 
 /** Geometry as the store takes it. */

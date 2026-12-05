@@ -103,6 +103,12 @@ export interface AnnotationRecord {
     private?: boolean;
     locked?: boolean;
     readOnly?: boolean;
+    /**
+     * The annotation is a region of interest: annotations are counted in it and,
+     * with `roiConstraint: "clip"`, drawn only inside ROIs. An annotation whose
+     * class has `meta.role = "roi"` is an ROI too (see `roi.ts`).
+     */
+    roi?: boolean;
     author?: CommentAuthor;
     created?: number;
     comments?: AnnotationComment[];

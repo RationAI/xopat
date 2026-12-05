@@ -84,6 +84,7 @@ export function normalizeRecord(raw: unknown): AnnotationRecord | null {
     if (r.private === true) rec.private = true;
     if (r.locked === true) rec.locked = true;
     if (r.readOnly === true) rec.readOnly = true;
+    if (r.roi === true) rec.roi = true;
     const author = sanitizeAuthor(r.author);
     if (author) rec.author = author;
     if (fin(r.created)) rec.created = r.created;
@@ -134,6 +135,7 @@ export function extraOf(rec: AnnotationRecord): SlotExtra {
     if (rec.foreign) e.foreign = rec.foreign;
     if (rec.props && Object.keys(rec.props).length) e.props = rec.props;
     if (rec.carry && Object.keys(rec.carry).length) e.carry = rec.carry;
+    if (rec.roi) e.roi = true;
     if (rec.type === Shape.TEXT && rec.params) e.text = String((rec.params as TextParams).text ?? "");
     return e;
 }
@@ -182,6 +184,7 @@ export function recordOf(store: AnnotationStore, presets: PresetRegistry, layers
     if (f & Flag.PRIVATE) rec.private = true;
     if (f & Flag.LOCKED) rec.locked = true;
     if (f & Flag.READ_ONLY) rec.readOnly = true;
+    if (ex.roi) rec.roi = true;
     if (ex.uid !== undefined) rec.uid = ex.uid;
     if (ex.author) rec.author = {...ex.author};
     if (ex.created !== undefined) rec.created = ex.created;

@@ -78,6 +78,8 @@ export type AnnotationRecord = {
     locked: boolean;
     /** Locked by the system; cannot be unlocked or changed. */
     readOnly: boolean;
+    /** A region of interest (by its own flag or by its class): see `listRois()` / `roiStats()`. */
+    roi?: boolean;
     label?: string | number;
     value?: AnnotationValue;
     meta?: Record<string, AnnotationMetaEntry>;
@@ -91,6 +93,18 @@ export type AnnotationRecord = {
     presetID: string;
     /** @deprecated same as `kind` (fabric-era name). */
     factoryID: AnnotationKind;
+};
+
+/** Statistics of one region of interest. */
+export type AnnotationRoiStats = {
+    roiId: number;
+    areaPx: number;
+    areaUm2?: number;
+    /** Annotations (not ROIs) whose centroid lies in the ROI. */
+    total: number;
+    densityPerMm2?: number;
+    /** Largest count first. `fraction` = share of the ROI's area. */
+    byPreset: { presetId: string; name: string; count: number; areaPx: number; areaUm2?: number; fraction: number }[];
 };
 
 /** All given conditions must hold. */
@@ -309,6 +323,24 @@ export interface AnnotationsReadScriptApi extends ScriptApiObject {
     getShapeKinds(): AnnotationShapeKind[];
 
     /**
+     * Regions of interest of the bound viewer (without geometry). An annotation is
+     * an ROI by its own flag or because its class is an ROI class.
+     */
+    listRois(): AnnotationRecord[];
+
+    /**
+     * Counts and areas per class inside ROIs — every ROI, or one. An annotation is
+     * counted in an ROI when its centroid lies inside; areas are clipped to the ROI.
+     * µm² and density per mm² are absent on an uncalibrated slide.
+     */
+    roiStats(ref?: AnnotationRef): AnnotationRoiStats[];
+
+    /**
+     * Annotations whose centroid lies in an ROI, paged like `list`.
+     */
+    listInRoi(ref: AnnotationRef, options?: AnnotationPageOptions): AnnotationPage;
+
+    /**
      * @deprecated Use `count()`.
      */
     getAnnotationCount(): number;
@@ -426,6 +458,17 @@ export interface AnnotationsWriteScriptApi extends ScriptApiObject {
      * Move annotations to a layer. Returns how many were found.
      */
     moveToLayer(refs: AnnotationRef | AnnotationRef[], layerId: string): Promise<number>;
+
+    /**
+     * Mark annotations as regions of interest (`true`) or take the mark back.
+     * An annotation of an ROI class stays an ROI. Returns how many changed.
+     */
+    setRoi(refs: AnnotationRef | AnnotationRef[], value: boolean): Promise<number>;
+
+    /**
+     * `"clip"`: new and reshaped annotations are cut to the ROIs while the slide has any; `"off"`: no constraint.
+     */
+    setRoiConstraint(mode: "off" | "clip"): "off" | "clip";
 
     /**
      * Set a display property shared by all annotations: `fillOpacity`,

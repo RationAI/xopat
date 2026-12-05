@@ -32,6 +32,8 @@ export interface WireAnnotation {
     private: boolean;
     locked: boolean;
     readOnly: boolean;
+    /** A region of interest (by its own flag or by its class). */
+    roi?: boolean;
     label?: string | number;
     value?: LabelValue;
     meta?: Record<string, MetaEntry>;
@@ -87,7 +89,7 @@ export function geometryFromWire(type: ShapeCode, g: unknown): Pick<AnnotationRe
     return out ? {type, ...out} : null;
 }
 
-export function recordToWire(rec: AnnotationRecord, extra: {bbox?: Bounds | null; value?: LabelValue} = {},
+export function recordToWire(rec: AnnotationRecord, extra: {bbox?: Bounds | null; value?: LabelValue; roi?: boolean} = {},
                              includeGeometry = true): WireAnnotation {
     const out: WireAnnotation = {
         id: rec.id!,
@@ -107,6 +109,7 @@ export function recordToWire(rec: AnnotationRecord, extra: {bbox?: Bounds | null
     if (rec.zRange) out.zRange = [rec.zRange[0], rec.zRange[1]];
     if (includeGeometry) out.geometry = geometryToWire(rec);
     if (extra.bbox) out.bbox = boxToWire(extra.bbox);
+    if (rec.roi || extra.roi) out.roi = true;
     if (rec.label !== undefined) out.label = rec.label;
     if (extra.value) out.value = {text: extra.value.text, source: extra.value.source};
     if (rec.meta) out.meta = rec.meta;

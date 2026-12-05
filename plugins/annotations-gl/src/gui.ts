@@ -15,6 +15,7 @@ import {Measurements} from "./measure/ui";
 import {registerMeasurementScripting} from "./measure/scripting";
 import {tags} from "./env";
 import {installLegacyAliases} from "./legacy-aliases";
+import {RoiController} from "./roi";
 
 export const PLUGIN_ID = "gui_annotations_gl";
 const MODULE_ID = "annotations-gl";
@@ -44,6 +45,7 @@ export class AnnotationsGLGui extends (XOpatPlugin as any) implements Host {
     files!: AnnotationFiles;
     comments!: CommentsWindow;
     measurements!: Measurements;
+    rois!: RoiController;
     /** False when the plugin stood down (the fabric UI is loaded, or the module is missing). */
     mounted = false;
     private readonly _disposers: (() => void)[] = [];
@@ -95,6 +97,8 @@ export class AnnotationsGLGui extends (XOpatPlugin as any) implements Host {
         });
         this.toolbar = new AnnotationToolbar(this, this.presets, () => this.editor.open());
         this.actions = new AnnotationActions(this, this.presets);
+        this.rois = new RoiController(this);
+        this.actions.rois = this.rois;
         registerContextMenu(this, this.actions);
         const focusWithZoom = this.getOption("focusWithZoom") !== false;
         this.sideMenu = new SideMenu(this, this.presets, {
@@ -105,6 +109,7 @@ export class AnnotationsGLGui extends (XOpatPlugin as any) implements Host {
                 // For listeners that follow what the user picks in the list.
                 onPick: (id, event) => this.raiseEvent("history-select", {viewer, id, originalEvent: event}),
             }),
+            section: viewer => this.rois.section(viewer),
         });
         // Before the menu is registered: viewers that are already open get their tab built at once.
         this.mounted = true;

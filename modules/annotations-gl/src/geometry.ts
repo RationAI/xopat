@@ -239,6 +239,24 @@ export function areaEvenOdd(rings: Ring[]): number {
     return Math.max(0, a);
 }
 
+/** Area centroid of a closed ring; the mean of its vertices when it encloses no area (a line, a point). */
+export function ringCentroid(r: Ring): {x: number; y: number} {
+    const n = r.length >> 1;
+    let x = 0, y = 0, a = 0;
+    for (let i = 0, j = n - 1; i < n; j = i++) {
+        const cross = r[j * 2] * r[i * 2 + 1] - r[i * 2] * r[j * 2 + 1];
+        a += cross;
+        x += (r[j * 2] + r[i * 2]) * cross;
+        y += (r[j * 2 + 1] + r[i * 2 + 1]) * cross;
+    }
+    if (Math.abs(a) < 1e-9) {
+        let mx = 0, my = 0;
+        for (let i = 0; i < n; i++) { mx += r[i * 2]; my += r[i * 2 + 1]; }
+        return {x: mx / Math.max(1, n), y: my / Math.max(1, n)};
+    }
+    return {x: x / (3 * a), y: y / (3 * a)};
+}
+
 export function ringLength(r: Ring, closed: boolean): number {
     const n = r.length >> 1;
     let len = 0;

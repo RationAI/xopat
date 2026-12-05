@@ -188,6 +188,14 @@ export class PresetController {
         return ok;
     }
 
+    /** Make a class a region-of-interest class: its annotations count others inside them. */
+    setRoi(id: string, on: boolean): boolean {
+        if (!this.host.presetModify) return false;
+        const ok = this.gl.presets.setRoi(id, on);
+        if (!ok) toast(this.host.t("errors.metaCreateFail", {name: this.host.t("presets.roi")}), "error");
+        return ok;
+    }
+
     /** A class still worn by annotations stays: removing it would leave them without one. */
     remove(id: string): boolean {
         if (!this.host.presetModify) return false;

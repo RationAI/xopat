@@ -31,7 +31,7 @@ const RESERVED = new Set([
     "left", "top", "width", "height", "points", "path", "objects", "angle", "scaleX", "scaleY", "originX", "originY",
     "rx", "ry", "radius", "x1", "y1", "x2", "y2", "text", "fontSize", "stroke", "strokeWidth", "fill", "opacity",
     "visible", "selectable", "evented", "xopatParams", "glBase", "glRings", "glParams", "classification", "isLocked",
-    "zRange",
+    "zRange", "roi",
     "constructor", "prototype", "__proto__",
 ]);
 

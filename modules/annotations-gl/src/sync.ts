@@ -48,6 +48,8 @@ export interface SyncLayer {
     readonly viewer: any;
     /** Put one annotation back to an earlier state (null = absent) without undo, guards or re-dispatch. */
     revertSync(id: number, record: AnnotationRecord | null): void;
+    /** Its create was refused and rolled back: nothing may bring it back (rollbacks, undo/redo). */
+    markLost(id: number): void;
     setUid(id: number, uid: string | number | null): boolean;
 }
 
@@ -95,7 +97,7 @@ export function updatePatch(id: number, before: AnnotationRecord, after: Annotat
     for (const k of ["meta", "comments", "label", "author", "created", "sessionID"] as const) {
         if (!same(before[k], after[k])) p[k] = after[k] ?? null;
     }
-    for (const k of ["private", "locked", "readOnly"] as const) {
+    for (const k of ["private", "locked", "readOnly", "roi"] as const) {
         if (!!before[k] !== !!after[k]) p[k] = !!after[k];
     }
     const names = new Set([...Object.keys(before.props || {}), ...Object.keys(after.props || {})]);
@@ -185,7 +187,12 @@ export class AnnotationSync {
                 // Already applied locally and already judged by `probe`.
                 skipHistory: true,
                 skipGuards: true,
-                inverseApply: () => layer.revertSync(id, before),
+                // A refused create removes the annotation for good: the destination
+                // never had it, so the updates queued behind it are dropped unsent
+                // and no rollback, undo or redo may resurrect it.
+                inverseApply: kind === "create"
+                    ? () => { layer.revertSync(id, null); layer.markLost(id); }
+                    : () => layer.revertSync(id, before),
                 inversePayload: before ? () => this._item(layer, id, before) : undefined,
                 meta: this._meta(layer, kind, id, extra),
             };

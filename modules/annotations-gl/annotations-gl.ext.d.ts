@@ -29,6 +29,8 @@ declare namespace AnnotationsGL {
     type ChangeOrigin = import("./src/api").ChangeOrigin;
     type ChangeSource = import("./src/api").ChangeSource;
     type MutationOptions = import("./src/api").MutationOptions;
+    /** Statistics of one region of interest (`layer.roiStats`). */
+    type RoiStats = import("./src/api").RoiStatsCalibrated;
 
     // ---------------------------------------------------------------- classes and layers
     type Preset = import("./src/api").Preset;

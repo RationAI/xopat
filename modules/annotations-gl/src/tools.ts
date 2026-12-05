@@ -134,6 +134,8 @@ export interface CreateOptions {
     layerId?: string;
     /** Custom properties (only names registered with `registerProps` survive). */
     props?: Record<string, unknown>;
+    /** Create a region of interest (see `roi.ts`). */
+    roi?: boolean;
 }
 
 export interface Pt { x: number; y: number; }

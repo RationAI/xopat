@@ -43,7 +43,9 @@
     "vocabularyLocked": "This class comes from the connected service and cannot be renamed or changed here.",
     "finishEditing": "Finish editing",
     "leftClick": "Draw this class with the left mouse button",
-    "rightClick": "Draw this class with the right mouse button"
+    "rightClick": "Draw this class with the right mouse button",
+    "roi": "Region of interest class",
+    "roiHint": "Every annotation of this class is a region of interest: others are counted inside it, and with \"draw only inside ROIs\" drawing is kept within it."
   },
   "quickDraw": {
     "presetUnavailable": "The class of this quick-draw shortcut is not available here.",
@@ -56,7 +58,11 @@
     "selectAll": "Select all annotations",
     "quickDrawShape": "Quick-draw: {{shape}}",
     "quickDrawPreset": "Quick-draw with class {{preset}}",
-    "draw": "Hold to draw with the last used shape"
+    "draw": "Hold to draw with the last used shape",
+    "roiToggle": "Mark / unmark selection as region of interest",
+    "roiNext": "Next region of interest",
+    "roiPrev": "Previous region of interest",
+    "roiConstrain": "Toggle \"draw only inside ROIs\""
   },
   "history": {
     "show": "show annotations",
@@ -399,5 +405,42 @@
     "tissueNotArea": "A tissue ratio needs an area annotation.",
     "tissueFailed": "The tissue could not be outlined: {{error}}",
     "tissueResult": "Tissue ratio {{ratio}} ({{islands}} tissue region(s))"
+  },
+  "roi": {
+    "title": "Regions of interest",
+    "name": "ROI {{n}}",
+    "label": "{{name}} · {{count}}",
+    "mark": "Use as region of interest",
+    "unmark": "Stop using as region of interest",
+    "byClass": "This annotation is a region of interest because of its class. Change its class, or switch the class off as a ROI class in the class editor.",
+    "selectFirst": "Select the annotations to use as regions of interest first.",
+    "selectInside": "Select annotations inside",
+    "stats": "Counts inside this ROI",
+    "copyCsv": "Copy ROI counts (CSV)",
+    "copyCsvAll": "Copy counts of all ROIs (CSV)",
+    "csvCopied": "ROI counts copied to the clipboard.",
+    "csvFailed": "The clipboard is not available here.",
+    "constraintEnable": "Draw only inside regions of interest",
+    "constraintDisable": "Draw anywhere (stop keeping drawings inside ROIs)",
+    "constraintShort": "Clip",
+    "constraintOn": "Drawing is now kept inside regions of interest.",
+    "constraintOff": "Drawing is no longer limited to regions of interest.",
+    "none": "This slide has no region of interest yet.",
+    "empty": "No annotation lies inside this region of interest.",
+    "total": "{{count}} inside",
+    "density": "{{value}} /mm²",
+    "focus": "Show this region of interest",
+    "noClass": "(no class)",
+    "allClasses": "All",
+    "col": {
+      "roi": "ROI",
+      "roiId": "ROI id",
+      "roiArea": "ROI area ({{unit}})",
+      "className": "Class",
+      "count": "Count",
+      "area": "Area inside ({{unit}})",
+      "fraction": "Share of ROI area",
+      "density": "Per mm²"
+    }
   }
 }

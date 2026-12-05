@@ -98,7 +98,7 @@ export function registerScripting(module: ScriptingHost, moduleId: string) {
 
         _wire(layer: GLAnnotationLayer, id: number, geometry = true): WireAnnotation | null {
             const rec = layer.get(id);
-            return rec ? recordToWire(rec, {bbox: layer.bbox(id), value: layer.labelOf(id)}, geometry) : null;
+            return rec ? recordToWire(rec, {bbox: layer.bbox(id), value: layer.labelOf(id), roi: layer.isRoi(id)}, geometry) : null;
         }
 
         _filter(layer: GLAnnotationLayer, input: any): AnnotationFilter {
@@ -142,9 +142,10 @@ export function registerScripting(module: ScriptingHost, moduleId: string) {
         static ScriptApiMetadata = {
             dtypesSource,
             assistant: {
-                intentPatterns: [/annotat|measure|outlin|marking|comment/i],
+                intentPatterns: [/annotat|measure|outlin|marking|comment|\broi\b|region of interest/i],
                 examples: [
                     "To report annotations: `const page = await annotationsRead.list({ limit: 50, geometry: false }); return page.items.map(a => ({ id: a.id, kind: a.kind, presetId: a.presetId, value: a.value?.text }));` — a slide can hold millions, so `list` is paged (`total`, `truncated`); narrow it with `bounds`, `presetId`, `kind`. The class of an annotation is its preset (`getPresets()` → `name`).",
+                    "To count objects per class inside regions of interest: `return annotationsRead.roiStats().map(r => ({ roi: r.roiId, total: r.total, perMm2: r.densityPerMm2, classes: r.byPreset.map(c => c.name + ': ' + c.count) }));` — an object counts when its centroid is inside; `listInRoi(roiId)` pages the members.",
                 ],
             },
         };
@@ -271,6 +272,33 @@ export function registerScripting(module: ScriptingHost, moduleId: string) {
 
         getShapeKinds() {
             return KINDS.list().map(k => ({kind: k.id, title: kindTitle(k, key => module.t(key))}));
+        }
+
+        listRois() {
+            const layer = this._layer();
+            return layer.rois().slice(0, MAX_PAGE).map(id => this._wire(layer, id, false)).filter(Boolean);
+        }
+
+        roiStats(ref?: Ref) {
+            const layer = this._layer();
+            const ids = ref === undefined || ref === null ? layer.rois().slice(0, MAX_PAGE) : [this._require(layer, ref)];
+            if (ids.length === 1 && !layer.isRoi(ids[0])) throw new Error(`Annotation '${String(ref)}' is not a region of interest.`);
+            return layer.roiStats(ids).map(s => ({
+                roiId: s.roiId, areaPx: s.areaPx, areaUm2: s.areaUm2, total: s.total, densityPerMm2: s.densityPerMm2,
+                byPreset: s.byPreset.map(l => ({presetId: l.presetId, name: module.presets.nameOf(module.presets.byId(l.presetId)),
+                    count: l.count, areaPx: l.areaPx, areaUm2: l.areaUm2, fraction: l.fraction})),
+            }));
+        }
+
+        listInRoi(ref: Ref, options?: any) {
+            const layer = this._layer();
+            const roi = this._require(layer, ref);
+            if (!layer.isRoi(roi)) throw new Error(`Annotation '${String(ref)}' is not a region of interest.`);
+            const {limit, offset} = pageOf(options);
+            const all = layer.inRoi(roi);
+            const geometry = options?.geometry !== false;
+            const items = Array.from(all.subarray(offset, offset + limit)).map(id => this._wire(layer, id, geometry)).filter(Boolean);
+            return {items, total: all.length, offset, truncated: offset + items.length < all.length};
         }
     }
 
@@ -542,6 +570,21 @@ export function registerScripting(module: ScriptingHost, moduleId: string) {
             layer.updateMany(ids, r => ({...r, layerId: key}), {label: "layer"});
             await layer.whenSettled();
             return ids.length;
+        }
+
+        async setRoi(refs: Ref | Ref[], value: boolean) {
+            this._assertWritable();
+            const layer = this._layer();
+            const ids = (Array.isArray(refs) ? refs : [refs]).map(r => this._id(layer, r)).filter((id): id is number => id !== undefined);
+            const changed = layer.setRoi(ids, value !== false);
+            await layer.whenSettled();
+            return changed.length;
+        }
+
+        setRoiConstraint(mode: "off" | "clip") {
+            if (mode !== "off" && mode !== "clip") throw new Error("setRoiConstraint takes \"off\" or \"clip\".");
+            module.updateSettings({roiConstraint: mode});
+            return mode;
         }
 
         // ---- names of the fabric `annotations` namespaces, so stored scripts keep running

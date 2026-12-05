@@ -31,6 +31,8 @@ export interface FixedAreaOptions {
     mode?: "area" | "box";
     /** What an `area` drag draws. Default `rect` (a square). */
     shape?: "rect" | "ellipse";
+    /** What it draws is a region of interest (see `roi.ts`). Default true: fixed areas are what counts are made in. */
+    roi?: boolean;
 }
 
 const MIN = 1, MAX = 1_000_000;
@@ -111,12 +113,12 @@ export class FixedAreaTool extends CreateTool {
         const rec = this._dragRecord();
         this._anchor = null;
         // A press without a real drag has no area yet: nothing is created.
-        if (rec) this.host.create(rec);
+        if (rec) this.host.create(rec, {roi: this.options.roi !== false});
         this.host.requestRender();
     }
 
     onClick(p: Pt): boolean {
-        if (this._box) this.host.create(this._boxRecord(p));
+        if (this._box) this.host.create(this._boxRecord(p), {roi: this.options.roi !== false});
         return true;
     }
 
@@ -174,6 +176,7 @@ export function fixedAreaTool(ns: string, options: FixedAreaOptions = {width: 51
     options.height = clampSize(options.height, 512);
     options.mode = options.mode === "area" ? "area" : "box";
     options.shape = options.shape === "ellipse" ? "ellipse" : "rect";
+    options.roi = options.roi !== false;
     return {
         id: "fixed-area",
         icon: "ph-ruler",
@@ -201,8 +204,12 @@ export function fixedAreaTool(ns: string, options: FixedAreaOptions = {width: 51
                     },
                 }),
                 span({class: "opacity-50"}, "px"));
+            const roi = label({class: "flex items-center gap-1 text-xs cursor-pointer"},
+                input({type: "checkbox", class: "checkbox checkbox-xs", checked: options.roi !== false,
+                    onchange: (e: any) => { options.roi = !!e.target.checked; refresh(); }}),
+                span(host.t("tools.fixedArea.roi")));
             return div({class: "flex flex-col gap-1"}, pick("mode", ["area", "box"]),
-                ...(options.mode === "box" ? [field("width"), field("height")] : [pick("shape", ["rect", "ellipse"])]));
+                ...(options.mode === "box" ? [field("width"), field("height")] : [pick("shape", ["rect", "ellipse"])]), roi);
         },
     };
 }

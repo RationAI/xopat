@@ -9,51 +9,10 @@
  * The target keeps its own vertices wherever the stroke does not reach: only
  * the stroke is approximated (arcs) and simplified, to about a screen pixel.
  */
-import {EndType, FillRule, JoinType, area, difference, inflatePaths, simplifyPaths, union} from "clipper2-ts";
+import {EndType, FillRule, JoinType, difference, inflatePaths, simplifyPaths, union} from "clipper2-ts";
 import type {Path64, Paths64} from "clipper2-ts";
 import type {BrushEngine, BrushMode, BrushSession} from "./brush-engine";
-
-/** Integer units per image pixel. */
-const SCALE = 16;
-
-function toPaths(rings: ArrayLike<number>[]): Paths64 {
-    const out: Paths64 = [];
-    for (const r of rings) {
-        if (r.length < 6) continue;
-        const p: Path64 = [];
-        for (let i = 0; i + 1 < r.length; i += 2) {
-            const x = r[i], y = r[i + 1];
-            if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
-            p.push({x: Math.round(x * SCALE), y: Math.round(y * SCALE)});
-        }
-        if (p.length >= 3) out.push(p);
-    }
-    return out;
-}
-
-/** Back to flat rings, largest first (so `rings[0]` is a sensible outline), slivers under `minArea` dropped. */
-function fromPaths(paths: Paths64, minArea = 0): number[][] {
-    const sized: {a: number; ring: number[]}[] = [];
-    for (const p of paths) {
-        if (p.length < 3) continue;
-        const a = Math.abs(area(p));
-        if (a <= minArea) continue;
-        const ring = new Array<number>(p.length * 2);
-        for (let i = 0; i < p.length; i++) {
-            ring[i * 2] = p[i].x / SCALE;
-            ring[i * 2 + 1] = p[i].y / SCALE;
-        }
-        sized.push({a, ring});
-    }
-    sized.sort((x, y) => y.a - x.a);
-    return sized.map(s => s.ring);
-}
-
-/** Even-odd rings as clean, non-overlapping paths (outlines positive, holes negative). */
-const normalize = (rings: ArrayLike<number>[]): Paths64 => {
-    const p = toPaths(rings);
-    return p.length ? union(p, FillRule.EvenOdd) : p;
-};
+import {SCALE, fromPaths, normalizePaths as normalize} from "./clip";
 
 const apply = (subject: Paths64, clip: Paths64, mode: BrushMode): Paths64 => {
     if (!clip.length) return subject;

@@ -15,6 +15,8 @@ export interface CardCallbacks {
     /** Returns the key of the new field, or null. */
     onMetaAdd(id: string, name: string): string | null;
     onMetaDelete(id: string, key: string): boolean;
+    /** Make the class a region-of-interest class (its annotations are ROIs). */
+    onRoi(id: string, on: boolean): boolean;
     onDelete(id: string): void;
 }
 
@@ -78,7 +80,8 @@ export class PresetCard extends (UI.BaseComponent as any) {
     }
 
     private _metaKeys(): string[] {
-        return Object.keys(this.o.preset.meta).filter(k => k !== "category");
+        // `role` is the ROI switch below, not a free-text field.
+        return Object.keys(this.o.preset.meta).filter(k => k !== "category" && k !== "role");
     }
 
     private _head(): HTMLElement {
@@ -158,8 +161,17 @@ export class PresetCard extends (UI.BaseComponent as any) {
         this._editor = div({
             class: `flex flex-col gap-2 px-2 pb-2 pt-1 border-t border-base-200 ${this._expanded ? "" : "hidden"}`,
             onclick: (e: Event) => e.stopPropagation(),
-        }, fields, enableModify ? this._addField() : null);
+        }, fields, this._roiRow(), enableModify ? this._addField() : null);
         return this._editor!;
+    }
+
+    private _roiRow(): HTMLElement {
+        const {preset, t, enableModify, callbacks: cb} = this.o;
+        return tags.label({class: "flex items-center gap-2 text-xs cursor-pointer", title: t("presets.roiHint")},
+            input({type: "checkbox", class: "checkbox checkbox-xs", checked: preset.meta.role?.value === "roi",
+                disabled: !enableModify,
+                onchange: (e: any) => { if (!cb.onRoi(preset.presetID, !!e.target.checked)) e.target.checked = !e.target.checked; }}),
+            span(t("presets.roi")));
     }
 
     private _metaRow(key: string): HTMLElement {

@@ -20,6 +20,7 @@ export class AnnotationToolbar {
     private readonly _custom = new Map<string, any>();
     private _optionsHost!: HTMLElement;
     private _optionsPanel: any;
+    private _roiItem: any;
     readonly swatch: PresetSwatch;
 
     constructor(private readonly host: Host, private readonly presets: PresetController, openEditor: () => void) {
@@ -106,9 +107,17 @@ export class AnnotationToolbar {
         const gTools = this._gTools = new UI.ToolbarGroup({id: `${pid}-g-tools`, itemID: "g-tools", selectable: true},
             ...edit, this.swatch.button, this._optionsPanel);
 
-        this._groups.push(gHistory, gModes, gTools);
+        // "Draw only inside regions of interest": a switch, not a tool, so it sits in a group of its own.
+        this._roiItem = new UI.ToolbarItem({id: `${pid}-roi-constraint`, icon: "ph-crop", label: host.t("roi.constraintEnable"),
+            onClick: () => {
+                const gl = host.gl;
+                gl.updateSettings({roiConstraint: gl.settings.roiConstraint === "clip" ? "off" : "clip"});
+            }});
+        const gRoi = new UI.ToolbarGroup({id: `${pid}-g-roi`}, this._roiItem);
+
+        this._groups.push(gHistory, gModes, gTools, gRoi);
         USER_INTERFACE.Tools.setMenu(pid, "annotations-gl-tool-bar", host.t("toolbar.title"),
-            [gHistory, new UI.ToolbarSeparator(), gModes, new UI.ToolbarSeparator(), gTools], "draw");
+            [gHistory, new UI.ToolbarSeparator(), gModes, new UI.ToolbarSeparator(), gTools, gRoi], "draw");
         this.swatch.refresh();
     }
 
@@ -193,5 +202,6 @@ export class AnnotationToolbar {
         const gl = this.host.gl;
         const on = gl.visible && gl.interactionEnabled;
         for (const g of this._groups) g.setClass?.("availability", on ? "" : "opacity-50 pointer-events-none");
+        this._roiItem?.setSelected(gl.settings.roiConstraint === "clip");
     }
 }

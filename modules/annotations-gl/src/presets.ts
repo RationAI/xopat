@@ -86,6 +86,13 @@ export function newPresetId(): string {
 }
 
 /** Module-wide preset registry (presets are not per slide). */
+/** `meta.role` value of a class whose annotations are regions of interest. */
+export const ROI_ROLE = "roi";
+
+export function presetIsRoi(p: {meta?: Record<string, MetaEntry>} | undefined | null): boolean {
+    return p?.meta?.role?.value === ROI_ROLE;
+}
+
 export class PresetRegistry extends Emitter {
     private _list: Preset[] = [];
     private _byId = new Map<string, Preset>();
@@ -189,6 +196,21 @@ export class PresetRegistry extends Emitter {
         let key = base;
         for (let n = 2; p.meta && key in p.meta; n++) key = `${base}_${n}`;
         return this.update(id, {meta: {...p.meta, [key]: {name: label, value}}}) && this.byId(id)?.meta?.[key] ? key : null;
+    }
+
+    /**
+     * Make a class a region-of-interest class (`meta.role = "roi"`): every
+     * annotation of it acts as an ROI. False when the class does not exist or
+     * a persistence guard refused.
+     */
+    setRoi(id: string, on: boolean): boolean {
+        const p = this.byId(id);
+        if (!p) return false;
+        if (presetIsRoi(p) === on) return true;
+        const meta = {...(p.meta || {})};
+        if (on) meta.role = {name: "Role", value: ROI_ROLE};
+        else delete meta.role;
+        return this.update(id, {meta});
     }
 
     /** Remove one meta field. `category` is the class name and stays. */

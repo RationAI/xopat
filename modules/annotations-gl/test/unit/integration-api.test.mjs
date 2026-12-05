@@ -592,6 +592,38 @@ test("a late refusal by the destination rolls back that one record, quietly", ()
     expect(layer.get(kept).params.x).toBe(0);
 });
 
+test("a refused create is gone for good: no rollback, undo or redo brings it back", () => {
+    const { sink, sync } = makeSink();
+    const { layer } = makeLayer({ sync });
+    const [id] = layer.add([rect(0, 0)]);
+    const createStep = stack[stack.length - 1];
+    layer.update(id, { params: { x: 7, y: 0, w: 10, h: 10, angle: 0 } });
+    const updateStep = stack[stack.length - 1];
+    const create = sink.calls.find(c => c.op === "create");
+    const update = sink.calls.find(c => c.op === "update");
+
+    // The destination refuses the create; the update queued behind it is refused too.
+    create.options.inverseApply();
+    expect(layer.get(id)).toBeNull();
+    update.options.inverseApply();
+    expect(layer.get(id)).toBeNull();
+
+    // Undo/redo of steps that touched it neither restore it nor dispatch anything.
+    sink.calls.length = 0;
+    updateStep.backward();
+    updateStep.forward();
+    createStep.backward();
+    createStep.forward();
+    expect(layer.get(id)).toBeNull();
+    expect(sink.calls).toEqual([]);
+
+    // Other annotations are unaffected.
+    const [other] = layer.add([rect(100, 100)]);
+    stack[stack.length - 1].backward();
+    expect(layer.get(other)).toBeNull();
+    expect(sink.calls.map(c => c.op)).toEqual(["create", "delete"]);
+});
+
 test("a change of 10 000 records is dispatched whole and in order, and so is its undo", () => {
     const { sink, sync } = makeSink();
     const { layer } = makeLayer({ sync });

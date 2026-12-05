@@ -108,6 +108,29 @@ Tools an extension registers with `module.registerTool(...)` get a toolbar butto
 and their `controls()` show in the tool-options panel. Everything else an integration needs —
 kinds, guards, lock policies, a privacy provider, filters, formats — is the module's API.
 
+## Regions of interest
+
+Counting inside regions takes no extra panel; the engine does the work (module README,
+*Regions of interest*), the plugin shows it:
+
+1. **Make ROIs.** Tick *Region of interest class* on a class in the class editor and bind it
+   to the right mouse button: any tool then draws cells with the left button and ROIs with
+   the right. Or drop fixed-size boxes with the fixed-area tool (`F`, its *Region of
+   interest* option is on), or right-click any shape → *Use as region of interest*.
+2. **Keep drawing inside them.** The crop button in the toolbar (also in the right-click
+   menu and the ROI section) switches *draw only inside ROIs*: shapes are cut to the ROIs,
+   points outside are refused.
+3. **Read the counts.** Each ROI's label shows `ROI n · count` live; the chart button on a
+   selected ROI's pill breaks it down per class. The side tab lists the ROIs (count, density
+   per mm², top classes; click to zoom) and copies all counts as CSV (one row per ROI and
+   class, µm² on a calibrated slide). Right-click an ROI for *Select annotations inside* or
+   its own CSV.
+
+Keys (unbound by default, set them in the Keymap panel): mark/unmark the selection as ROI,
+next/previous ROI, toggle *draw only inside ROIs*. The ROI label uses the annotation's display
+value: an integration that sets its own display value on an ROI is overwritten on the next
+refresh.
+
 ## Parity with the fabric UI
 
 Everything in `plugins/annotations` has a counterpart here unless listed below.

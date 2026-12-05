@@ -50,6 +50,7 @@ import type {Mask} from "./brush";
 import type {ScreenView} from "./overlay";
 import type {SwitchName} from "./switches";
 import type {DensityMode} from "./density";
+import type {RoiClassStats, RoiStats, RoiStatsCalibrated} from "./roi";
 
 export type {
     AnnotationComment, AnnotationRecord, Bounds, CommentAuthor, GLAnnotationModel, LockState, PresetRecord,
@@ -58,6 +59,7 @@ export type {
     CreateOptions, SelectMode, Tool, ToolHost, ToolNavigation, ShapeKind, RegisteredKind, KindBase, StyleSpec,
     Guard, GuardChange, ChangeSource, LockPolicy, PropType, ActiveVocabulary, VocabularyEntry, VocabularySpec,
     LabelProvider, LabelValue, Metrics, PillSlot, NativeFormat, Mask, ScreenView, SwitchName, DensityMode,
+    RoiClassStats, RoiStats, RoiStatsCalibrated,
 };
 
 export type Button = "primary" | "secondary";
@@ -69,7 +71,7 @@ export type Dispose = () => void;
 /** The classes ("presets") of the page. Fields keep the persisted names (`presetID`, `factoryID`). */
 export type AnnotationClasses = Pick<PresetRegistry,
     "size" | "revision" | "all" | "byId" | "nameOf" | "upsert" | "create" | "update" | "addMeta" | "removeMeta"
-    | "remove" | "setVisible" | "isVisible" | "setOpacity" | "ensureDefault" | "toRecords" | "on">;
+    | "remove" | "setVisible" | "isVisible" | "setOpacity" | "ensureDefault" | "toRecords" | "on" | "setRoi">;
 
 /**
  * The annotation layers of one viewer (groups the user arranges; not the
@@ -289,6 +291,30 @@ export interface LayerListing {
     availableFilterValues(): FilterValues;
 }
 
+/**
+ * Regions of interest: annotations that bound where others are counted (and,
+ * with `settings.roiConstraint = "clip"`, drawn). An annotation is an ROI by its
+ * own `roi` flag or because its class has the ROI role (`presets.setRoi`).
+ * Membership is "centroid inside"; areas are clipped to the ROI.
+ */
+export interface LayerRois {
+    /** Ids of this viewer's ROIs. */
+    rois(): number[];
+    isRoi(id: number): boolean;
+    /** An ROI because of its class (its own flag cannot take that back). */
+    isRoiByClass(id: number): boolean;
+    /** Mark or unmark annotations as ROIs (one undo step). Returns the ids changed. */
+    setRoi(ids: number[], on: boolean, options?: MutationOptions): number[];
+    /** Ids (not ROIs) whose centroid lies in the ROI, on a plane it is on. */
+    inRoi(roiId: number, options?: {limit?: number}): Uint32Array;
+    /** ROIs holding an annotation's centroid. */
+    roiOf(id: number): number[];
+    /** Counts and areas per class, computed now (every ROI by default). */
+    roiStats(ids?: number | number[]): RoiStatsCalibrated[];
+    /** The last statistics of one ROI at once; refreshed in the background after edits (event `roi-stats`). */
+    roiSummary(id: number): RoiStatsCalibrated | null;
+}
+
 /** For a UI that hosts tool options, or a compatibility layer driving tools. */
 export interface LayerToolSupport {
     /** This viewer's instance of a registered tool (created on first use). */
@@ -300,7 +326,7 @@ export interface LayerToolSupport {
 
 /** One viewer's annotations. Get it with `AnnotationsEngine.layerFor(viewer)`. */
 export interface AnnotationLayer extends LayerRecords, LayerDataManagement, LayerDisplay, LayerInteraction,
-    LayerArrangement, LayerListing, LayerToolSupport {}
+    LayerArrangement, LayerListing, LayerToolSupport, LayerRois {}
 
 // ===================================================================== the engine
 

@@ -1,6 +1,7 @@
 import {toast} from "./env";
 import type {GLLayer, Host} from "./env";
 import type {PresetController} from "./presets/controller";
+import type {RoiController} from "./roi";
 
 /** One menu entry, in the shape `ContextMenu` and `CanvasContextMenu` take. */
 export interface MenuItem {
@@ -32,6 +33,9 @@ export interface ActionContext {
 
 /** Everything a menu can do to annotations. Shared by the slide's right-click menu and the annotation list. */
 export class AnnotationActions {
+    /** Region-of-interest entries; set by the plugin once its controller exists. */
+    rois?: RoiController;
+
     constructor(private readonly host: Host, private readonly presets: PresetController) {}
 
     private t(key: string, options?: Record<string, unknown>): string {
@@ -167,6 +171,7 @@ export class AnnotationActions {
                     action: () => layer.setFlags(ids, {private: !isPrivate}, {source: "user"})});
             }
         }
+        if (this.rois) items.push(...this.rois.menuItems(layer, ids, target, editing));
         if (target !== undefined) {
             items.push({title: this.t("context.focus"), icon: "ph-crosshair", action: () => layer.focus(target)});
         }
