@@ -38,7 +38,7 @@ class SAMSegmentationPlugin extends (XOpatPlugin as any) {
         this.sam = new SAMInference(this);
 
         if (!this._registerTool()) {
-            console.error("SAM: no annotation engine available.");
+            APPLICATION_CONTEXT.log("plugin.sam-segment-tool-experimental").error("no annotation engine available.");
             return;
         }
 

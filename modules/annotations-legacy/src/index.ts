@@ -2,8 +2,9 @@
  * annotations-legacy — the fabric engine's `OSDAnnotations` API over the WebGL
  * annotation engine, for plugins written against the old API.
  *
- * Loaded before the WebGL engine (which `requires` it) so that the global exists
- * before any external plugin script runs. It owns nothing until called: no
+ * Opt-in: loaded only by elements that use the old API (they list it in
+ * `modules` / `requires`, so the global exists before their script runs) — the
+ * engine does not require it. See README → "Loading it". It owns nothing until called: no
  * engine subscription, no object per annotation. When the deprecated fabric
  * engine is the deployment's engine, it defines nothing.
  */

@@ -224,6 +224,7 @@
   },
   "messages": {
     "refused": "This change is not allowed here.",
+    "locked": "This annotation is locked.",
     "classNotAllowed": "This class is not available here.",
     "selectAnnotation": "Select an annotation.",
     "roiOutside": "This lies outside every region of interest, and drawing is kept inside them (\"draw only inside ROIs\" is on)."

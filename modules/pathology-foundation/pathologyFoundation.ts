@@ -5758,7 +5758,11 @@ class PathologyFoundation extends (XOpatModuleSingleton as any) {
             const onClick = (event: any) => {
                 if (!event?.quick) return;               // ignore drags/pans
                 event.preventDefaultAction = true;       // suppress OSD zoom-on-click
-                const img = frames.screenToGlobal({ x: event.position.x, y: event.position.y });
+                // OSD reports `canvas-click` already mirrored under a viewport flip, while
+                // `screenToGlobal` takes raw canvas px (see `frameMatrix`): un-mirror first.
+                const vp = viewer.viewport;
+                const x = vp?.getFlip?.() === true ? (vp.getContainerSize?.()?.x ?? 0) - event.position.x : event.position.x;
+                const img = frames.screenToGlobal({ x, y: event.position.y });
                 if (!img) return;                        // a click between regions picks nothing
                 finish({ x: img.x, y: img.y });
             };

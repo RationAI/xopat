@@ -6,9 +6,11 @@ written against the old API keep working. Code in this repository uses the WebGL
 API directly — see the engine README, section *Extending*, for the fabric → WebGL
 mapping.
 
-- Loaded before the engine (the engine `requires` it). It defines the global
-  `OSDAnnotations` (`OSDAnnotations.engine === "gl"`, `isLegacyShim === true`)
-  and finds the engine at runtime (`singletonModule`), never importing it.
+- **Opt-in: loaded only by what needs it.** The WebGL engine does not require it,
+  so a deployment without old code pays nothing and has no `OSDAnnotations`
+  global. Once loaded it defines `OSDAnnotations` (`OSDAnnotations.engine === "gl"`,
+  `isLegacyShim === true`) and finds the engine at runtime (`singletonModule`),
+  never importing it. See *Loading it* below.
 - When the deprecated fabric engine (`annotations-fabric`) is the deployment's
   engine, it owns `OSDAnnotations` (`engine === "fabric"`) and this module stays
   inactive — also when the fabric engine overwrites the global after this module
@@ -17,6 +19,23 @@ mapping.
   annotation exist until old code calls in: annotation objects are made when asked
   for, event translation starts with the first legacy listener.
 - To know which engine runs, read `OSDAnnotations.engine` — never `typeof OSDAnnotations`.
+
+## Loading it
+
+Whoever uses the old API declares the dependency, so it is loaded before that
+code runs (dependency order) and only where it is needed:
+
+| Who | How |
+|---|---|
+| A plugin calling `OSDAnnotations…` | `"modules": ["annotations-legacy"]` in its `include.json` |
+| A module calling `OSDAnnotations…` | `"requires": ["annotations-legacy"]` in its `include.json` |
+| An external plugin you cannot edit | load it for the deployment (ENV `modules`), next to the plugin |
+
+Do not make the engine, a core element or an env fragment load it "just in case":
+new code uses the WebGL API directly, and an unconditional load hides which
+elements still depend on the old one. Nothing breaks when it is loaded without
+the WebGL engine — it waits for the engine (`singletonModule`) and defines
+nothing while the fabric engine is in use.
 
 ## Configuration (`include.json` / `ENV.modules["annotations-legacy"]`)
 

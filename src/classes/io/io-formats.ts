@@ -14,6 +14,11 @@
 
 export type IOFormatEmit = (eventName: string, payload: Record<string, unknown>) => void;
 
+/** The `core.io` client log channel; the console only where no broker exists (unit tests). */
+function ioLog(): { warn(...a: unknown[]): void; error(...a: unknown[]): void } {
+    return (globalThis as any).APPLICATION_CONTEXT?.log?.("core.io") ?? console;
+}
+
 function normalizeExtension(ext: string): string {
     const trimmed = String(ext ?? "").trim().toLowerCase().replace(/^\.+/, "");
     return trimmed ? `.${trimmed}` : "";
@@ -59,7 +64,7 @@ export class IOFormatRegistry implements IOFormatRegistryLike {
         let originals = this.originals.get(format.domain);
         if (!originals) { originals = new Map(); this.originals.set(format.domain, originals); }
         if (originals.has(format.id)) {
-            console.warn(`[IO] format "${format.domain}/${format.id}" is registered twice; replacing.`);
+            ioLog().warn(`format "${format.domain}/${format.id}" is registered twice; replacing.`);
         }
         const original: IOFormat = {
             ...format,
@@ -109,7 +114,7 @@ export class IOFormatRegistry implements IOFormatRegistryLike {
             } catch (e) {
                 // A format the adapter cannot serve is withheld rather than handed
                 // the wrong model: it would decode into garbage, silently.
-                console.error(`[IO] format "${original.domain}/${original.id}" could not be adapted to model "${adapter.model}":`, e);
+                ioLog().error(`format "${original.domain}/${original.id}" could not be adapted to model "${adapter.model}":`, e);
                 domain.delete(original.id);
                 return;
             }

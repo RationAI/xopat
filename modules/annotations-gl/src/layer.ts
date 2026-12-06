@@ -28,7 +28,7 @@ import {OwnedFilters, compileFilters, normalizeFilters} from "./filters";
 import {RoiIndex, constrainToRois} from "./roi";
 import type {RoiStatsCalibrated, RoiStats} from "./roi";
 import {presetIsRoi} from "./presets";
-import {baseLockState} from "./policies";
+import {baseLockState, lockAllows} from "./policies";
 import type {PolicyRegistry} from "./policies";
 import {drawRecord, drawText, toScreen} from "./overlay";
 import type {ScreenView} from "./overlay";
@@ -38,7 +38,7 @@ import {createToolHost} from "./tool-host";
 import type {CreateOptions, Pt, SelectMode, Tool, ToolHost} from "./tools";
 import type {ToolRegistry} from "./tool-registry";
 import type {Style, StyleRegistry} from "./styles";
-import type {ChangeSource, GuardRegistry} from "./guards";
+import type {ChangeSource, GuardRegistry, GuardVerdict} from "./guards";
 import type {AnnotationSync} from "./sync";
 import {Extra, NO_REGION} from "./gl/renderer";
 import type {ViewPass} from "./gl/renderer";
@@ -867,9 +867,14 @@ export class GLAnnotationLayer implements AnnotationLayer {
         const m = view && viewMatrix(this.viewer, view);
         if (!m) return null;
         // Through the region's screen matrix, so its offset, rotation and flip all count.
+        // The matrix mirrors the canvas for a viewport flip and `pointFromPixel` does not
+        // undo that: un-mirror first, or the rectangle lands mirrored about the centre.
+        const vp = this.viewer.viewport;
+        const cw = typeof vp.getFlip === "function" && vp.getFlip() === true ? vp.getContainerSize?.()?.x ?? 0 : null;
         let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
         for (const [x, y] of [[b.minX, b.minY], [b.maxX, b.minY], [b.maxX, b.maxY], [b.minX, b.maxY]]) {
-            const p = this.viewer.viewport.pointFromPixel(new OSD.Point(m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]), true);
+            const sx = m[0] * x + m[2] * y + m[4];
+            const p = vp.pointFromPixel(new OSD.Point(cw === null ? sx : cw - sx, m[1] * x + m[3] * y + m[5]), true);
             minX = Math.min(minX, p.x); maxX = Math.max(maxX, p.x);
             minY = Math.min(minY, p.y); maxY = Math.max(maxY, p.y);
         }
@@ -1522,15 +1527,21 @@ export class GLAnnotationLayer implements AnnotationLayer {
     private _guard(before: State, after: State, source: ChangeSource) {
         const guards = this.host.guards;
         const sync = this.host.sync?.active ? this.host.sync : undefined;
-        if (!guards.size && !sync) return;
+        const policies = this.host.policies;
         const refused: number[] = [];
         let reason: string | undefined, ownerId: string | undefined, kindOf: string | undefined;
         for (const [id, next] of Array.from(after)) {
             const prev = before.get(id) ?? null;
             if (!prev && !next) continue;
             const kind = !prev ? "create" : !next ? "delete" : "update";
-            const verdict = guards.run({kind, source, viewer: this.viewer, layer: this, before: prev, after: next},
-                (owner, e) => this.host.log("error", `[annotations-gl] guard of '${owner}' threw; the change is refused:`, e));
+            // The lock is enforced here, for every caller — not only the tools that ask `isEditable`.
+            const lock = prev && (policies?.hasLockPolicies
+                ? policies.lockState(prev, (owner, e) => this._warnOnce("lock policy", owner, e))
+                : baseLockState(!!prev.locked, !!prev.readOnly));
+            const verdict: GuardVerdict = lock && !lockAllows(lock, prev, next)
+                ? {ok: false, after: next, reason: lock.reason || this.host.t("messages.locked"), ownerId: "lock"}
+                : guards.run({kind, source, viewer: this.viewer, layer: this, before: prev, after: next},
+                    (owner, e) => this.host.log("error", `[annotations-gl] guard of '${owner}' threw; the change is refused:`, e));
             let accepted: AnnotationRecord | null = next;
             let ok = verdict.ok;
             if (ok && next && verdict.after !== next) {
@@ -2318,6 +2329,12 @@ export class GLAnnotationLayer implements AnnotationLayer {
     isHidden(id: number): boolean {
         const s = this.store.slotOf(id);
         return s >= 0 && this._isHidden(s);
+    }
+
+    /** Is the annotation drawn: not hidden, its class and annotation layer shown, on the current focal plane. */
+    isShown(id: number): boolean {
+        const s = this.store.slotOf(id);
+        return s >= 0 && this._drawable(s);
     }
 
     private _setHidden(ids: number[], hidden: boolean, owner: string) {

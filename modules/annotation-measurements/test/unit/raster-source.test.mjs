@@ -116,17 +116,26 @@ test("the layer config is copied, not aliased into the renderer's state @unit", 
 
 const { RegionFrames } = await import("../../../../src/classes/app/viewer-region-frames.ts");
 
-/** A split viewer: region items of "slide" (px / 1000 = viewport, optionally rotated 90°), viewport × 500 = screen. */
-function splitViewer(regions) {
+/**
+ * A split viewer: region items of "slide" (px / 1000 = viewport, optionally rotated 90°), viewport × 500 = screen.
+ * `view.flip` mirrors the 1000-px-wide canvas; `view.rotated` turns the viewport 90° (screen only).
+ */
+function splitViewer(regions, view = {}) {
     globalThis.OpenSeadragon = globalThis.OpenSeadragon ?? {};
     globalThis.OpenSeadragon.Point = globalThis.OpenSeadragon.Point ?? function (x, y) { this.x = x; this.y = y; };
     const items = regions.map(({ rect, dx = 0, rotated = false }) => ({
         source: { dimensions: { x: rect.w, y: rect.h }, getParentId: () => "slide", getRegionPx: () => rect },
         imageToViewportCoordinates: p => rotated ? { x: -p.y / 1000 + dx, y: p.x / 1000 } : { x: p.x / 1000 + dx, y: p.y / 1000 },
+        getRotation: () => rotated ? 90 : 0,
     }));
     const viewer = {
         world: { getItemCount: () => items.length, getItemAt: i => items[i] },
-        viewport: { pixelFromPoint: p => ({ x: p.x * 500, y: p.y * 500 }), pointFromPixel: p => new globalThis.OpenSeadragon.Point(p.x / 500, p.y / 500) },
+        viewport: {
+            pixelFromPoint: p => view.rotated ? { x: -p.y * 500, y: p.x * 500 } : { x: p.x * 500, y: p.y * 500 },
+            pointFromPixel: p => new globalThis.OpenSeadragon.Point(view.rotated ? p.y / 500 : p.x / 500, view.rotated ? -p.x / 500 : p.y / 500),
+            getFlip: () => view.flip === true,
+            getContainerSize: () => ({ x: 1000, y: 1000 }),
+        },
     };
     viewer.regionFrames = new RegionFrames(viewer);
     return viewer;
@@ -140,6 +149,17 @@ test("a global bbox is sampled from the region that holds it @unit", () => {
     expect(box.width).toBeCloseTo(0.3, 9);
     expect(box.height).toBeCloseTo(0.1, 9);
     expect(sampler.viewportBoxOf(viewer, null, { x: 2000, y: 0, width: 10, height: 10 }, "global")).toEqual({ reason: "not-on-region" });
+});
+
+test("the viewport's own flip or rotation neither refuses nor moves the box @unit", () => {
+    for (const view of [{ flip: true }, { rotated: true }, { flip: true, rotated: true }]) {
+        const viewer = splitViewer([{ rect: { x: 0, y: 0, w: 1000, h: 1000 } }, { rect: { x: 4000, y: 0, w: 1000, h: 1000 }, dx: 2 }], view);
+        const box = sampler.viewportBoxOf(viewer, null, { x: 4100, y: 200, width: 300, height: 100 }, "global");
+        expect(box.x).toBeCloseTo(2.1, 9);
+        expect(box.y).toBeCloseTo(0.2, 9);
+        expect(box.width).toBeCloseTo(0.3, 9);
+        expect(box.height).toBeCloseTo(0.1, 9);
+    }
 });
 
 test("a rotated region is refused, not measured against a turned mask @unit", () => {

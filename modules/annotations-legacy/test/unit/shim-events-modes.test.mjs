@@ -58,11 +58,12 @@ test("update events become preset-change, lock, private, readonly, comment and r
     await settle(layers[0]);
     const before = layers[0].get(id).presetId;
     layers[0].update(id, { presetId: b.presetID }); await settle(layers[0]);
-    layers[0].setFlags([id], { locked: true }); await settle(layers[0]);
     layers[0].setFlags([id], { private: true }); await settle(layers[0]);
+    layers[0].update(id, { params: { x: 50, y: 0, w: 5, h: 5, angle: 0 } }); await settle(layers[0]);
+    // Locked last: a lock refuses every later edit except comments (and its own release).
+    layers[0].setFlags([id], { locked: true }); await settle(layers[0]);
     const c = layers[0].addComment(id, { content: "hi" }); await settle(layers[0]);
     layers[0].removeComment(id, c.id); await settle(layers[0]);
-    layers[0].update(id, { params: { x: 50, y: 0, w: 5, h: 5, angle: 0 } }); await settle(layers[0]);
     const names = got.map(g => g[0]);
     expect(names).toEqual(expect.arrayContaining(["annotation-preset-change", "annotation-lock-change",
         "annotation-set-private", "annotation-add-comment", "annotation-delete-comment", "annotation-replace"]));

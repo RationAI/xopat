@@ -292,8 +292,12 @@ export class RegionFrames {
     globalToViewport(p: Point, frame?: RegionFrame | null): Point | null {
         const s = this.globalToScreen(p, frame);
         const OSD = (globalThis as any).OpenSeadragon;
-        if (!s || !OSD || !this._viewer?.viewport) return null;
-        const v = this._viewer.viewport.pointFromPixel(new OSD.Point(s.x, s.y), true);
+        const vp = this._viewer?.viewport;
+        if (!s || !OSD || !vp) return null;
+        // `matrix` mirrors the canvas for a viewport flip; OSD's `pointFromPixel` does not
+        // un-mirror it (flips are pixels, not coordinates): undo it, or the point lands mirrored.
+        const x = typeof vp.getFlip === "function" && vp.getFlip() === true ? (vp.getContainerSize?.()?.x ?? 0) - s.x : s.x;
+        const v = vp.pointFromPixel(new OSD.Point(x, s.y), true);
         return {x: v.x, y: v.y};
     }
 

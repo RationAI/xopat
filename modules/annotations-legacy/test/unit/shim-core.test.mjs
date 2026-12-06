@@ -107,17 +107,25 @@ test("an object reads the record and writes through the record API", async () =>
     const id = o.incrementId;
 
     o.presetID = b.presetID;
-    o.set({ locked: true, label: "L1" });
+    o.set({ label: "L1" });
     o.meta = { note: { name: "Note", value: "x" } };
     await settle(layers[0]);
     const rec = layers[0].get(id);
     expect(rec.presetId).toBe(b.presetID);
-    expect(rec.locked).toBe(true);
     expect(rec.label).toBe("L1");
     expect(o.meta.note.value).toBe("x");
 
     // geometry: buffered, one update
     o.left = 500;
+    await new Promise(r => setTimeout(r, 0));
+    await settle(layers[0]);
+    expect(layers[0].bbox(id).minX).toBeCloseTo(500, 0);
+
+    // a lock is written through too, and then refuses further edits
+    o.set({ locked: true });
+    await settle(layers[0]);
+    expect(layers[0].get(id).locked).toBe(true);
+    o.left = 900;
     await new Promise(r => setTimeout(r, 0));
     await settle(layers[0]);
     expect(layers[0].bbox(id).minX).toBeCloseTo(500, 0);

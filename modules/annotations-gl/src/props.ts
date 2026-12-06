@@ -5,11 +5,15 @@
  * (`normalizeRecord`). An extension that needs its own data on annotations — an
  * id of a remote job, a "created at magnification" stamp — declares the
  * property names here; declared properties then survive validation, history
- * and export. Anything not declared is still dropped: a file cannot smuggle
- * arbitrary keys onto a record.
+ * and export.
  *
- * Declare before the data arrives: a property that was not declared when a
- * file was imported is already gone from that import.
+ * Undeclared keys of a NATIVE object are not dropped: they are kept as `carry`
+ * (see {@link carryOf}) — opaque, bounded (64 keys, 16 kB), plain JSON — so a
+ * re-save does not lose another owner's data, and they become `props` when an
+ * owner registers the name. So a file CAN put arbitrary (name-checked, non-
+ * reserved) keys on a record: never treat `carry`, nor a `props` value promoted
+ * from it, as validated beyond "plain JSON within the bounds". Other formats
+ * keep only declared properties; with them, declare before the data arrives.
  *
  * Pure: no DOM, no globals — unit-testable in Node.
  */

@@ -32,6 +32,39 @@ export function baseLockState(locked: boolean, readOnly: boolean): LockState {
     return readOnly ? IMPOSED : locked ? USER : NONE;
 }
 
+/**
+ * Fields a lock does not cover: discussion and filing are not the annotation
+ * (the fabric engine's lock guard draws the same line).
+ */
+const LOCK_EXEMPT = new Set(["comments", "layerId"]);
+
+/** Absent, null and false are one value here: records drop unset flags. */
+const isUnset = (v: unknown) => v === undefined || v === null || v === false;
+
+function sameValue(a: any, b: any): boolean {
+    if (a === b || (isUnset(a) && isUnset(b))) return true;
+    if (!a || !b || typeof a !== "object" || typeof b !== "object" || Array.isArray(a) !== Array.isArray(b)) return false;
+    for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) if (!sameValue(a[k], b[k])) return false;
+    return true;
+}
+
+/**
+ * Whether a lock in `state` lets `before` become `after` (null = deleted). An
+ * immutable annotation may still be commented on and filed under another layer,
+ * and its `locked` flag may be toggled when the lock is releasable — nothing else.
+ */
+export function lockAllows(state: LockState, before: AnnotationRecord, after: AnnotationRecord | null): boolean {
+    if (state.mutable) return true;
+    if (!after) return false;
+    let lockToggled = false;
+    for (const k of new Set([...Object.keys(before), ...Object.keys(after)])) {
+        if (LOCK_EXEMPT.has(k) || sameValue((before as any)[k], (after as any)[k])) continue;
+        if (k !== "locked") return false;
+        lockToggled = true;
+    }
+    return !lockToggled || state.releasable;
+}
+
 type Listener = () => void;
 
 export class PolicyRegistry {

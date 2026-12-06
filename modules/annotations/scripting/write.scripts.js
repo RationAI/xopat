@@ -2,7 +2,10 @@ ScriptingManager.registerExternalApi(
     /**
      * @implements AnnotationsWriteScriptApi
      */
-    async manager => manager.ingestApi(new class XOpatAnnotationsWriteScriptApi extends ScriptingManager.XOpatScriptingApi {
+    // In a WebGL-engine deployment (annotations-gl loaded and not dormant) that engine
+    // owns this namespace: this module is here only for elements that still require it.
+    async manager => (moduleMeta("annotations-gl", "loaded") === true && moduleMeta("annotations-fabric", "id") === undefined)
+        || manager.ingestApi(new class XOpatAnnotationsWriteScriptApi extends ScriptingManager.XOpatScriptingApi {
         static ScriptApiMetadata = {
             dtypesSource: {
                 kind: "url",

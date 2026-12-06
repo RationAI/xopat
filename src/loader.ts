@@ -46,16 +46,6 @@ const RIGHTS_DISPOSE_TOKEN = Symbol("XOpatElementRightsDisposer");
 const STORE_TOKEN = Symbol("XOpatViewerScratchStore");
 
 /**
- * The id an element's data is stored under: `ioOwner` from its static meta when
- * it is a plain element id, else the element id. Static meta is include.json
- * merged with the deployment ENV block — operator-controlled, never a session.
- */
-function resolveIoOwner(meta: any, id: string): string {
-    const v = meta?.ioOwner;
-    return typeof v === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(v) ? v : id;
-}
-
-/**
  * Walk an owner's include.json metadata, declare every rights-capability it
  * exposes (explicit + IO-derived), and register the IO guards that enforce
  * IO-derived ones. Returns a single disposer.
@@ -1457,8 +1447,6 @@ export function initXOpatLoader(ENV: XOpatCoreConfig, PLUGINS: Record<string, XO
     class XOpatElement extends OpenSeadragon.EventSource implements IXOpatElement {
         __id: string;
         __uid: string;
-        /** Storage identity (`ioOwner` static meta, else the id). */
-        __ioOwner: string;
         __xoContext: XOpatExecutionContext;
         // Allow symbol-keyed storage (STORE_TOKEN, CACHE_TOKEN)
         [key: symbol]: any;
@@ -1472,15 +1460,8 @@ export function initXOpatLoader(ENV: XOpatCoreConfig, PLUGINS: Record<string, XO
 
             id = id || (this.constructor as any).$id;
             if (!id) throw `Trying to instantiate an element '${this.constructor.name || this.constructor}' - no id given.`;
-            const meta = (executionContextName === "plugin" ? PLUGINS : MODULES)[id];
-            // Storage identity. Normally the element id; `ioOwner` (static meta only —
-            // include.json / ENV, never a session) lets a renamed element keep the
-            // identity its data was stored under: kv keys, IO owner (sink bindings,
-            // destination paths such as an MLflow experiment), outbox, rights ids.
-            const ioOwner = resolveIoOwner(meta, id);
             this.__id = id;
-            this.__ioOwner = ioOwner;
-            this.__uid = `${executionContextName}.${ioOwner}`;
+            this.__uid = `${executionContextName}.${id}`;
             this.__xoContext = executionContextName;
 
             this[CACHE_TOKEN] = new XOpatStorage.Cache({ id: this.__uid });
@@ -1490,9 +1471,10 @@ export function initXOpatLoader(ENV: XOpatCoreConfig, PLUGINS: Record<string, XO
             // declarations apply, and so resources/capabilities can be added
             // later via initIO()/defineResource(). No bundle hooks yet.
             this[IO_DISPOSE_TOKEN] = IO_PIPELINE.registerOwner(this.__uid, {
-                ownerId: ioOwner,
+                ownerId: this.__id,
                 xoType: this.__xoContext,
             });
+            const meta = (executionContextName === "plugin" ? PLUGINS : MODULES)[id];
             const ioBlock = meta && (meta as any).io;
             if (ioBlock !== undefined) IO_PIPELINE.applyIncludeBlock(this.__uid, ioBlock);
 
@@ -1500,7 +1482,7 @@ export function initXOpatLoader(ENV: XOpatCoreConfig, PLUGINS: Record<string, XO
             // and auto-derive matching ones from `io.capabilities[]`. Guard disposers
             // are kept so they can be released if the owner is ever torn down.
             // See src/USER_ROLES.md.
-            this[RIGHTS_DISPOSE_TOKEN] = registerOwnerRights(ioOwner, meta);
+            this[RIGHTS_DISPOSE_TOKEN] = registerOwnerRights(this.__id, meta);
         }
 
         /**
@@ -1615,7 +1597,7 @@ export function initXOpatLoader(ENV: XOpatCoreConfig, PLUGINS: Record<string, XO
             // place for the rest of the session.
             const i18n = $.i18n;
             if (i18n && _hasNoTranslationArgs(options)) {
-                const memoKey = `${i18n.language} ${this.id} ${key}`;
+                const memoKey = `${i18n.language}\u0000${this.id}\u0000${key}`;
                 const hit = _staticTranslations.get(memoKey);
                 if (hit !== undefined) return hit;
                 const value = $.t(key, {ns: this.id});
@@ -1843,7 +1825,7 @@ export function initXOpatLoader(ENV: XOpatCoreConfig, PLUGINS: Record<string, XO
                 return;
             }
             IO_PIPELINE.registerOwner(this.__uid, {
-                ownerId: this.__ioOwner,
+                ownerId: this.__id,
                 xoType: this.__xoContext,
                 bundleScope: options.bundleScope,
                 perViewport: options.perViewport,
@@ -1898,7 +1880,7 @@ export function initXOpatLoader(ENV: XOpatCoreConfig, PLUGINS: Record<string, XO
             });
             const resource = new IOResourceImpl<T>({
                 ownerUid: this.__uid,
-                ownerId: this.__ioOwner,
+                ownerId: this.__id,
                 xoType: this.__xoContext,
                 pipeline: IO_PIPELINE,
                 def,

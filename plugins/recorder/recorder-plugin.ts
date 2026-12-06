@@ -993,10 +993,16 @@ class RecorderPlugin extends XOpatPlugin{
         for(const layer of this.gl.layers()) this._glIndex(layer,layer.idsWithProp("presenterSids"));
     }
     private _glSetSids(layer:any,ids:number[],fn:(sids:string[])=>string[]):void{
-        if(!ids.length) return;
-        // Bookkeeping of the recording, not a drawing edit: no undo step.
-        layer.updateMany(ids,(r:any)=>({...r,props:{...(r.props||{}),presenterSids:fn(Array.isArray(r.props?.presenterSids)?r.props.presenterSids:[])}}),
-            {label:"props",history:false,source:"api"});
+        // Bookkeeping of the recording, not an edit: `setProps` skips undo, guards (a lock
+        // does not stop a step from showing it) and the CRUD mirror to a bound destination.
+        // Only annotations whose step list changes are written, grouped by the new list.
+        const byValue=new Map<string,number[]>();
+        for(const id of ids){
+            const cur=this._glSids(layer,id), next=fn(cur);
+            if(next.length===cur.length&&next.every((s,i)=>s===cur[i])) continue;
+            const key=JSON.stringify(next); let group=byValue.get(key); if(!group) byValue.set(key,group=[]); group.push(id);
+        }
+        for(const [key,group] of byValue){const next=JSON.parse(key); layer.setProps(group,{presenterSids:next.length?next:null});}
     }
     private _glShowStep(stepId:string|undefined,visible:boolean):void{
         if(!stepId) return;
@@ -1006,7 +1012,7 @@ class RecorderPlugin extends XOpatPlugin{
         const gl=this._glEngine(); if(!gl) return false;
         if(this.gl===gl) return true;
         this.gl=gl;
-        try{gl.registerProps("recorder",{presenterSids:"json"});}catch(error){console.warn("Recorder: presenterSids could not be declared.",error);}
+        try{gl.registerProps("recorder",{presenterSids:"json"});}catch(error){APPLICATION_CONTEXT.log("plugin.recorder").warn("presenterSids could not be declared.",error);}
         this._glBind();
         gl.addHandler("annotation-create",(e:any)=>{if(e.ids) this._glIndex(e.layer,e.ids); else this._glBind();});
         gl.addHandler("annotation-delete",(e:any)=>{if(e.ids) for(const id of e.ids) this._glDropRef(e.layer,id); else this._glBind();});
@@ -1020,7 +1026,7 @@ class RecorderPlugin extends XOpatPlugin{
         if(this.gl){
             const layer=this.gl.layerFor(VIEWER_MANAGER.getViewer(viewerId));
             if(!layer) return;
-            const ids=Array.from(layer.idsOf() as Uint32Array).filter(id=>!layer.isHidden(id));
+            const ids=Array.from(layer.idsOf() as Uint32Array).filter(id=>layer.isShown(id));
             for(const id of ids) this._glAddRef(layer,id,stepId);
             this._glSetSids(layer,ids,sids=>sids.includes(stepId)?sids:[...sids,stepId]);
             return;

@@ -8,8 +8,9 @@
     "stability": "deprecated",
     "categories": ["Annotations"],
     "keywords": ["annotations", "compatibility", "OSDAnnotations", "fabric"],
-    // Loaded before the WebGL annotation engine, which requires it. Nothing here:
-    // it finds the engine at runtime (singletonModule), never imports it.
+    // Opt-in: loaded by the elements that use OSDAnnotations (their `modules` /
+    // `requires`), never by the engine. Nothing here: it finds the engine at
+    // runtime (singletonModule), never imports it. README → "Loading it".
     "requires": [],
     // Full passes of old code over every annotation (canvas.getObjects().forEach,
     // visibility gates, visual policies) stop after this many, with one log entry.

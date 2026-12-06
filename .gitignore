@@ -82,7 +82,8 @@ Thumbs.db
 /openseadragon/
 /openseadragon-new/
 node_modules/
-/build/
+build/
+build/**
 /coverage/
 # Deployment configuration. `/env/*` rather than `/env/`: excluding the
 # directory itself means git never reconsiders anything inside it, so the
@@ -95,6 +96,9 @@ node_modules/
 !/env/parts/
 dist
 tmp
+# Workspace builds by default, some can be explicitly added if the worspace file is not a build
+index.workspace.js
+index.workspace.js.map
 
 # Vendored decoder payloads. The bare `dist` rule above matches at any depth and
 # wins over the module allowlist at the top of this file (last match wins), so

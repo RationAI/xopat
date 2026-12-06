@@ -181,6 +181,8 @@ export interface LayerDisplay {
     showAll(owner?: string): void;
     /** Hidden by an owner, a filter or its group (not by its class or annotation layer). */
     isHidden(id: number): boolean;
+    /** Drawn: not hidden, its class and annotation layer shown, on the current focal plane. */
+    isShown(id: number): boolean;
 
     /** Replace one owner's filters on this viewer (default owner `"user"`). */
     setFilters(specs: unknown, owner?: string): AnnotationFilterSpec[];

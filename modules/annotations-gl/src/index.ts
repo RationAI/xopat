@@ -1036,11 +1036,16 @@ class AnnotationsGLModule extends (XOpatModuleSingleton as any) implements Layer
             }
             if (Number.isFinite(minX)) { dx = at.x - (minX + maxX) / 2; dy = at.y - (minY + maxY) / 2; }
         }
+        const user = (globalThis as any).XOpatUser?.instance?.();
+        const author = user?.id ? {id: user.id, name: user.name} : undefined;
+        const created = Date.now();
         const copies = this._clipboard.map(r => {
-            const c = translated(r, dx, dy);
-            delete c.id;
-            delete c.uid;
-            return {...c, layerId: layer.layers.byId(c.layerId) ? c.layerId : undefined};
+            // A paste is a new annotation by this user: it takes the shape, class and
+            // labels, never the original's identity, remote record (`props`/`carry` may
+            // hold a server id), lock, discussion or origin group.
+            const {id: _id, uid: _uid, props: _props, carry: _carry, readOnly: _ro, locked: _locked,
+                comments: _comments, sessionID: _session, group: _group, order: _order, ...c} = translated(r, dx, dy);
+            return {...c, author, created, layerId: layer.layers.byId(c.layerId) ? c.layerId : undefined};
         });
         const ids = layer.add(copies);
         setTimeout(() => layer.selectIds(ids), 0);

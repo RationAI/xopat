@@ -165,12 +165,12 @@
             const box = { minX: bbox.x, minY: bbox.y, maxX: bbox.x + bbox.width, maxY: bbox.y + bbox.height };
             const frame = frames.frameFor(box);
             if (!frame) return { reason: 'not-on-region' };
-            const m = frames.matrix(frame);
-            if (!m) return { reason: 'degenerate-bounds' };
-            const det = m[0] * m[3] - m[1] * m[2];
-            if (Math.abs(m[1]) > 1e-9 * Math.abs(m[0]) || Math.abs(m[2]) > 1e-9 * Math.abs(m[3]) || det < 0) {
-                return { reason: 'rotated-region' };
-            }
+            // Only the region's own transform counts: the render works in viewport
+            // coordinates, so the viewport's rotation or flip (in `frames.matrix`) does not.
+            const ti = frame.tiledImage;
+            const rot = (((typeof ti?.getRotation === 'function' ? ti.getRotation(true) : 0) || 0) % 360 + 360) % 360;
+            const flip = typeof ti?.getFlip === 'function' ? ti.getFlip() === true : frame.flip === true;
+            if (Math.min(rot, 360 - rot) > 1e-9 || flip) return { reason: 'rotated-region' };
             return frames.boxToViewport(box) || { reason: 'degenerate-bounds' };
         }
         const tl = image.imageToViewportCoordinates(bbox.x, bbox.y);

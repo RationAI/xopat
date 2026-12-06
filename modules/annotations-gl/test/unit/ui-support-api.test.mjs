@@ -414,6 +414,31 @@ test("lock state: the flags decide until a policy speaks; a throwing policy has 
     expect(layer.isEditable(slot(a))).toBe(true);
 });
 
+test("a lock is enforced for every caller: comments and its own release pass, nothing else", async () => {
+    const { layer, host } = makeLayer();
+    const [user, imposed, free] = layer.add([rect(0, 0, 10, 10, { locked: true }), rect(20, 0, 10, 10, { readOnly: true }), rect(40, 0)]);
+    await settle();
+    // Not only the tools that ask `isEditable`: the record API (menus, scripts) too.
+    expect(layer.update(user, { label: "x" })).toBe(false);
+    expect(layer.remove([imposed])).toEqual([]);
+    expect(layer.setFlags([user], { private: true })).toEqual([]);
+    expect(layer.get(imposed)).not.toBeNull();
+    // A locked finding is still discussable.
+    expect(layer.addComment(user, { content: "hi" })).not.toBeNull();
+    expect(layer.get(user).comments.length).toBe(1);
+    // The user's own lock can be lifted, an imposed one cannot.
+    expect(layer.setFlags([imposed], { readOnly: false })).toEqual([]);
+    expect(layer.setFlags([user], { locked: false })).toEqual([user]);
+    expect(layer.update(user, { label: "x" })).toBe(true);
+    // A policy that makes an annotation immutable is enforced the same way.
+    const off = host.policies.registerLockPolicy("job", r => r.params.x === 40
+        ? { locked: true, mutable: false, releasable: false, reason: "Job running" } : undefined);
+    expect(layer.update(free, { label: "y" })).toBe(false);
+    expect(layer.setFlags([free], { locked: true })).toEqual([]);
+    off();
+    expect(layer.update(free, { label: "y" })).toBe(true);
+});
+
 test("privacy is offered only while a provider is registered", () => {
     const reg = new m.PolicyRegistry();
     let n = 0;

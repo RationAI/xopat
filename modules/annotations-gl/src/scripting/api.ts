@@ -3,8 +3,9 @@
  *
  * The same names as the fabric `annotations` module, so scripts and assistant
  * hints that say "annotations" reach whichever annotation backend the deployment
- * runs. When the fabric module is loaded it owns the names and this module
- * stays out: it does not ingest, and a later fabric ingest replaces it.
+ * runs. Registered only while this module is the engine (not dormant); the fabric
+ * module's own scripts then stand down even when something still loads that
+ * module (they check that annotations-gl is loaded and `annotations-fabric` absent).
  *
  * Every method acts on the viewer bound to the script context
  * (`this.activeViewer`), never on a global viewer.
@@ -48,9 +49,6 @@ export function registerScripting(module: ScriptingHost, moduleId: string) {
     const SM = g.ScriptingManager;
     if (!SM?.registerExternalApi || !SM.XOpatScriptingApi) return;
 
-    // The fabric engine registers the same namespaces. Its marker, not the global:
-    // the legacy-API layer over this module defines `OSDAnnotations` too.
-    const yields = () => g.OSDAnnotations?.engine === "fabric";
     const dtypesSource = {
         kind: "url",
         value: `${g.APPLICATION_CONTEXT?.url ?? ""}modules/${moduleId}/scripting/annotations-gl.d.ts`,
@@ -59,10 +57,6 @@ export function registerScripting(module: ScriptingHost, moduleId: string) {
     const Base = SM.XOpatScriptingApi as new (...args: any[]) => any;
 
     class Common extends Base {
-        isAvailable(): boolean {
-            return !yields();
-        }
-
         _layer(): GLAnnotationLayer {
             const layer = module.layerFor((this as any).activeViewer);
             if (!layer) throw new Error("Annotations are not available for the bound viewer.");
@@ -646,7 +640,6 @@ export function registerScripting(module: ScriptingHost, moduleId: string) {
 
     for (const [namespace, Api] of [["annotationsRead", XOpatAnnotationsReadScriptApi], ["annotationsWrite", XOpatAnnotationsWriteScriptApi]] as const) {
         SM.registerExternalApi(async (manager: any) => {
-            if (yields()) return;
             await manager.ingestApi(new (Api as any)(namespace));
         }, {label: namespace});
     }

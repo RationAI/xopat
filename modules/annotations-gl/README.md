@@ -277,6 +277,12 @@ because nothing here may cost a JS call per annotation per frame. Types:
 | `getHistoryDelegate()` on a mode | `Tool.canUndo/undo/canRedo/redo` |
 | `startEditModeForObject`, `canvas.sendToBack` | `layer.edit(id)`, `layer.moveOrder(ids, "back")` |
 
+Code that cannot be ported yet (an external plugin) can keep calling
+`OSDAnnotations` through the deprecated
+[`annotations-legacy`](../annotations-legacy/README.md) compatibility module. This
+engine does not load it: the code that needs it declares it (`modules` /
+`requires` in its `include.json`).
+
 The pattern that changes most: the fabric module *asks* a callback about every
 object (`obj => visuals`, `obj => visible`); here the owner *tells* the layer
 which ids are affected, when its own state changes. React to the
