@@ -469,6 +469,60 @@ test("magic wand: removing on empty ground changes nothing", async () => {
     expect(layer.count).toBe(0);
 });
 
+test("magic wand: a press on empty ground makes a new annotation even while another one is selected", async () => {
+    const { layer, fire } = makeLayer();
+    frameFor = () => frame(200, 100, WHITE, [[120, 20, 170, 70, RED]]);
+    const [kept] = [layer.create({ type: 1, rings: [[0, 0, 30, 0, 30, 30, 0, 30]] }, false)];
+    await settle(5);
+    layer.selectIds([kept]);
+    layer.setTool("magic-wand");
+    fire("canvas-press", 140, 40);
+    fire("canvas-release", 140, 40);
+    await settle();
+    expect(layer.count).toBe(2);
+    expect(layer.bbox(kept)).toEqual({ minX: 0, minY: 0, maxX: 30, maxY: 30 });
+});
+
+test("magic wand: hovering shows the annotation a press would grow; a press on it grows it", async () => {
+    const { layer, host, fire, move } = makeLayer();
+    frameFor = () => frame(200, 100, WHITE, [[40, 20, 90, 70, RED]]);
+    const hovered = [];
+    host.emit = (name, e) => { if (name === "annotation-hover") hovered.push(e.id); };
+    const id = layer.create({ type: 1, rings: [[40, 20, 60, 20, 60, 70, 40, 70]] }, false);
+    await settle(5);
+    layer.setTool("magic-wand");
+    move(50, 40);
+    await settle();
+    expect(hovered.at(-1)).toBe(id);
+    move(150, 80);
+    await settle();
+    expect(hovered.at(-1)).toBeNull();
+    fire("canvas-press", 50, 40);
+    fire("canvas-drag", 80, 40);
+    fire("canvas-release", 80, 40);
+    await settle(120);
+    expect(layer.count).toBe(1);
+    expect(layer.bbox(id)).toEqual({ minX: 40, minY: 20, maxX: 90, maxY: 70 });
+});
+
+test("Escape in an idle tool returns to select; a stroke in progress is cancelled first", async () => {
+    const { layer, fire } = makeLayer();
+    frameFor = () => frame(200, 100, WHITE, [[40, 20, 90, 70, RED]]);
+    for (const tool of ["magic-wand", "brush-add", "brush-remove"]) {
+        layer.setTool(tool);
+        expect(layer.handleKey("Escape")).toBe(true);
+        expect(layer.tool.id).toBe("select");
+    }
+    layer.setTool("brush-add");
+    fire("canvas-press", 60, 40);
+    expect(layer.handleKey("Escape")).toBe(true);
+    expect(layer.tool.id).toBe("brush-add");
+    fire("canvas-release", 60, 40);
+    // In select with nothing selected, Escape has nothing left to do.
+    layer.setTool("select");
+    expect(layer.handleKey("Escape")).toBe(false);
+});
+
 // ------------------------------------------------------------------ viewport segmentation
 
 test("segmentFrame outlines every painted area, with its holes, and refuses a frame that is painted all over", () => {

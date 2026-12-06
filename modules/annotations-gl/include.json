@@ -44,6 +44,11 @@
     // "cluster": a crowded region up to this many screen pixels wide becomes
     // one pill. Clamped to 32..512.
     "clusterCellPx": 96,
+    // Point markers are 5 screen px in radius at native resolution and closer;
+    // zoomed out they shrink (with the square root of the zoom) down to this
+    // radius, so dense points do not fuse into blobs. Set to 5 or more to keep
+    // them constant. Clamped to 0.5..16.
+    "pointMinPx": 2,
     // Maximum annotations per render chunk. Bounds the cost of rebuilding the
     // geometry of one chunk after an edit. Clamped to 256..65536.
     "chunkCapacity": 2048,

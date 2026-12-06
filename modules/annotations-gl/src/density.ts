@@ -16,6 +16,7 @@
  * Pure: no DOM, no GL (unit tested).
  */
 import type {Chunk, ChunkIndex, KdNode} from "./chunks";
+import {pointPxAt} from "./marker-size";
 
 export type DensityMode = "off" | "cull" | "cluster";
 
@@ -33,6 +34,7 @@ export interface DensitySettings {
     clusterCellPx?: number;
     dotPx: number;
     pointPx: number;
+    pointMinPx?: number;
     lodPx: number;
 }
 
@@ -86,10 +88,11 @@ export function planDensity(index: ChunkIndex, view: DensityView, s: DensitySett
     const threshold = Math.max(0.01, s.densityCoverage ?? 0.35);
     const cellPx = Math.max(1, s.clusterCellPx ?? 96);
     const dotArea = Math.PI * s.dotPx * s.dotPx;
-    const pointArea = Math.PI * s.pointPx * s.pointPx;
+    const pointPx = pointPxAt(s, scale);
+    const pointArea = Math.PI * pointPx * pointPx;
     const lodImg = s.lodPx / scale;
     // A region is as wide as its centres spread, plus the marks painted around them.
-    const padOf = (a: Agg) => 2 * (a.points ? s.pointPx : s.dotPx);
+    const padOf = (a: Agg) => 2 * (a.points ? pointPx : s.dotPx);
     const vb = view.bounds;
 
     const aggregate = (node: KdNode): Agg | null => {

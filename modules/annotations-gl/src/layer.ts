@@ -8,7 +8,8 @@
 import {AnnotationStore} from "./store";
 import {ChunkIndex} from "./chunks";
 import type {Chunk} from "./chunks";
-import type {AnnotationLayer} from "./api";
+import type {AnnotationLayer, SimilarityCriterion} from "./api";
+import {pointPxAt} from "./marker-size";
 import {GLRenderer} from "./gl/renderer";
 import type {RenderSettings, ViewState} from "./gl/renderer";
 import {GroupRegistry, LayerRegistry} from "./presets";
@@ -1150,7 +1151,7 @@ export class GLAnnotationLayer implements AnnotationLayer {
             const b = slot * 4;
             const [cx, cy] = toScreen(this._viewOfSlot(slot, v), (bb[b] + bb[b + 2]) / 2, (bb[b + 1] + bb[b + 3]) / 2);
             // A point's pill sits above its marker instead of covering it.
-            drawPillBitmap(ctx, bmp, cx, isMarkerCode(st.type[slot]) ? cy - s.pointPx - bmp.h / 2 - 2 : cy, v.dpr);
+            drawPillBitmap(ctx, bmp, cx, isMarkerCode(st.type[slot]) ? cy - pointPxAt(s, v.scale) - bmp.h / 2 - 2 : cy, v.dpr);
         }
         ctx.restore();
     }
@@ -1686,7 +1687,7 @@ export class GLAnnotationLayer implements AnnotationLayer {
         this.layers.ordered().forEach((l, k) => { rank[l.index] = k; });
         return hitTest(this.store, this.chunks, x, y, {
             tol: this.host.settings.hitTolerancePx / scale + Math.max(0, reach),
-            pointRadius: this.host.settings.pointPx / scale,
+            pointRadius: pointPxAt(this.host.settings, scale) / scale,
             accept: s => this._pickable(s),
             layerRank: rank,
         });
@@ -2074,6 +2075,8 @@ export class GLAnnotationLayer implements AnnotationLayer {
         if (next.onActivate() === false) return false;
         prev.onDeactivate();
         this._tool = next;
+        // What the previous tool pointed at (a hover, a wand target) means nothing to the next one.
+        this.setHover(-1);
         this.setCursor(this._navHeld ? "grab" : next.cursor);
         this.requestRender();
         return true;
@@ -2161,6 +2164,8 @@ export class GLAnnotationLayer implements AnnotationLayer {
             this.removeSelection();
             return true;
         }
+        // An idle tool that had no use for Escape gives way to the default one: every mode leaves the same way.
+        if (key === "Escape" && !this._tool.busy && this._tool.id !== "select") return this.requestTool("select");
         return false;
     }
 
@@ -2819,7 +2824,7 @@ export class GLAnnotationLayer implements AnnotationLayer {
         const tol = this.host.settings.hitTolerancePx / (v?.scale || 1);
         for (let i = recs.length - 1; i >= 0; i--) {
             const kind = KINDS.get(recs[i].type);
-            if (kind && containsKind(kind, recs[i].rings, x, y, tol, this.host.settings.pointPx / (v?.scale || 1))) return i;
+            if (kind && containsKind(kind, recs[i].rings, x, y, tol, pointPxAt(this.host.settings, v?.scale || 1) / (v?.scale || 1))) return i;
         }
         return -1;
     }
@@ -3300,34 +3305,14 @@ export class GLAnnotationLayer implements AnnotationLayer {
      * layer (`{layerId}`) or a new one (`{name?, collapsed?}`). One undo step.
      * Returns the layer and the ids moved, or null when there is nothing to do.
      */
-    groupByCriterion(id: number, criterion: "kind" | "preset" | "author" | "category",
+    groupByCriterion(id: number, criterion: SimilarityCriterion,
                      target: {layerId: string} | {name?: string; collapsed?: boolean},
                      options: {source?: ChangeSource} = {}): {layerId: string; ids: number[]} | null {
         const st = this.store;
         const ref = st.slotOf(id);
         if (ref < 0 || !this.layers.enabled) return null;
-        const presets = this.host.presets;
-        let match: (s: number) => boolean;
-        if (criterion === "kind") {
-            const t = st.type[ref];
-            match = s => st.type[s] === t;
-        } else if (criterion === "preset") {
-            const p = st.preset[ref];
-            match = s => st.preset[s] === p;
-        } else if (criterion === "category") {
-            const name = presets.nameOf(presets.byIndex(st.preset[ref]));
-            const same = new Set(presets.all().filter(p => presets.nameOf(p) === name).map(p => p.index));
-            match = s => same.has(st.preset[s]);
-        } else {
-            const key = (s: number) => {
-                const ex = st.extra(s);
-                const v = ex?.author?.id ?? ex?.author?.name ?? ex?.sessionID;
-                return v === undefined ? undefined : String(v);
-            };
-            const who = key(ref);
-            if (who === undefined) return null;
-            match = s => key(s) === who;
-        }
+        const match = this._similarMatcher(ref, criterion);
+        if (!match) return null;
         const from = st.layer[ref];
         const ids: number[] = [];
         for (let s = 0; s < st.used; s++) if (st.type[s] && st.layer[s] === from && match(s)) ids.push(st.idOf(s));
@@ -3355,6 +3340,58 @@ export class GLAnnotationLayer implements AnnotationLayer {
         for (let s = 0; s < st.used; s++) {
             if (!st.type[s] || (li !== undefined && st.layer[s] !== li)) continue;
             if (this._drawable(s)) slots.push(s);
+        }
+        this.select(slots, "replace", false);
+        return slots.length;
+    }
+
+    /**
+     * What "like this one" means for `criterion`: same shape `kind`, same class
+     * (`preset`), same class name (`category`) or same `author`. Null when the
+     * reference has nothing to compare by (an annotation without an author).
+     */
+    private _similarMatcher(ref: number, criterion: SimilarityCriterion): ((s: number) => boolean) | null {
+        const st = this.store;
+        const presets = this.host.presets;
+        if (criterion === "kind") {
+            const t = st.type[ref];
+            return s => st.type[s] === t;
+        }
+        if (criterion === "preset") {
+            const p = st.preset[ref];
+            return s => st.preset[s] === p;
+        }
+        if (criterion === "category") {
+            const name = presets.nameOf(presets.byIndex(st.preset[ref]));
+            const same = new Set(presets.all().filter(p => presets.nameOf(p) === name).map(p => p.index));
+            return s => same.has(st.preset[s]);
+        }
+        const key = (s: number) => {
+            const ex = st.extra(s);
+            const v = ex?.author?.id ?? ex?.author?.name ?? ex?.sessionID;
+            return v === undefined ? undefined : String(v);
+        };
+        const who = key(ref);
+        if (who === undefined) return null;
+        return s => key(s) === who;
+    }
+
+    /**
+     * Select every visible annotation like a given one (see `groupByCriterion`
+     * for the criteria) — across the slide, or only its layer with `sameLayer`.
+     * Replaces the selection. Returns how many.
+     */
+    selectSimilar(id: number, criterion: SimilarityCriterion, filter: {sameLayer?: boolean} = {}): number {
+        const st = this.store;
+        const ref = st.slotOf(id);
+        if (ref < 0) return 0;
+        const match = this._similarMatcher(ref, criterion);
+        if (!match) return 0;
+        const from = filter.sameLayer ? st.layer[ref] : undefined;
+        const slots: number[] = [];
+        for (let s = 0; s < st.used; s++) {
+            if (!st.type[s] || (from !== undefined && st.layer[s] !== from)) continue;
+            if (match(s) && this._drawable(s)) slots.push(s);
         }
         this.select(slots, "replace", false);
         return slots.length;

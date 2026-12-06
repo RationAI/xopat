@@ -21,6 +21,12 @@ export interface MenuItem {
  */
 export const BULK_LIMIT = 50_000;
 
+/** What "alike" means in Group and Select similar: criterion, label key, icon. */
+const SIMILARITY: [AnnotationsGL.SimilarityCriterion, string, string][] = [
+    ["kind", "context.sameShapeType", "ph-shapes"], ["preset", "context.samePreset", "ph-tag"],
+    ["author", "context.sameAuthor", "ph-user"], ["category", "context.sameCategoryText", "ph-text-aa"],
+];
+
 export interface ActionContext {
     layer: GLLayer;
     /** The annotation the menu was opened on, if any. */
@@ -128,16 +134,18 @@ export class AnnotationActions {
                 action: () => gl.cut(layer)},
             {title: this.t("context.paste"), icon: "ph-clipboard", disabled: !canPaste, containerCss: canPaste ? "" : disabledCss,
                 action: () => this.paste(layer, ctx.at)},
-            {title: this.t("context.delete"), icon: "ph-trash", disabled: !ids.length || !editing, containerCss: ids.length && editing ? "" : disabledCss,
-                action: () => layer.removeSelection()},
         );
-
-        items.push({title: this.t("context.selectAll"), icon: "ph-selection-all", action: () => { layer.selectAll(); }});
-        if (row?.layerId && gl.layersEnabled) {
-            items.push({title: this.t("context.selectAllInLayer"), icon: "ph-stack", action: () => { layer.selectAll({layerId: row.layerId}); }});
-        }
-        items.push({title: this.t("context.deselect"), icon: "ph-selection-slash", disabled: !selected.length,
-            containerCss: selected.length ? "" : disabledCss, action: () => layer.selectIds([])});
+        // Clicked off the selection's annotations (or on empty slide): Delete still means the selection.
+        const doomed = ids.length ? ids : selected;
+        const canDelete = doomed.length > 0 && editing;
+        items.push({title: doomed.length > 1 ? this.t("context.deleteSelection", {count: doomed.length}) : this.t("context.delete"),
+            icon: "ph-trash", disabled: !canDelete, containerCss: canDelete ? "" : disabledCss,
+            action: () => {
+                if (!this.withinLimit(doomed.length)) return;
+                if (doomed !== selected) layer.selectIds(doomed);
+                layer.removeSelection();
+            }});
+        items.push({title: this.t("context.selection"), icon: "ph-selection", children: this._selectionItems(layer, target, row?.layerId, selected.length > 0)});
 
         if (target !== undefined && editing) {
             if (gl.layersEnabled) {
@@ -178,6 +186,42 @@ export class AnnotationActions {
         return items;
     }
 
+    /** "Selection": select all / in layer / similar, deselect, and delete everything visible. */
+    private _selectionItems(layer: GLLayer, target: number | undefined, ownLayer: string | undefined, anySelected: boolean): MenuItem[] {
+        const gl = this.host.gl;
+        const items: MenuItem[] = [{title: this.t("context.selectAll"), icon: "ph-selection-all", action: () => { layer.selectAll(); }}];
+        if (ownLayer && gl.layersEnabled) {
+            items.push({title: this.t("context.selectAllInLayer"), icon: "ph-stack", action: () => { layer.selectAll({layerId: ownLayer}); }});
+        }
+        if (target !== undefined) {
+            items.push({title: this.t("context.selectSimilar"), icon: "ph-funnel", children: SIMILARITY.map(([criterion, key, icon]) => ({
+                title: this.t(key), icon, action: () => {
+                    if (!layer.selectSimilar(target, criterion)) toast(this.t("errors.nothingSimilar"), "info", 2500, layer.viewer);
+                },
+            }))});
+        }
+        items.push({title: this.t("context.deselect"), icon: "ph-selection-slash", disabled: !anySelected,
+            containerCss: anySelected ? "" : "opacity-40 pointer-events-none", action: () => layer.selectIds([])});
+        if (gl.editingEnabled && layer.count > 0) {
+            items.push({title: this.t("context.deleteAll"), icon: "ph-trash", iconCss: "color: var(--color-error);",
+                action: () => { void this.deleteAllVisible(layer); }});
+        }
+        return items;
+    }
+
+    /** Delete every visible annotation the user may delete, after asking. One undo step. */
+    async deleteAllVisible(layer: GLLayer) {
+        const before = layer.selectedIds();
+        const count = layer.selectAll();
+        if (!count || !this.withinLimit(count)) { layer.selectIds(before); return; }
+        const ok = await (globalThis as any).UI.Modal.confirm({
+            header: this.t("context.deleteAll"),
+            body: this.t("context.deleteAllConfirm", {count}),
+            confirmLabel: this.t("context.delete"),
+        });
+        if (ok) layer.removeSelection(); else layer.selectIds(before);
+    }
+
     /** "Group": file the selection, or everything like the clicked annotation, under one layer. */
     private _groupItems(layer: GLLayer, target: number, selected: number[], ownLayer: string | undefined): MenuItem[] {
         const targets = (pick: (t: {layerId: string} | {collapsed: boolean}) => void): MenuItem[] => [
@@ -191,11 +235,7 @@ export class AnnotationActions {
             disabled: !many, containerCss: many ? "" : "opacity-40 pointer-events-none",
             children: many ? targets(t => this.moveToLayer(layer, selected, "layerId" in t ? t.layerId : this.newLayer(layer, true))) : undefined,
         }];
-        const criteria: ["kind" | "preset" | "author" | "category", string, string][] = [
-            ["kind", "context.sameShapeType", "ph-shapes"], ["preset", "context.samePreset", "ph-tag"],
-            ["author", "context.sameAuthor", "ph-user"], ["category", "context.sameCategoryText", "ph-text-aa"],
-        ];
-        for (const [criterion, key, icon] of criteria) {
+        for (const [criterion, key, icon] of SIMILARITY) {
             items.push({title: this.t(key), icon, children: targets(t => {
                 const done = layer.groupByCriterion(target, criterion,
                     "layerId" in t ? t : {name: this.t("board.layerName", {name: String(layer.layers.ordered().length + 1)}), collapsed: true},

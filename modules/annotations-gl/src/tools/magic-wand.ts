@@ -2,6 +2,11 @@
  * Magic wand: press and drag over the image to add what the wand detects to an
  * annotation; drag with the right button (or with Alt) to take it away.
  *
+ * Which annotation changes follows the brush: the one the press lands on (a
+ * selected one first); a press on empty ground starts a new annotation. While
+ * idle, the annotation a press would grow is hovered, so the choice is visible
+ * before it is made.
+ *
  * Nothing is detected while merely hovering. The viewport is read once per
  * view, at CSS-pixel resolution, and a stroke works on that frozen frame; every
  * seed compares against the average colour of its neighbourhood, and a stroke
@@ -129,15 +134,32 @@ export class MagicWandTool extends Tool {
         return this._reading;
     }
 
-    private _pickTarget(p: Pt): number {
+    /**
+     * The area annotation under `p`, a selected one first. With none: -1 when
+     * adding (a new annotation), and when removing the one selected annotation,
+     * so a removing stroke may start beside the shape. Selection alone never
+     * makes an adding stroke edit a shape it does not start on.
+     */
+    private _pickTarget(p: Pt, add: boolean): number {
         const editable = (s: number) => {
             const r = this.host.recordOf(s);
             return !!r && isAreaCode(r.type) && this.host.isEditable(s);
         };
-        const selected = Array.from(this.host.selection).filter(editable);
-        if (selected.length === 1) return selected[0];
-        for (const s of this.host.hitAll(p.x, p.y)) if (editable(s)) return s;
+        const hits = this.host.hitAll(p.x, p.y).filter(editable);
+        const selected = hits.find(s => this.host.selection.has(s));
+        if (selected !== undefined) return selected;
+        if (hits.length) return hits[0];
+        if (!add) {
+            const sel = Array.from(this.host.selection).filter(editable);
+            if (sel.length === 1) return sel[0];
+        }
         return -1;
+    }
+
+    /** Idle: hover the annotation a press here would grow; nothing hovered = a new one. */
+    onMove(p: Pt | null): void {
+        if (this._stroke) return;
+        this.host.setHover(p ? this._pickTarget(p, true) : -1);
     }
 
     onPress(p: Pt, e: any): boolean {
@@ -148,8 +170,10 @@ export class MagicWandTool extends Tool {
         // A press before the previous stroke was flushed closes that one with what it has.
         if (this._stroke) this._finish(this._stroke, this._snapshot);
         const add = this.host.button === "primary" && !modsOf(e).alt;
-        this._stroke = {add, points: [p], seeds: [], last: null, lastPoint: null, target: this._pickTarget(p), region: null,
+        const target = this._pickTarget(p, add);
+        this._stroke = {add, points: [p], seeds: [], last: null, lastPoint: null, target, region: null,
             released: false, leaked: false, grown: false, preview: [], previewAt: 0};
+        this.host.setHover(target);
         this._schedule();
         return true;
     }
@@ -221,7 +245,8 @@ export class MagicWandTool extends Tool {
         const grown = this._grow(stroke, snapshot);
         // A removing stroke that began on empty ground edits the first annotation it reaches.
         const reached = !stroke.add && stroke.target < 0 && !!stroke.lastPoint
-            && (stroke.target = this._pickTarget(stroke.lastPoint)) >= 0;
+            && (stroke.target = this._pickTarget(stroke.lastPoint, false)) >= 0;
+        if (reached) this.host.setHover(stroke.target);
         if (grown || reached) {
             if (grown) stroke.grown = true;
             const now = performance.now();
@@ -291,7 +316,7 @@ export class MagicWandTool extends Tool {
         if (!rings.length) return;
         let target = stroke.target;
         // A removing stroke that started on nothing edits the annotation it ended on.
-        if (target < 0 && !stroke.add && stroke.lastPoint) target = this._pickTarget(stroke.lastPoint);
+        if (target < 0 && !stroke.add && stroke.lastPoint) target = this._pickTarget(stroke.lastPoint, false);
         if (target < 0 && !stroke.add) return;
         this.host.combine(target, rings, stroke.add ? "add" : "remove", 1 / (snap.view.scale || 1));
     }

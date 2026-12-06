@@ -150,6 +150,8 @@ class AnnotationsGLModule extends (XOpatModuleSingleton as any) implements Layer
             strokePx: pref("strokePx", 0.5, 16, 1.5),
             dotPx: 1.6,
             pointPx: 5,
+            // Zoomed out, point markers shrink toward this radius (CSS px); set it to pointPx for a constant size.
+            pointMinPx: clamp(meta("pointMinPx"), 0.5, 16, 2),
             dashPx: 8,
             lodPx: clamp(meta("lodPx"), 0.5, 32, 3),
             // A display preference; no default is passed, so the deployment's value is the fallback.

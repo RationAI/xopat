@@ -95,7 +95,7 @@ export class AnnotationsGLGui extends (XOpatPlugin as any) implements Host {
             // A session entry replaces the deployment's entry with the same id.
             quickDraw: normalizeQuickDraw(this.getStaticMeta("quickDraw", []), this.getOption("quickDraw", [], false)),
         });
-        this.toolbar = new AnnotationToolbar(this, this.presets, () => this.editor.open());
+        this.toolbar = new AnnotationToolbar(this, this.presets, () => this.editor.open(), () => this.rois.toggleConstraint());
         this.actions = new AnnotationActions(this, this.presets);
         this.rois = new RoiController(this);
         this.actions.rois = this.rois;

@@ -19,6 +19,7 @@ import {KINDS} from "../kinds";
 import type {StyleRegistry} from "../styles";
 import {STYLE_COLUMNS, STYLE_ROWS} from "../styles";
 import {Flag, Shape} from "../types";
+import {pointPxAt} from "../marker-size";
 import {ATTR, DOT_FS, DOT_VS, FILL_FS, FILL_VS, STROKE_FS, STROKE_VS} from "./shaders";
 import {Suppress} from "../density";
 import type {DensityMode, DensityPlan} from "../density";
@@ -58,6 +59,8 @@ export interface RenderSettings {
     strokePx: number;
     dotPx: number;
     pointPx: number;
+    /** Smallest point marker radius when zoomed out (CSS px), see `marker-size.ts`. */
+    pointMinPx?: number;
     lodPx: number;
     dashPx: number;
     buildBudgetMs: number;
@@ -824,7 +827,7 @@ export class GLRenderer {
 
         bindCommon(this._dot);
         gl.uniform1f(this._dot.u.u_dotPx, s.dotPx * dpr);
-        gl.uniform1f(this._dot.u.u_pointPx, s.pointPx * dpr);
+        gl.uniform1f(this._dot.u.u_pointPx, pointPxAt(s, scale / dpr) * dpr);
         // Never above the level-of-detail size: past it a shape is real geometry.
         gl.uniform1f(this._dot.u.u_cull, plan?.mode === "cull" ? Math.min(s.cullPx ?? 0, s.lodPx) * dpr : 0);
         for (const pass of passes) {

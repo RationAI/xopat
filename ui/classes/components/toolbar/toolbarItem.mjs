@@ -2,6 +2,7 @@ import { BaseComponent, BaseSelectableComponent } from "../../baseComponent.mjs"
 import { Button } from "../../elements/buttons.mjs";
 import { iconComponentFor } from "../../elements/ph-icon.mjs";
 import { bindToolbarOrientation } from "./toolbarOrientation.mjs";
+import van from "../../../vanjs.mjs";
 
 /**
  * @class ToolbarItem
@@ -15,11 +16,17 @@ import { bindToolbarOrientation } from "./toolbarOrientation.mjs";
  * @param {string} [options.tooltip] - Hover tooltip (title attribute). Falls back to `label`.
  * @param {Function} [options.onClick] - The function to execute when the button is clicked.
  * @param {object} [options.extraClasses] - Additional classes to apply to the button.
+ * @param {boolean} [options.toggle] - A switch, not a tool: the item carries an on/off state
+ *   ({@link ToolbarItem#setPressed}) shown as a status dot and `aria-pressed`, never as the
+ *   primary-colour selection that marks the active tool of a group.
+ * @param {boolean} [options.pressed] - Initial state of a toggle item.
  */
 class ToolbarItem extends BaseSelectableComponent {
     constructor(options = undefined, ...args) {
         options = super(options, ...args).options;
         this._button = null;
+        this._pressed = van.state(!!this.options.pressed);
+        this._tooltip = this.options.tooltip ?? this.options.label ?? "";
     }
 
     /**
@@ -29,6 +36,15 @@ class ToolbarItem extends BaseSelectableComponent {
     create() {
         const raw = this.options.icon;
         const iconComp = (raw instanceof BaseComponent) ? raw : iconComponentFor(raw);
+        const toggle = !!this.options.toggle;
+        // A switch's state reads as a status light in the corner, so it never looks like
+        // the selected tool of a group. Inline geometry: the shipped Tailwind is purged.
+        const dot = toggle ? van.tags.span({
+            "aria-hidden": "true",
+            class: () => this._pressed.val ? "bg-success" : "",
+            style: () => "position:absolute;top:3px;right:3px;width:7px;height:7px;border-radius:9999px;pointer-events:none;"
+                + (this._pressed.val ? "" : "border:1.5px solid currentColor;opacity:.45;"),
+        }) : null;
 
         this._button = new Button({
             id: this.id,
@@ -39,13 +55,16 @@ class ToolbarItem extends BaseSelectableComponent {
             onClick: this.options.onClick,
             size: Button.SIZE.SMALL,
             extraClasses: {
+                ...(toggle ? { toggle: "relative" } : {}),
                 ...(this.options.extraClasses || {})
             },
+            // Extra properties are string-only van states: `setPressed` updates them in place.
             extraProperties: {
-                title: this.options.tooltip ?? this.options.label ?? "",
-                "data-toolbar-item": this.itemID
+                title: this._tooltip,
+                "data-toolbar-item": this.itemID,
+                ...(toggle ? { "aria-pressed": this._pressed.val ? "true" : "false" } : {})
             }
-        }, iconComp);
+        }, iconComp, ...(dot ? [dot] : []));
 
         const el = this._button.create();
         // Vertical toolbar: every control collapses to the same 32px square, so
@@ -68,6 +87,20 @@ class ToolbarItem extends BaseSelectableComponent {
      */
     setSelected(selected) {
         this._button.toggleClass("selection", "btn-primary", selected);
+    }
+
+    /**
+     * State of a `toggle` item; optionally its tooltip too, so it can say what
+     * the switch does from that state. No-op styling for plain items.
+     * @param {boolean} pressed
+     * @param {string} [tooltip]
+     */
+    setPressed(pressed, tooltip = undefined) {
+        this._pressed.val = !!pressed;
+        if (tooltip !== undefined) this._tooltip = tooltip;
+        if (!this._button) return;
+        if (this.options.toggle) this._button.setExtraProperty("aria-pressed", pressed ? "true" : "false");
+        if (tooltip !== undefined) this._button.setExtraProperty("title", tooltip);
     }
 
     /**

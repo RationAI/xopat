@@ -369,6 +369,28 @@ test("selectAll takes visible annotations only, optionally of one layer", async 
     expect(layer.selectAll({ layerId: "missing" })).toBe(0);
 });
 
+test("selectSimilar picks visible annotations alike across layers, or only the reference's layer", async () => {
+    const { layer, stroma } = makeLayer();
+    layer.layers.ensureActive();
+    const second = layer.layers.create("Second");
+    const ids = layer.add([
+        rect(0, 0), rect(20, 0, 10, 10, { layerId: second.id }),
+        rect(40, 0, 10, 10, { presetId: stroma.presetID }),
+        { type: S.POINT, rings: [[5, 50]], params: { x: 5, y: 50 }, author: { id: "u1" } },
+        { type: S.POINT, rings: [[9, 50]], params: { x: 9, y: 50 }, presetId: stroma.presetID, author: { id: "u1" } },
+    ]);
+    await settle();
+    expect(layer.selectSimilar(ids[0], "kind")).toBe(3);
+    expect(layer.selectSimilar(ids[0], "kind", { sameLayer: true })).toBe(2);
+    expect(layer.selectSimilar(ids[2], "preset")).toBe(2);
+    expect(layer.selectedIds().sort()).toEqual([ids[2], ids[4]].sort());
+    expect(layer.selectSimilar(ids[3], "author")).toBe(2);
+    layer.hide([ids[4]], "test");
+    expect(layer.selectSimilar(ids[3], "author")).toBe(1);
+    expect(layer.selectSimilar(ids[0], "author")).toBe(0);
+    expect(layer.selectSimilar(-1, "kind")).toBe(0);
+});
+
 // ------------------------------------------------------------------ locks and privacy
 
 test("lock state: the flags decide until a policy speaks; a throwing policy has no say", async () => {

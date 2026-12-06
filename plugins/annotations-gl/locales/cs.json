@@ -63,6 +63,7 @@
     "hide": "skrýt anotace"
   },
   "errors": {
+    "nothingSimilar": "Nic dalšího viditelného neodpovídá.",
     "annotationsDisabled": "Anotace jsou vypnuté. Nejprve je zapněte.",
     "metaCreateFail": "Pole „{{name}}“ se nepodařilo vytvořit.",
     "metaDeleteFail": "Pole se nepodařilo smazat.",
@@ -80,6 +81,11 @@
     "canvas": "Kreslí se přímo na sklíčku: v liště zvolte třídu a tvar a kreslete. Pravým tlačítkem na anotaci ji zkopírujete, přesunete nebo smažete."
   },
   "context": {
+    "deleteSelection": "Smazat anotace ({{count}})",
+    "selection": "Výběr",
+    "selectSimilar": "Vybrat podobné",
+    "deleteAll": "Smazat vše viditelné…",
+    "deleteAllConfirm": "Smazat všech {{count}} viditelných anotací? Skryté, odfiltrované a zamčené zůstanou. Lze vrátit zpět.",
     "annotation": "Anotace",
     "changePreset": "Změnit třídu",
     "selectPresetLeft": "Kreslit třídou (levé tlačítko)",

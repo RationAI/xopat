@@ -11,6 +11,7 @@ const { build, cleanup } = makeBuilder("density");
 const { AnnotationStore } = await build("store");
 const { ChunkIndex } = await build("chunks");
 const { planDensity, isWithheld, densityModeOf, Suppress, MIN_CROWD } = await build("density");
+const { pointPxAt } = await build("marker-size");
 test.afterAll(cleanup);
 
 const POLY = 1, POINT = 5;
@@ -200,4 +201,15 @@ test("isWithheld mirrors the dot shader", () => {
     // cluster mode has no size rule of its own
     expect(isWithheld("cluster", Suppress.NONE, false, 0.1, 3, 1)).toBe(false);
     expect(isWithheld("off", Suppress.ALL, false, 0.1, 3, 1)).toBe(false);
+});
+
+test("point markers keep their size up close and shrink toward a floor zoomed out", () => {
+    const s = { pointPx: 5, pointMinPx: 2 };
+    expect(pointPxAt(s, 1)).toBe(5);
+    expect(pointPxAt(s, 4)).toBe(5);
+    expect(pointPxAt(s, 0.25)).toBeCloseTo(2.5);
+    expect(pointPxAt(s, 0.001)).toBe(2);
+    expect(pointPxAt({ pointPx: 5, pointMinPx: 5 }, 0.01)).toBe(5);
+    expect(pointPxAt({ pointPx: 5 }, 0.0001)).toBe(2);
+    expect(pointPxAt(s, 0)).toBe(5);
 });

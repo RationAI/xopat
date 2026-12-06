@@ -13,7 +13,11 @@ export const EDIT_TOOL = "edit";
 
 export type ToolSlot = "select" | "shape" | "brush" | "auto" | "edit" | "custom";
 
-/** Which toolbar slot a tool belongs to. Anything unknown is a tool an extension registered. */
+/**
+ * Which toolbar slot a tool belongs to. Anything unknown is "custom": a tool an
+ * extension registered, or a built-in shape left out of `shapes` (the toolbar
+ * shows no button for the latter).
+ */
 export function toolSlot(id: string, shapes: readonly string[]): ToolSlot {
     if (SELECT_TOOLS.includes(id)) return "select";
     if (shapes.includes(id)) return "shape";

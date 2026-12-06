@@ -220,6 +220,8 @@ export interface LayerInteraction {
     selectWithin(area: {bounds: Bounds} | {polygon: ArrayLike<number>}, mode?: "replace" | "add" | "remove"): number[];
     /** Select every visible annotation (of one annotation layer). Returns how many. */
     selectAll(filter?: {layerId?: string}): number;
+    /** Select every visible annotation sharing a kind/class/author/category with `id` (only its layer with `sameLayer`). Returns how many. */
+    selectSimilar(id: number, criterion: SimilarityCriterion, filter?: {sameLayer?: boolean}): number;
     /** Delete the selected annotations the user may delete (one undo step, source `"user"`). */
     removeSelection(): void;
 
@@ -260,13 +262,16 @@ export interface LayerInteraction {
     applyMask(mask: Mask, options?: {target?: number; presetId?: string; mode?: "replace" | "add" | "remove"}): number;
 }
 
+/** What makes two annotations "alike": shape kind, class, author, or class name. */
+export type SimilarityCriterion = "kind" | "preset" | "author" | "category";
+
 /** The annotation layers of this viewer (see `AnnotationLayerList`). */
 export interface LayerArrangement {
     readonly layers: AnnotationLayerList;
     /** Remove a layer with its annotations (one undo step), or move them elsewhere first (`withAnnotations: false`). */
     removeLayer(layerId: string, options?: {withAnnotations?: boolean; source?: ChangeSource}): boolean;
     /** Gather annotations sharing a kind/class/author/category with `id` into a layer (one undo step). */
-    groupByCriterion(id: number, criterion: "kind" | "preset" | "author" | "category",
+    groupByCriterion(id: number, criterion: SimilarityCriterion,
                      target: {layerId: string} | {name?: string; collapsed?: boolean},
                      options?: {source?: ChangeSource}): {layerId: string; ids: number[]} | null;
 }

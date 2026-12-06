@@ -69,6 +69,7 @@
     "hide": "hide annotations"
   },
   "errors": {
+    "nothingSimilar": "Nothing else is visible that matches.",
     "annotationsDisabled": "Annotations are switched off. Switch them on first.",
     "metaCreateFail": "Could not create the field \"{{name}}\".",
     "metaDeleteFail": "Could not delete the field.",
@@ -86,6 +87,11 @@
     "canvas": "Drawing happens on the slide: pick a class and a shape in the toolbar, then draw. Right-click an annotation to copy, move or delete it."
   },
   "context": {
+    "deleteSelection": "Delete {{count}} annotations",
+    "selection": "Selection",
+    "selectSimilar": "Select similar",
+    "deleteAll": "Delete all visible…",
+    "deleteAllConfirm": "Delete all {{count}} visible annotations? Hidden, filtered-out and locked ones stay. You can undo this.",
     "annotation": "Annotation",
     "changePreset": "Change class",
     "selectPresetLeft": "Draw with class (left button)",
@@ -423,6 +429,8 @@
     "constraintEnable": "Draw only inside regions of interest",
     "constraintDisable": "Draw anywhere (stop keeping drawings inside ROIs)",
     "constraintShort": "Clip",
+    "constraintStateOn": "Drawing only inside regions of interest: ON. Click to draw anywhere.",
+    "constraintStateOff": "Drawing only inside regions of interest: OFF. Click to keep drawings inside ROIs.",
     "constraintOn": "Drawing is now kept inside regions of interest.",
     "constraintOff": "Drawing is no longer limited to regions of interest.",
     "none": "This slide has no region of interest yet.",

@@ -611,7 +611,8 @@ told about order: a destination that stores records one by one has nowhere to pu
 
 **Layers.** `layer.setLayer(ids, layerId)`, `layer.removeLayer(id, {withAnnotations})` (undo
 brings the layer back with its annotations), `layer.groupByCriterion(id, "kind" | "preset" |
-"author" | "category", target)`, `layer.selectAll({layerId})`; on the registry `select` /
+"author" | "category", target)`, `layer.selectAll({layerId})`,
+`layer.selectSimilar(id, criterion, {sameLayer})` (same criteria, selects instead of moving); on the registry `select` /
 `selected` (layers picked for a bulk action), `setCollapsed`, `unsetActive`.
 
 **Mouse buttons.** `setActivePreset(id, "secondary")` binds a class to the right button;
@@ -782,8 +783,10 @@ pixels and renders them from the region that holds them.
 
 ## Crowded views (density handling)
 
-Below `lodPx` an annotation draws as a dot of constant screen size, and a marker
-always does. Zoomed out over hundreds of thousands of annotations those dots
+Below `lodPx` an annotation draws as a dot of constant screen size. A point marker is
+`pointPx` at native resolution and closer, and below it shrinks with the square root of
+the zoom down to `pointMinPx` (deployment setting, default 2) — drawing, picking, the
+density planner and the pill above a marker all use the same size (`src/marker-size.ts`). Zoomed out over hundreds of thousands of annotations those dots
 would paint the viewport one colour, so `densityMode` decides what happens where
 they are too dense to tell apart:
 
@@ -825,7 +828,9 @@ more than `densityCoverage` (0.35) of it — about 440 dots or 45 markers per
   only the largest piece and smooths by simplification, where the fabric module blurs the
   mask border and keeps every island in one multipolygon: outlines of the same region differ
   slightly, and one stroke is always one outline. A removing stroke previews only the part
-  inside the annotation it edits.
+  inside the annotation it edits. Its target follows the brush: the area annotation the press
+  lands on (a selected one first), else a new one — a selection elsewhere is never grown. While
+  idle the wand hovers the annotation a press would grow.
 - A right-button drag reaches a tool through the layer's own pointer tracker
   (the viewer raises no drag for that button).
 - Value pills are drawn only while at most `labelMaxCount` labelled annotations

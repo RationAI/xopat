@@ -17,6 +17,7 @@ declare namespace AnnotationsGL {
     type ModuleStatics = import("./src/api").AnnotationsEngineStatics;
     /** One viewer's annotations: `engine.layerFor(viewer)`. */
     type Layer = import("./src/api").AnnotationLayer;
+    type SimilarityCriterion = import("./src/api").SimilarityCriterion;
 
     // ---------------------------------------------------------------- data
     type AnnotationRecord = import("./src/api").AnnotationRecord;

@@ -252,7 +252,7 @@
     },
     "wand": {
       "title": "Magic wand",
-      "hint": "Press and drag over the image to add what the wand detects; drag with the right button or with Alt to remove it. Nothing is detected while hovering.",
+      "hint": "Start on an annotation to grow it (the highlighted one), or on empty ground to create a new one, then drag over what the wand should detect. Drag with the right button or with Alt to remove instead. Nothing is detected while hovering.",
       "tolerance": "Tolerance",
       "toleranceHint": "How different a colour may be and still belong to the region (Alt or Shift + wheel, or the wheel while holding the tool key, changes it).",
       "layer": "Detect in layer",
