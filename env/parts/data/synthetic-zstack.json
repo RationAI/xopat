@@ -1,0 +1,53 @@
+{
+  "$meta": {
+    "description": "A generated 5-plane focal z-stack served by the viewer itself — no image server, no download, no credentials",
+    "hint": "Open ?slides=synthetic-z.json (5 planes; scrub with the depth ruler). synthetic.dzi is served too. npm run up generates both on first start",
+    "fixtures": ["synthetic", "synthetic-zstack"],
+    "env": {
+      "XOPAT_NODE_PORT": "Port the viewer listens on"
+    },
+    "dimension": "data",
+    "clientKey": "localhost"
+  },
+  /**
+   * The zero-dependency z-stack deployment: `data/synthetic-dzi` plus a
+   * generated multi-plane slide, for focal-plane features — the depth ruler,
+   * plane switching and prefetch, and plane-scoped annotations
+   * (`modules/annotations-gl` → "Focal planes").
+   *
+   *     npm run up:dev -- annotations-gl-zstack       # with annotations-gl
+   *     npm run up:dev -- default data/synthetic-zstack
+   *     open http://localhost:9000/?slides=synthetic-z.json
+   *
+   * `test/harness/slides/make-synthetic-zstack.mjs` writes one DeepZoom pyramid
+   * per plane under `synthetic-z_files/p<plane>/` and a `synthetic-z.json`
+   * descriptor. Deep Zoom has no focal-plane axis, so the descriptor wraps the
+   * DZI `Image` in a `ZStack` envelope — an xOpat extension, not a standard —
+   * which the core `ZStackDziTileSource` claims (`src/ZSTACK.md`). No module
+   * is needed.
+   *
+   * What to look for on screen: each plane has "cells" at plane-dependent
+   * places and a coloured bar along the top edge naming the plane (red, orange,
+   * green, cyan, blue). An annotation drawn around a cell on one plane is
+   * hidden on the others — or faded, with the annotations-gl setting "Show
+   * other focal planes' annotations faded".
+   *
+   * Same static serving as `data/synthetic-dzi` (see its notes on
+   * `staticRoots` and the absolute protocol template); the two fragments share
+   * the `data` dimension, so compose one or the other.
+   */
+  "core": {
+    "client": {
+      "localhost": {
+        "slide_protocols": {
+          "static": "`http://localhost:<% XOPAT_NODE_PORT:-9000 %>/test/fixtures/slides/generated/${data}`"
+        },
+        "default_background_protocol": "static",
+        "default_visualization_protocol": "static"
+      }
+    },
+    "server": {
+      "staticRoots": ["test/fixtures/slides"]
+    }
+  }
+}

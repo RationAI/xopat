@@ -1,0 +1,11 @@
+{
+  "name": "annotations-legacy-module",
+  "version": "0.1.0",
+  "private": true,
+  "description": "The fabric annotation engine's OSDAnnotations API served by the WebGL annotation engine",
+  "buildEntry": "src/index.ts",
+  "author": "RationAI",
+  "scripts": {
+    "test": "echo \"Run from the repository root: npm test -- --grep annotations-legacy\" && exit 1"
+  }
+}

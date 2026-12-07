@@ -32,6 +32,7 @@ import {
     type VisualizationIssue,
 } from "../app/visualization-validation";
 import { ViewerSelectionState } from "../app/viewer-selection-state";
+import { croppedSourceOf } from "../app/viewer-region-frames";
 import { deserializeScene, serializeSceneFromViewer } from "../app/canonical-scene";
 
 /**
@@ -655,6 +656,25 @@ export class XOpatVisualizationScriptApi extends XOpatScriptingApi implements Vi
         };
     }
 
+    /**
+     * World indices of every tiled image a harvested renderer configuration draws — what an
+     * off-screen pass over it must wait on. Live renderer configs carry world indices in
+     * `tiledImages`; the mirrors are index-aligned with the world. A background whose layers read
+     * several sources (one file per fluorescence channel) or an overlaid split (one background
+     * per region) draws more than world item 0, and a hidden or faulty overlay left out of the
+     * configuration is not waited on.
+     */
+    protected worldIndicesOfConfiguration(configuration: Record<string, any>): number[] {
+        const out = new Set<number>();
+        this.forEachShaderLayer(configuration, (layer: any) => {
+            const indices = Array.isArray(layer?.tiledImages) ? layer.tiledImages : [];
+            for (const index of indices) {
+                if (Number.isInteger(index) && index >= 0) out.add(index);
+            }
+        });
+        return [...out];
+    }
+
     protected forEachShaderLayer(
         shaderMap: Record<string, VisualizationShaderGroupOrLayer> | undefined,
         callback: (layer: VisualizationShaderGroupOrLayer, layerId: string, path: string[]) => void,
@@ -740,9 +760,39 @@ export class XOpatVisualizationScriptApi extends XOpatScriptingApi implements Vi
         return visualization as VisualizationItem;
     }
 
+    /**
+     * Every world item each `config.data` index opened as, from the map the open pipeline records
+     * (`viewer.__dataToWorldIndex`). One index can open several times: an OVERLAID virtual split
+     * opens each overlay once per region, cropped to that region.
+     */
+    protected getRecordedDataWorldIndices(viewer: OpenSeadragon.Viewer): Map<number, number[]> {
+        const out = new Map<number, number[]>();
+        const entries = (viewer as any)?.__dataToWorldIndex;
+        const count = viewer?.world?.getItemCount ? viewer.world.getItemCount() : 0;
+        if (!Array.isArray(entries)) return out;
+        for (const entry of entries) {
+            const dataIndex = Array.isArray(entry) ? entry[0] : undefined;
+            const worldIndex = Array.isArray(entry) ? entry[1] : undefined;
+            if (!Number.isInteger(dataIndex) || !Number.isInteger(worldIndex)) continue;
+            if (worldIndex < 0 || worldIndex >= count) continue;
+            const list = out.get(dataIndex) || [];
+            if (!list.includes(worldIndex)) list.push(worldIndex);
+            out.set(dataIndex, list);
+        }
+        return out;
+    }
+
     protected getResolvedDataReferenceMap(viewer: OpenSeadragon.Viewer): Map<number, number> {
         const out = new Map<number, number>();
         const count = viewer.world && viewer.world.getItemCount ? viewer.world.getItemCount() : 0;
+
+        // What the pipeline actually opened wins: it is the only record of where an OVERLAY's data
+        // went (persisted visualization layers never carry the runtime `tiledImages`).
+        const recorded = this.getRecordedDataWorldIndices(viewer);
+        for (const [dataIndex, worldIndices] of recorded) {
+            const first = worldIndices[0];
+            if (first !== undefined) out.set(dataIndex, first);
+        }
 
         for (let i = 0; i < count; i++) {
             const item: any = viewer.world.getItemAt(i);
@@ -751,7 +801,8 @@ export class XOpatVisualizationScriptApi extends XOpatScriptingApi implements Vi
             }
 
             const backgroundConfig = item.getConfig("background");
-            if (backgroundConfig && Number.isInteger(backgroundConfig.dataReference)) {
+            if (backgroundConfig && Number.isInteger(backgroundConfig.dataReference)
+                && !out.has(backgroundConfig.dataReference)) {
                 out.set(backgroundConfig.dataReference, i);
             }
         }
@@ -768,7 +819,8 @@ export class XOpatVisualizationScriptApi extends XOpatScriptingApi implements Vi
                 const max = Math.min(dataReferences.length, tiledImages.length);
 
                 for (let i = 0; i < max; i++) {
-                    out.set(dataReferences[i], tiledImages[i]);
+                    const ref = dataReferences[i]!;
+                    if (!out.has(ref)) out.set(ref, tiledImages[i]!);
                 }
             });
         }
@@ -1524,11 +1576,22 @@ export class XOpatVisualizationScriptApi extends XOpatScriptingApi implements Vi
             throw new Error("The active viewer has no renderer to read the background image from.");
         }
 
+        const configuration: Record<string, any> = {};
+        // Role-based lookup: an OVERLAID virtual split re-namespaces every region's
+        // stack (`v<viewer>_r<region>_<id>`), so no config background id matches.
+        const recordedIds = (window as any).UTILITIES?.getBackgroundShaderIds?.(viewer);
+        if (Array.isArray(recordedIds)) {
+            for (const id of recordedIds) {
+                const cfg = renderer.getShaderLayerConfig(id);
+                if (cfg) configuration[id] = cfg;
+            }
+            if (Object.keys(configuration).length) return configuration;
+        }
+
         const ns: string = viewer.__shaderNamespace || "";
         const backgrounds: any[] = Array.isArray(APPLICATION_CONTEXT.config?.background)
             ? APPLICATION_CONTEXT.config.background
             : [];
-        const configuration: Record<string, any> = {};
         for (const bg of backgrounds) {
             const id = bg?.id;
             if (typeof id !== "string" || !id.length) continue;
@@ -1586,12 +1649,16 @@ export class XOpatVisualizationScriptApi extends XOpatScriptingApi implements Vi
     ): Promise<{ canvas: HTMLCanvasElement; isComplete: boolean }> {
         const viewer: any = this.activeViewer;
         const configuration = this.harvestBackgroundConfiguration(viewer);
-        // Only the background item's pixels end up in this result, so completeness is defined over
-        // that item alone — otherwise a faulty overlay the pass never drew brands every background
-        // read incomplete forever. LIVE world items here, not mirrors: this branch measures the live
-        // world (the off-screen path narrows over its mirrors instead). Omitted for an empty world
-        // so the renderer falls back to its own default rather than being handed `[undefined]`.
-        const backgroundItem = viewer?.world?.getItemAt?.(0);
+        // Only the background layers' pixels end up in this result, so completeness is defined over
+        // the items those layers read (every channel source, every region of an overlaid split) —
+        // a faulty overlay the pass never drew must not brand every background read incomplete
+        // forever. LIVE world items here, not mirrors: this branch measures the live world (the
+        // off-screen path narrows over its mirrors instead). Falls back to world item 0, and is
+        // omitted for an empty world so the renderer uses its own default rather than `[undefined]`.
+        const drawnItems = this.worldIndicesOfConfiguration(configuration)
+            .map(i => viewer?.world?.getItemAt?.(i))
+            .filter(Boolean);
+        const waitItems = drawnItems.length ? drawnItems : [viewer?.world?.getItemAt?.(0)].filter(Boolean);
         // Serialize on the shared per-viewer standalone drawer — same single-flight guard as
         // the region-render path, so background readback never interleaves an off-screen
         // region pass and corrupts its raster.
@@ -1601,7 +1668,7 @@ export class XOpatVisualizationScriptApi extends XOpatScriptingApi implements Vi
                 configuration,
                 view: viewer.drawer,
                 result: "canvas",
-                ...(backgroundItem ? { waitImages: [backgroundItem] } : {}),
+                ...(waitItems.length ? { waitImages: waitItems } : {}),
             }), { kind: "viewport", label: options.label });
 
         const { canvas, isComplete } = this.unwrapExtract(out, "Failed to render the background layer.");
@@ -1636,9 +1703,9 @@ export class XOpatVisualizationScriptApi extends XOpatScriptingApi implements Vi
     /**
      * Harvest a SELECTION of the live shader stack, keyed for `drawWithConfiguration`.
      *
-     * `"visualization"` is the stack with the slide subtracted. The boundary is a POSITION in the
-     * renderer order (backgrounds are emitted first), not an id match: live renderer ids are
-     * namespaced per viewer, so comparing against config background ids matches nothing.
+     * `"visualization"` is the stack with the slide subtracted. Background layers are identified by
+     * role (`UTILITIES.getBackgroundShaderIds`), not by matching config ids: live renderer ids are
+     * namespaced per viewer (and per region in an overlaid split), so config ids match nothing.
      * `{shaderIds}` takes renderer ids as `getShaderLayerOrder()` reports them, or their
      * un-namespaced form.
      *
@@ -1659,8 +1726,15 @@ export class XOpatVisualizationScriptApi extends XOpatScriptingApi implements Vi
         let ids: string[];
         let explicit = false;
         if (layers === "visualization") {
-            const split = (window as any).UTILITIES?.getBackgroundShaderSplitIndex?.(viewer);
-            ids = order.slice(Number.isInteger(split) && split > 0 ? split : 0);
+            // By role, not position: an OVERLAID split interleaves bg/viz per region.
+            const backgroundIds = (window as any).UTILITIES?.getBackgroundShaderIds?.(viewer);
+            if (Array.isArray(backgroundIds)) {
+                const isBackground = new Set<string>(backgroundIds);
+                ids = order.filter(id => !isBackground.has(id));
+            } else {
+                const split = (window as any).UTILITIES?.getBackgroundShaderSplitIndex?.(viewer);
+                ids = order.slice(Number.isInteger(split) && split > 0 ? split : 0);
+            }
         } else if (layers && Array.isArray((layers as any).shaderIds)) {
             const ns: string = viewer.__shaderNamespace || "";
             const wanted = new Set<string>();
@@ -1707,12 +1781,17 @@ export class XOpatVisualizationScriptApi extends XOpatScriptingApi implements Vi
         await this.requirePixelReadConsent(this.activeViewer, $.t("scripting.consent.pixelReadViewportRender"));
         const viewer: any = this.activeViewer;
         const configuration = this.harvestLayerConfiguration(viewer, options?.layers);
+        // Completeness over the images these layers draw, not the whole live world.
+        const waitItems = this.worldIndicesOfConfiguration(configuration)
+            .map(i => viewer?.world?.getItemAt?.(i))
+            .filter(Boolean);
         const out = await this.runSerializedRegionTask(viewer, () =>
             (options.transparent ? this.getTransparentStandaloneDrawer() : this.getCurrentStandaloneDrawer()).extract({
                 mode: "second-pass",
                 configuration,
                 view: viewer.drawer,
                 result: "canvas",
+                ...(waitItems.length ? { waitImages: waitItems } : {}),
             }), { kind: "viewport", label: options.label });
 
         const { canvas, isComplete } = this.unwrapExtract(out, "Failed to render the selected layers.");
@@ -1992,9 +2071,6 @@ export class XOpatVisualizationScriptApi extends XOpatScriptingApi implements Vi
 
         const layers = options.layers === "background" ? "background" : "active";
         let configuration: Record<string, any>;
-        // Whether the pass ends up producing background pixels only — which is what decides the
-        // scope of its completeness, and is NOT always the mode the caller asked for (see below).
-        let rendersBackgroundOnly = layers === "background";
         if (layers === "background") {
             configuration = this.harvestBackgroundConfiguration(viewer);
         } else {
@@ -2003,11 +2079,9 @@ export class XOpatVisualizationScriptApi extends XOpatScriptingApi implements Vi
             // still answer must not hard-fail just because overlays are hidden/errored.
             configuration = this.harvestActiveConfiguration(viewer, { allowEmpty: true });
             if (!Object.keys(configuration).length) {
+                // Degraded to the raw slide: completeness follows the configuration actually drawn
+                // (below), so the pass never waits on the overlays whose absence caused the degrade.
                 configuration = this.harvestBackgroundConfiguration(viewer);
-                // Degraded to the raw slide, so this pass produces background pixels no matter what
-                // was asked for — and its completeness must be judged as such. Reading the REQUESTED
-                // mode here would wait on the very overlays whose absence caused the degrade.
-                rendersBackgroundOnly = true;
             }
         }
 
@@ -2039,8 +2113,13 @@ export class XOpatVisualizationScriptApi extends XOpatScriptingApi implements Vi
                 throw new Error(`Reference tiled image index ${refIndex} is out of range (0..${mirrors.length - 1}).`);
             }
 
-            // The images whose pixels this pass actually produces — what completeness MEANS here.
-            const waitSet = rendersBackgroundOnly ? [ref] : mirrors;
+            // The images whose pixels this pass actually produces — what completeness MEANS here:
+            // every tiled image the harvested layers draw (all channels of a multi-source
+            // background, every region of an overlaid split), never a hidden or faulty overlay.
+            const drawn = this.worldIndicesOfConfiguration(configuration)
+                .map(i => mirrors[i])
+                .filter(Boolean);
+            const waitSet = drawn.length ? drawn : [ref];
 
             const osd: any = OpenSeadragon as any;
             const bounds = ref.imageToViewportRectangle(
@@ -2076,11 +2155,9 @@ export class XOpatVisualizationScriptApi extends XOpatScriptingApi implements Vi
                 result: "canvas",
                 waitFullLoad: true,
                 loadTimeoutMs: Number.isFinite(options.timeoutMs as number) ? Number(options.timeoutMs) : 10000,
-                // Every mirror is DRAWN, but a background pass is only as complete as the REFERENCE
-                // image: waiting on an overlay this pass never renders — one that is hidden, or
-                // whose source is faulty — would hold the pass to its full budget and then brand
-                // the result incomplete forever. Ignored by bundles predating round 2; `waitSet`
-                // below corrects for those.
+                // Every mirror is DRAWN, but the pass is only as complete as the images its layers
+                // read: waiting on an overlay it never renders — hidden, or with a faulty source —
+                // would hold it to its full budget and brand the result incomplete forever.
                 waitImages: waitSet,
             });
             return this.unwrapExtract(out, "Failed to render the requested region.");
@@ -2197,6 +2274,32 @@ export class XOpatVisualizationScriptApi extends XOpatScriptingApi implements Vi
         const visualizations: any[] = Array.isArray(config.visualizations) ? config.visualizations : [];
 
         const worldIndexOf = viewer ? this.getResolvedDataReferenceMap(viewer) : new Map<number, number>();
+        const recordedIndices = viewer ? this.getRecordedDataWorldIndices(viewer) : new Map<number, number[]>();
+
+        // Virtual-split children each append a synthetic `config.data` entry (the parent's data
+        // cropped to one region). They are not sources of their own: report them as regions of
+        // the parent's entry, and count their world items towards the parent.
+        const regionOf = new Map<number, { parentRef: number | null; regionIndex: number | null }>();
+        for (const background of backgrounds) {
+            if (typeof background?.virtualOf !== "string" || !Number.isInteger(background?.dataReference)) continue;
+            const parent = backgrounds.find((b: any) => b && b.id === background.virtualOf && typeof b.virtualOf !== "string");
+            const parentRef = Number.isInteger(parent?.dataReference) ? parent.dataReference : null;
+            const cc = background.croppingContext?.region;
+            const regions: any[] = Array.isArray(parent?.virtualization?.regions) ? parent.virtualization.regions : [];
+            const regionIndex = cc ? regions.findIndex((r: any) => r?.region && r.region.x === cc.x
+                && r.region.y === cc.y && r.region.w === cc.w && r.region.h === cc.h) : -1;
+            regionOf.set(background.dataReference, { parentRef, regionIndex: regionIndex >= 0 ? regionIndex : null });
+        }
+        const worldIndicesOf = (index: number): number[] => {
+            const own = recordedIndices.get(index) || [];
+            const viaRegions: number[] = [];
+            for (const [childRef, info] of regionOf) {
+                if (info.parentRef === index) viaRegions.push(...(recordedIndices.get(childRef) || []));
+            }
+            const all = [...own, ...viaRegions];
+            if (!all.length && worldIndexOf.has(index)) all.push(worldIndexOf.get(index)!);
+            return [...new Set(all)];
+        };
 
         // dataReference -> the layers that render it, across every persisted visualization.
         const referencedBy = new Map<number, VisualizationDataSourceInfo["referencedBy"]>();
@@ -2236,7 +2339,9 @@ export class XOpatVisualizationScriptApi extends XOpatScriptingApi implements Vi
         }
 
         return data.map((entry: any, index: number): VisualizationDataSourceInfo => {
-            const worldIndex = worldIndexOf.has(index) ? worldIndexOf.get(index)! : null;
+            const worldIndices = worldIndicesOf(index);
+            const worldIndex = worldIndices[0] ?? null;
+            const region = regionOf.get(index);
             const item: any = worldIndex != null && viewer?.world?.getItemAt
                 ? viewer.world.getItemAt(worldIndex)
                 : null;
@@ -2249,7 +2354,10 @@ export class XOpatVisualizationScriptApi extends XOpatScriptingApi implements Vi
                 // A source that cannot describe itself is still worth listing.
             }
 
-            const contentSize = item?.getContentSize?.();
+            // A split background is only ever opened as its region crops: report the parent's
+            // full dimensions for it, the crop's own for a region row.
+            const cropped = region ? null : croppedSourceOf(item);
+            const contentSize = cropped?.getParentDimensions?.() ?? item?.getContentSize?.();
             const layers = referencedBy.get(index) || [];
 
             const rawDataId = typeof entry === "string" ? entry : (entry?.id ?? null);
@@ -2276,12 +2384,17 @@ export class XOpatVisualizationScriptApi extends XOpatScriptingApi implements Vi
                     ? this.maskedHandle("source", index)
                     : rawTileSourceId,
                 protocol,
-                inActiveViewer: worldIndex != null || viewerRefs.has(index),
-                role: backgroundRefs.has(index)
-                    ? "background"
-                    : (layers.length ? "overlay" : "unbound"),
+                inActiveViewer: worldIndex != null || viewerRefs.has(index)
+                    || (region?.parentRef != null && viewerRefs.has(region.parentRef)),
+                role: region
+                    ? "region"
+                    : backgroundRefs.has(index)
+                        ? "background"
+                        : (layers.length ? "overlay" : "unbound"),
                 loaded: worldIndex != null,
                 worldIndex,
+                worldIndices,
+                ...(region ? { regionOf: region.parentRef, regionIndex: region.regionIndex } : {}),
                 width: contentSize?.x ?? null,
                 height: contentSize?.y ?? null,
                 metadata: this.scrubSensitiveMetadata(cloneJson(metadata)),

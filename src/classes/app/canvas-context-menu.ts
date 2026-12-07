@@ -15,7 +15,14 @@ export interface CanvasContextMenuContext {
     viewer: any;                       // OpenSeadragon.Viewer
     event: MouseEvent;
     osdPosition: { x: number; y: number };       // viewport coords (or fallback)
-    pixelPosition: { x: number; y: number };     // image-pixel coords (or fallback)
+    /**
+     * Image-pixel coords (or fallback). On a split slide these are the PARENT's
+     * global pixels — the coordinates content is stored in — taken through the
+     * region under the pointer (`viewer.regionFrames`).
+     */
+    pixelPosition: { x: number; y: number };
+    /** The region frame under the pointer (`viewer.regionFrames`), when known. */
+    frame?: import("./viewer-region-frames").RegionFrame;
     /**
      * Pre-resolved active target (e.g. an annotation). Set when the menu is
      * opened from a UI surface other than a right-click on the canvas, where
@@ -91,8 +98,13 @@ interface ProviderEntry {
  * registers one; core never knows which subsystems exist.
  *
  * Return `[]` / `null` for a viewer this resolver does not own.
+ *
+ * `ctx` is the context of the menu being opened (absent when someone asks for
+ * the selection outside a menu). A resolver may use its `event` to make the
+ * object under a right-click the selection before answering — so every
+ * provider, not only the owner's, sees what was clicked.
  */
-export type CanvasSelectionResolver = (viewer: any) => any[] | null | undefined;
+export type CanvasSelectionResolver = (viewer: any, ctx?: CanvasContextMenuContext) => any[] | null | undefined;
 
 class CanvasContextMenuRegistry {
     private providers = new Map<string, ProviderEntry>();
@@ -137,12 +149,12 @@ class CanvasContextMenuRegistry {
      * `active` first. No resolver registered (or none owning this viewer) gives
      * `[active]` / `[]`.
      */
-    resolveSelection(viewer: any, active?: any): any[] {
+    resolveSelection(viewer: any, active?: any, ctx?: CanvasContextMenuContext): any[] {
         const out: any[] = [];
         for (const [id, fn] of this.selectionResolvers) {
             let got: any[] | null | undefined;
             try {
-                got = viewer ? fn(viewer) : undefined;
+                got = viewer ? fn(viewer, ctx) : undefined;
             } catch (e) {
                 console.error(`[CanvasContextMenu] selection resolver "${id}" threw`, e);
                 continue;
@@ -175,12 +187,14 @@ class CanvasContextMenuRegistry {
         source?: string;
         osdPosition?: { x: number; y: number };
         pixelPosition?: { x: number; y: number };
+        frame?: import("./viewer-region-frames").RegionFrame;
     }): boolean {
         const ctx: CanvasContextMenuContext = {
             viewer: opts.viewer,
             event: opts.event,
             osdPosition: opts.osdPosition ?? { x: 0, y: 0 },
             pixelPosition: opts.pixelPosition ?? { x: 0, y: 0 },
+            frame: opts.frame,
             active: opts.active,
             selection: opts.selection,
             source: opts.source,
@@ -201,7 +215,7 @@ class CanvasContextMenuRegistry {
         const items: CanvasContextMenuItem[] = [];
         // Resolved once, here, before any provider runs — a provider that reads
         // the live selection itself would see a value depending on who ran first.
-        if (ctx.selection === undefined) ctx.selection = this.resolveSelection(ctx.viewer, ctx.active);
+        if (ctx.selection === undefined) ctx.selection = this.resolveSelection(ctx.viewer, ctx.active, ctx);
         const sorted = [...this.providers.entries()]
             .sort((a, b) => b[1].priority - a[1].priority);
 

@@ -27,7 +27,10 @@
   },
   "roi": {
     "presetName": "Oblast zájmu",
-    "presetNameApp": "{{app}} ROI"
+    "presetNameApp": "{{app}} ROI",
+    "stateProcessing": "{{app}}: běží",
+    "stateProgress": "{{app}}: {{percent}} %",
+    "stateFailed": "{{app}}: selhalo ({{id}})"
   },
   "presets": {
     "classMetaName": "Třída EMPAIA",
@@ -68,7 +71,6 @@
       "nonContainerized": "Tato aplikace provádí tento krok ve vlastním rozhraní, proto jej z tohoto prohlížeče nelze spustit.",
       "wsiCollection": "Tato aplikace analyzuje v jednom běhu více sklíček, což tento prohlížeč neumí.",
       "nestedRoiCollection": "Tato aplikace seskupuje své oblasti zájmu do vnořených kolekcí, které tento prohlížeč nedokáže sestavit.",
-      "roiShape": "Tato aplikace požaduje tvar oblasti, který tento prohlížeč neumí nakreslit ({{type}}).",
       "inputType": "Tato aplikace potřebuje vstup typu „{{type}}“ ({{key}}), který tento prohlížeč nedokáže dodat.",
       "unreadableInput": "Aplikace deklaruje vstup ({{key}}), který tento prohlížeč nedokáže přečíst.",
       "noWsi": "Tato aplikace pro tento krok nedeklaruje žádný vstup sklíčka.",
@@ -78,7 +80,11 @@
       "noSourceJobPlatform": "Tento krok staví na výsledcích analýzy {{mode}}, kterou workbench spouští sám při otevření vyšetření. Na tomto sklíčku zatím neproběhla.",
       "noSourceJobRun": "Nejprve na tomto sklíčku spusťte analýzu {{mode}} — tento krok staví na jejích výsledcích.",
       "sourceJobPending": "Analýza {{mode}}, na které tento krok staví, je ve stavu: {{status}}. Tento krok lze spustit, jakmile skončí.",
-      "sourceJobFailed": "Analýza {{mode}}, na které tento krok staví, skončila stavem: {{status}}, takže nejsou výsledky, na kterých by šlo stavět. Její zprávy najdete v okně analýz."
+      "sourceJobFailed": "Analýza {{mode}}, na které tento krok staví, skončila stavem: {{status}}, takže nejsou výsledky, na kterých by šlo stavět. Její zprávy najdete v okně analýz.",
+      "itemReference": "Tato aplikace páruje položky jednoho seznamu s položkami jiného ({{key}}), což tento prohlížeč neumí sestavit.",
+      "reference": "Tato aplikace deklaruje vstup ({{key}}), který odkazuje na něco, co pro něj tento prohlížeč nedokáže dodat.",
+      "cyclicReference": "Vstupy této aplikace na sebe odkazují v kruhu.",
+      "unknownClasses": "Tato aplikace omezuje oblast {{key}} na třídy, které nedeklaruje."
     },
     "mode": {
       "standalone": "samostatná",
@@ -96,6 +102,26 @@
       "TIMEOUT": "vypršel časový limit",
       "ERROR": "skončilo chybou",
       "INCOMPLETE": "skončilo neúplně"
+    }
+  },
+  "jobs": {
+    "pollFailed": "Seznam analýz se přestal aktualizovat, protože workbench neodpověděl. Jakákoli akce ho znovu spustí."
+  },
+  "input": {
+    "validation": {
+      "collection": "Nejde o seznam.",
+      "emptyCollection": "Přidejte alespoň jednu položku.",
+      "boolean": "Zvolte ano, nebo ne.",
+      "string": "Zadejte text.",
+      "tooLong": "Nejvýše {{max}} znaků.",
+      "finiteNumber": "Zadejte číslo.",
+      "integer": "Zadejte celé číslo.",
+      "slide": "Vyberte sklíčko.",
+      "class": "Vyberte třídu.",
+      "pixelmap": "Vyberte mapu.",
+      "region": "Nakreslete oblast.",
+      "regionClass": "Vyberte třídu oblasti.",
+      "unsupported": "Tento vstup zde nelze vyplnit."
     }
   }
 }

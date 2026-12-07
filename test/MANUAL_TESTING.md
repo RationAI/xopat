@@ -8,7 +8,7 @@ every preset in `env/presets.json` appears on this page, so a new deployment
 cannot be added without saying how to exercise it.
 
 **Read the tier-0 section first even if you only care about tier 4.** A failure
-that reproduces under `synthetic` is a viewer bug; the same failure that does not
+that reproduces under `default` is a viewer bug; the same failure that does not
 is a data or deployment bug, and knowing which halves the search.
 
 ---
@@ -44,28 +44,16 @@ npm run up:dev -- default
 # http://localhost:9000/?slides=synthetic.dzi
 ```
 
-The same layers as `synthetic` below; `npm run up` generates the slide on first
-start, so there is no setup step at all. Every other preset is a variation of
+`npm run up` generates the slide on first start, so there is no setup step at
+all (`npm run fixtures:synthetic` does it by hand). No image server, no
+container, no download, no key, no assistant. Every other preset is a variation of
 this one, and none of them needs an image server unless its name says so — put
 real slides under any of them by naming a data layer after it
 (`npm run up:dev -- default data/tiff-webtiff`).
 
-Verify: the report printed before the server starts lists every environment
-variable the composition reads and whether you set it or a default applies; the
-slide opens as described under `synthetic`.
-
-### `synthetic` — the zero-dependency viewer
-
-```bash
-npm run fixtures:synthetic
-npm run up:dev -- synthetic
-# http://localhost:9000/?slides=synthetic.dzi
-```
-
-No image server, no container, no download, no key. The pyramid is generated
-from tracked code and content-stamped, so re-running is free.
-
 Verify:
+- The report printed before the server starts lists every environment variable
+  the composition reads and whether you set it or a default applies.
 - The slide opens and fills the viewport; zooming in and out stays sharp.
 - Every tile carries an **8×8 red square in its top-left corner**. A grid of
   markers in the wrong places means tiles are transposed or off by one; markers
@@ -107,7 +95,7 @@ npm run up:dev -- dicom-idc
 ```
 
 Reads the NCI Imaging Data Commons proxy. Nothing to configure — if this fails
-and `synthetic` passes, the problem is DICOM or the network, not the viewer.
+and `default` passes, the problem is DICOM or the network, not the viewer.
 
 Verify:
 - The DICOM browser lists studies and a slide opens.
@@ -264,6 +252,26 @@ On `annotations-lab-overlay` (the same slide with a prediction heatmap):
   toggling the overlay changes what a threshold selects. If it does not, the
   sampler is reading raw data while claiming to read the render.
 
+### `annotations-gl` / `annotations-gl-zstack` / `annotations-gl-pathology` — experimental WebGL annotations
+
+```bash
+npm run up:dev -- annotations-gl             # generated slide
+npm run up:dev -- annotations-gl-zstack      # ?slides=synthetic-z.json, 5 focal planes
+npm run up:dev -- annotations-gl-pathology   # real H&E (npm run fixtures:fetch once) + pathology + SAM
+```
+
+`annotations/gl` replaces the fabric annotations UI with `gui_annotations_gl`;
+the other two presets extend it with another data layer and extras.
+
+Verify:
+- The annotations-gl toolbar is in the drawing slot and the fabric annotations
+  toolbar is absent.
+- On the z-stack: an annotation drawn on one plane disappears when the depth
+  ruler moves to another plane (or is faded, with "Show other focal planes'
+  annotations faded"), and the coloured top bar changes per plane.
+- With pathology: a tissue mask / segment result lands in annotations-gl, and
+  the SAM point tool writes its mask there too.
+
 ---
 
 ## Tier 2 — one more service
@@ -335,9 +343,8 @@ Verify:
 
 Boots with no key. Every namespace `storage/persistent-30d` binds belongs to the
 chat module, so the assistant is what produces the state to restart over:
-`chat/all-providers` registers Anthropic, OpenAI and the OpenAI-compatible
-(CERIT) provider at once, each taking its operator key from `env/.env`
-(`ANTHROPIC_API_KEY` / `OPENAI_API_KEY` / `CERIT_API_KEY`) when you hold one. A
+`chat/anthropic` and `chat/openai` both register, each taking its operator key
+from `env/.env` (`ANTHROPIC_API_KEY` / `OPENAI_API_KEY`) when you hold one. A
 provider with no key is still listed and asks the user for one in chat settings →
 *Providers & API keys*.
 
@@ -458,25 +465,25 @@ Verify:
 - **Then switch role in the user menu** and confirm the IO gates now apply to
   the data it just produced. That sequence is the reason this preset exists.
 
-### `roles-dev-chat-cerit` — the same, different provider
-
-Needs `CERIT_API_KEY` (`CERIT_BASE_URL` defaults to the public endpoint).
+Another provider is a fragment, not another preset — any OpenAI-shaped
+endpoint (set `OPENAI_COMPATIBLE_BASE_URL` / `_API_KEY` / `_LABEL` in
+`env/.env`):
 
 ```bash
-npm run up:dev -- roles-dev-chat-cerit
+npm run up:dev -- roles-dev chat/openai-compatible
 ```
 
 Verify: identical behaviour to the Anthropic run. Provider choice is
 configuration, not code.
 
-### `roles-dev-vision` / `dicom-idc-chat` — with vision inference
+### `dicom-idc-chat` — with vision inference
 
-Need `MEDGEMMA_BASE_URL`, `MEDGEMMA_API_KEY`, `MEDGEMMA_MODEL` (plus the chat
-provider's key). Both set `XOPAT_SSRF_ALLOWED_HOSTS=localhost` because MedGemma
-defaults to a loopback endpoint.
+Needs `ANTHROPIC_API_KEY` and `MEDGEMMA_BASE_URL`, `MEDGEMMA_API_KEY`,
+`MEDGEMMA_MODEL`. Sets `XOPAT_SSRF_ALLOWED_HOSTS=localhost` because MedGemma
+defaults to a loopback endpoint. The same over the role matrix:
+`roles-dev-chat vision/medgemma` (allowlist the host yourself in `env/.env`).
 
 ```bash
-npm run up:dev -- roles-dev-vision
 npm run up:dev -- dicom-idc-chat
 ```
 
@@ -488,7 +495,8 @@ Verify:
 
 ### `annotations-lab-vision` — the annotations lab with vision inference
 
-Same variables as `roles-dev-vision`, plus the CERIT chat key.
+The MedGemma variables as for `dicom-idc-chat`, plus `OPENAI_COMPATIBLE_BASE_URL`
+(and its key) for the assistant.
 
 ```bash
 npm run up:dev -- annotations-lab-vision
@@ -515,7 +523,7 @@ Verify:
 
 ### `chat-logging` — full transcript logging
 
-Needs `CERIT_API_KEY` and the MedGemma variables.
+Needs `OPENAI_COMPATIBLE_BASE_URL` (and its key) and the MedGemma variables.
 
 ```bash
 npm run up:dev -- chat-logging

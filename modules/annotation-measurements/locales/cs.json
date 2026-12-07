@@ -136,6 +136,8 @@
     "renderStalled": "Vykreslování oblasti se zaseklo — některé dlaždice nedorazily. Nic nebylo změřeno.",
     "badArgs": "Neplatný požadavek na vzorkování.",
     "emptyBbox": "Anotace s prázdným ohraničujícím obdélníkem: {{count}}.",
+    "rotatedRegion": "{{count}} anotace leží v otočené nebo zrcadlené oblasti rozděleného preparátu, kterou zatím nelze vzorkovat.",
+    "notOnRegion": "{{count}} anotace neleží v žádné oblasti zobrazené v tomto prohlížeči.",
     "degenerateBounds": "Anotace, jejichž oblast je degenerovaná: {{count}}.",
     "unsupportedShape": "Anotace s tvarem, který tento nástroj neumí rastrovat (podporovány jsou pouze polygony / obdélníky / elipsy): {{count}}.",
     "aborted": "Měření bylo zrušeno.",

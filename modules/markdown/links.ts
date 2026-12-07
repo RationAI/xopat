@@ -200,40 +200,32 @@ function regionHandler(links: XOpatLinks): XOpatLinkHandler {
                     viewer.__depthController?.setDepth?.(Math.round(z));
                 }
 
-                const item: any = viewer.scalebar?.getReferencedTiledImage?.()
-                    || (viewer.world?.getItemCount?.() > 0 ? viewer.world.getItemAt(0) : null);
-                if (!item) throw new Error("The viewer has no tiled image to navigate.");
-
+                // Link coordinates are the slide's global pixels. The core's region frames
+                // place them on the canvas — through whichever region holds them on a split
+                // slide, rotation and mirroring included.
+                const frames = viewer.regionFrames;
+                if (!frames?.boxToViewport) throw new Error("The viewer cannot place slide coordinates.");
                 const OSD = (globalThis as any).OpenSeadragon;
-                // Virtual-region crops expose the parent↔region mapping on their source —
-                // link coordinates are parent-global, so map them into the crop first.
-                const source = item.source;
-                const cropped = source && typeof source.getParentId === "function" && source.getParentId() ? source : null;
-                const toViewport = (px: number, py: number) => {
-                    const local = cropped ? cropped.fromParentImageCoordinates({x: px, y: py}) : {x: px, y: py};
-                    return item.imageToViewportCoordinates(new OSD.Point(local.x, local.y));
-                };
-
                 const w = Number.isFinite(Number(payload?.w)) ? Math.max(0, Number(payload.w)) : 0;
                 const h = Number.isFinite(Number(payload?.h)) ? Math.max(0, Number(payload.h)) : 0;
-                const tl = toViewport(x, y);
-                const br = toViewport(x + w, y + h);
+                const rect = frames.boxToViewport({minX: x, minY: y, maxX: x + w, maxY: y + h});
+                if (!rect) throw new Error("The linked region is not shown in this viewer.");
 
-                const vw = Math.abs(br.x - tl.x);
-                const vh = Math.abs(br.y - tl.y);
-                if (vw > 0 && vh > 0) {
+                if (rect.width > 0 && rect.height > 0) {
+                    // Constrained up front: `applyConstraints()` after an animated
+                    // `fitBounds` clamps the zoom around where the animation STARTED.
                     const pad = 0.1;
-                    viewer.viewport.fitBounds(new OSD.Rect(
-                        Math.min(tl.x, br.x) - vw * pad,
-                        Math.min(tl.y, br.y) - vh * pad,
-                        vw * (1 + 2 * pad),
-                        vh * (1 + 2 * pad),
+                    viewer.viewport.fitBoundsWithConstraints(new OSD.Rect(
+                        rect.x - rect.width * pad,
+                        rect.y - rect.height * pad,
+                        rect.width * (1 + 2 * pad),
+                        rect.height * (1 + 2 * pad),
                     ));
                 } else {
                     // Point of interest — centre on it without changing zoom.
-                    viewer.viewport.panTo(new OSD.Point(tl.x, tl.y));
+                    viewer.viewport.panTo(new OSD.Point(rect.x, rect.y));
+                    viewer.viewport.applyConstraints();
                 }
-                viewer.viewport.applyConstraints();
                 return true;
             } catch (error) {
                 console.warn("[markdown] region link navigation failed:", error);

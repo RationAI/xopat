@@ -1276,6 +1276,8 @@ Restore reads every readable sink before importing. For **slide-aware** owners (
 
 These events let monitoring code distinguish between "sink said no, but other sinks may have succeeded" (`io:refused`), "this sink was the wrong one for this ctx" (`io:rejected-by-accepts`), "nothing wrote anywhere" (`io:fully-refused`), and "this binding was never going to work" (`io:invalid-binding`).
 
+A refused **create** also takes down what was queued behind it for the same item. The destination never got the record, so a queued `update` / `delete` of it can only be refused too, and each refusal's rollback would put the item back on screen as a local-only object that can be neither saved nor deleted. The resource therefore removes those followers unsent, up to the next `create` of the same identity (a new item, which may succeed). Each settles with `W_IO_PREDECESSOR_REFUSED` and raises one `io:dropped` (`direction`, `itemId`, `ctx`, `reason`, `result`, `cause` = the create's refusal). They are not reverted when the create was rolled back, because removing the item already undid them. If the create was not rolled back (a replay, or `rollbackOnAsyncRefuse: false`), each follower is reverted as its own refusal would have been. Only unstarted ops are dropped; this only matters when the create was already in flight when the follower was queued, because otherwise coalescing has merged them.
+
 Availability changes are a separate, non-refusal pair:
 
 | Event | When |

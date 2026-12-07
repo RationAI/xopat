@@ -1,0 +1,35 @@
+{
+  "$meta": {
+    "description": "Quick-draw strokes Digit1–Digit4 bound in the fabric annotations plugin, for testing without the Keymap panel",
+    "conflictsWith": ["annotations/gl"]
+  },
+  /**
+   * Quick-draw: shape + preset + manual mode in one key press
+   * (`plugins/annotations/methods/quickDraw.mjs`). The product ships these
+   * UNBOUND (`defaultCombos: []`) so a deployment or user assigns the stroke;
+   * this fragment pre-binds four so quick-draw works the moment the viewer
+   * opens. Configures `gui_annotations` only — compose with
+   * `annotations/fabric`.
+   *
+   * Presets are referenced by `index`, not `id`: default preset ids are minted
+   * at creation time and differ per profile. A ref that resolves to nothing is
+   * a refusal (toast, no draw), not a silent no-op.
+   *
+   * `Digit1`–`Digit4` are free: annotation modes hold Q/E/R/W/Z/F/T/U, core
+   * navigation H/J/L and the Primary+ combos, slide-info the brackets. The
+   * ShortcutManager enforces conflicts, so a collision is a startup error.
+   */
+  "plugins": {
+    "gui_annotations": {
+      "quickDrawShapes": true,
+      "quickDraw": [
+        { "id": "lab.polygon", "factory": "polygon", "preset": { "index": 0 }, "combo": "Digit1" },
+        { "id": "lab.rect", "factory": "rect", "preset": { "index": 0 }, "combo": "Digit2" },
+        { "id": "lab.ellipse", "factory": "ellipse", "preset": { "index": 1 }, "combo": "Digit3" },
+        /* Preset-only: no `factory`, so the stroke swaps which preset the LEFT
+           button draws with and leaves the shape alone. */
+        { "id": "lab.preset-swap", "preset": { "index": 1 }, "combo": "Digit4" }
+      ]
+    }
+  }
+}

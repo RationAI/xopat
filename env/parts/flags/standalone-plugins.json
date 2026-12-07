@@ -20,6 +20,7 @@
     /* Hidden: used only when a session provides their content. */
     "custom-pages": { "enabled": true },
 
+    "chat-openai-compatible": { "enabled": false },
     "slide-scoring": { "enabled": false },
     "analyze-dev": { "enabled": false },
     "profiler": { "enabled": false },

@@ -27,9 +27,6 @@
   "core": {
     "client": {
       "localhost": {
-        /* Its own cache key: this deployment's boot state must not be picked up
-           by (or leak into) another localhost configuration. */
-        "cacheKey": "chat-logging",
         /* CLIENT half (src/LOGGING.md). `forward.minLevel: "info"` is the line
            that matters: the default "warn" forwards only problems, and the
            session TIMELINE (boot, slides opened, auth, analyses) is emitted at

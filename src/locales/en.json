@@ -218,6 +218,14 @@
         "previous": "Previous focal plane",
         "next": "Next focal plane"
       },
+      "zStackDzi": {
+        "title": "Multi-plane DZI",
+        "notStandard": "xOpat's own extension of Deep Zoom: one DZI pyramid per focal plane. Not a standard format.",
+        "dimensions": "Dimensions",
+        "levels": "Pyramid levels",
+        "planes": "Focal planes",
+        "spacing": "Plane spacing"
+      },
       "scalebar": {
         "home": "Fit the whole slide",
         "resetView": "Reset rotation and fit the whole slide",
@@ -741,6 +749,7 @@
     "pathology": {
       "clickPointPrompt": "Click a point on the slide to segment, or press Esc to cancel.",
       "selectAnnotationPrompt": "Select an annotation on the slide to measure, or press Esc to cancel.",
+      "presetName": "Pathology",
       "consentTitle": "Send slide snapshot for analysis",
       "consentDescription": "A script wants to send a snapshot of the current slide to a pathology model.",
       "consentDriver": "Model driver: {{driver}}",

@@ -373,7 +373,7 @@ export const globalPluginWindowMethods = {
                 itemID: 'mode-options',
                 icon: 'ph-sliders',
                 label: this.t('annotations.toolbar.modeOptions'),
-                panelClass: 'w-80 max-h-[60vh] overflow-y-auto space-y-2',
+                panelClass: 'w-[20rem] max-w-[calc(100vw-1rem)] max-h-[60vh] overflow-y-auto space-y-2',
             }, this._htmlWrap);
 
             const presetSwatch = this.buildPresetSwatchToolbarButton();

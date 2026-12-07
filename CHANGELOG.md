@@ -1,5 +1,53 @@
 # Changelog
 
+### 3.4.0
+
+WebGL annotations — a new engine for millions of annotations, with its own UI — plus composable
+deployment setup and multi-plane DZI.
+
+**Features**:
+
+* **WebGL annotations** (`annotations-gl` module + `gui_annotations_gl` plugin, experimental) —
+  shows and edits millions of annotations smoothly. Toolbar, classes, annotation list, comments,
+  file import/export and measurements as in the fabric UI; annotation layers, regions of interest
+  (counts, "draw only inside ROIs"), focal-plane ranges on z-stacks and split slides. Opens files
+  and sessions saved by the fabric engine. Integrations get lock policies, guards, custom properties
+  and the `annotationsRead` / `annotationsWrite` scripting namespaces. Enable with the
+  `annotations/gl` env fragment; the fabric engine stays the default.
+* **Either engine** — EMPAIA, pathology tools, SAM segmentation, recorder, questionnaire regions,
+  measurements and DICOM SR work with the WebGL engine as well as the fabric one.
+* **Old annotations API** — `annotations-legacy` serves `OSDAnnotations` over the WebGL engine for
+  external plugins; it is loaded only by the elements that list it in `modules` / `requires`.
+* **Split slides** — `viewer.regionFrames` maps slide pixels to the screen through each region
+  (rotation and flips included), for anything that draws on a split slide; region links, the
+  scripting API and the context menu follow regions.
+* **`npm run up` fragments** — each fragment is one decision and fragments stack (several chat
+  providers at once); presets build on each other with `extends` (`env/README.md`).
+* **Multi-plane DZI** — a focal-plane z-stack can be served as static DeepZoom files
+  (`ZStackDziTileSource`, `src/ZSTACK.md`); `data/synthetic-zstack` needs no module.
+* **UI** — `ToolbarItem` can be a switch (`toggle`, `setPressed`).
+
+**Breaking changes**:
+
+* Env fragments renamed or split: `demo/annotations-gl` → `annotations/gl`,
+  `demo/annotations-pathology` → `annotations/fabric` + `annotations/quickdraw-keys` +
+  `annotations/comments-global` + `pathology/foundation`, `chat/medgemma-vision` → `vision/medgemma`;
+  new `tools/sam-segment`, `voice/chat-provider`. Removed: `chat/off`, `chat/all-providers`,
+  `chat/byok`, `chat/standalone-optional` and the presets `synthetic`, `roles-dev-chat-cerit`,
+  `roles-dev-vision`.
+* The CERIT chat fragment is now `chat/openai-compatible`: rename `CERIT_API_KEY` / `CERIT_BASE_URL`
+  in `env/.env` to `OPENAI_COMPATIBLE_API_KEY` / `OPENAI_COMPATIBLE_BASE_URL`.
+
+**Bugfixes**:
+
+* Storage: an update or delete queued behind a refused create is dropped (`io:dropped`) instead of
+  leaving an item that can be neither saved nor deleted.
+* Split slides: every background item is awaited before the split view opens; split errors reach
+  the user.
+* Measurements work in a rotated or flipped view; region links land on the right spot in a flipped
+  viewport.
+
+
 ### 3.3.2
 
 Usage and failure telemetry, and stricter MLflow session targets.

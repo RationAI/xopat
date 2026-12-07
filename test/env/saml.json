@@ -50,7 +50,7 @@
     "data/synthetic-dzi",
     "auth/keycloak-saml",
     "roles/guest-pathologist-researcher",
-    "chat/openai-server-key",
+    "chat/openai",
     "storage/tiered-sessions"
   ],
   "plugins": {

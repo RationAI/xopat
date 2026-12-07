@@ -107,6 +107,25 @@ function ensureCroppedTileSource(): any {
     // the async window that causes the navigator/osd_tools/flex render races.
     const parentGeomCache = new Map<string, ParentTileGeometry>();
 
+    // Parents whose failure was already reported — one message per slide, not
+    // one per region.
+    const reportedParents = new Set<string>();
+    const reportParentFailure = (parentId: string | undefined, reason: string, error: any): void => {
+        const key = parentId || "virtual";
+        if (reportedParents.has(key)) return;
+        reportedParents.add(key);
+        const app: any = (window as any).APPLICATION_CONTEXT;
+        try {
+            app?.log?.("core.virtual-region")?.warn?.("Virtual region parent unavailable", { parentId: key, reason });
+        } catch (_) { /* logging not ready */ }
+        if (error?.notCompositable) {
+            try {
+                const D: any = (window as any).Dialogs;
+                D?.show?.(error.message, 12000, D.MSG_WARN);
+            } catch (_) { /* Dialogs not ready */ }
+        }
+    };
+
     OSD.CroppedTileSource = class CroppedTileSource extends OSD.TileSource {
         constructor(options: any) {
             // Placeholder geometry; ready:false so OSD doesn't auto-fire 'ready'
@@ -158,6 +177,11 @@ function ensureCroppedTileSource(): any {
                         // would fail one by one. Surface it as an open failure,
                         // same as the slow path, instead of a viewer of holes.
                         this.raiseEvent("open-failed", { message: this.metadata.error, source: this._parentResolved, postData: null });
+                        // Nothing listens for 'open-failed' on a source that is
+                        // already ready, so that event alone is silent. Tell the
+                        // user once per parent (every region of one slide shares
+                        // the same refusal).
+                        reportParentFailure(this._parentId, this.metadata.error, e);
                     });
             } else {
                 // SLOW PATH: load the parent, learn its geometry, cache it, then
@@ -304,7 +328,9 @@ function ensureCroppedTileSource(): any {
                 // the placeholder always carries the base download path.
                 const accept = (ts: any) => {
                     if (!canCompositeRegions(ts)) {
-                        reject(new Error($.t("virtualization.sourceNotCompositable")));
+                        const err: any = new Error($.t("virtualization.sourceNotCompositable"));
+                        err.notCompositable = true;
+                        reject(err);
                         return;
                     }
                     resolve(ts);
@@ -520,7 +546,8 @@ function ensureCroppedTileSource(): any {
         downloadTileStart(context: any): void {
             const run = () => {
                 if (!this._parent) {
-                    context.fail("virtual-region: parent unavailable", null);
+                    const reason = this.metadata?.error;
+                    context.fail("virtual-region: parent unavailable" + (reason ? ": " + reason : ""), null);
                     return;
                 }
                 const coords = this._tileCoords.get(context.src);

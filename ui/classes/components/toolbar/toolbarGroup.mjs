@@ -20,6 +20,10 @@ import van from "../../../vanjs.mjs";
 class ToolbarGroup extends BaseComponent {
     constructor(options = undefined, ...children) {
         options = super(options, ...children).options;
+        // The slot key a selectable parent knows this group by. Without it the
+        // parent falls back to the DOM id, so `parent.setSelected(itemID)` never
+        // matched a nested group and its highlight was cleared on every select.
+        this.itemID = this.options.itemID || this.id;
         this._selectedId = van.state(this.options.defaultSelected ?? null);
         this._joinComp = null;
         this._rootEl = null;

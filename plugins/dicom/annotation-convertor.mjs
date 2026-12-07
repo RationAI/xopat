@@ -94,11 +94,25 @@ export function summarizeSrModel(model, meta, fctx = {}) {
     return summarizeSrItems(new DicomSrCodec({ options: {}, ...fctx }).buildItems(model, meta));
 }
 
+/**
+ * What the codec asks for object factories when the caller gave no context: the
+ * fabric engine itself when it is the deployment's engine, else the WebGL
+ * engine's stand-in for those factories (`annotations`; `annotations-gl` before
+ * the engine rename).
+ */
+function defaultAnnotationsModule() {
+    const fabric = globalThis.OSDAnnotations;
+    if (fabric?.engine === "fabric") return fabric.instance();
+    const gl = ["annotations", "annotations-gl"].map(id => globalThis.singletonModule?.(id))
+        .find(m => m && typeof m.layerFor === "function");
+    return gl?.constructor?.fabric?.factoryShim?.(() => gl.activePresetId?.() ?? "") ?? fabric?.instance?.();
+}
+
 class DicomSrCodec {
     /** @param {IOFormatContext} fctx */
     constructor(fctx) {
         this.options = fctx.options || {};
-        this.module = fctx.context?.module || OSDAnnotations.instance();
+        this.module = fctx.context?.module || defaultAnnotationsModule();
     }
 
     // Private concept code carrying the xOpat preset blob inside the SR
@@ -433,7 +447,10 @@ class DicomSrCodec {
         let points;
         try {
             // Try standard conversion first
-            points = factory.toPointArray(obj, OSDAnnotations.AnnotationObjectFactory.withObjectPoint);
+            // `{x, y}` points. Spelled out rather than taken from
+            // `OSDAnnotations.AnnotationObjectFactory.withObjectPoint`: this codec also
+            // serves the annotations-gl module, where that global does not exist.
+            points = factory.toPointArray(obj, (x, y) => ({x, y}));
         } catch (e) {
             // Ignore errors here, we'll try fallbacks
         }
@@ -593,7 +610,12 @@ class DicomSrCodec {
     }
 }
 
-IO_PIPELINE.formats.register({
+/**
+ * The format descriptor. Its codec speaks the annotations module's native model
+ * (`{objects, presets}`), which is also what `annotations-gl` bridges to
+ * (`registerNativeFormat`) — one codec serves both modules.
+ */
+export const dicomSrFormat = {
     domain: "annotations",
     id: "dicom",
     title: 'DICOM SR',
@@ -627,4 +649,6 @@ IO_PIPELINE.formats.register({
         if (!bytes || bytes.length < 132) return 0;
         return bytes[128] === 0x44 && bytes[129] === 0x49 && bytes[130] === 0x43 && bytes[131] === 0x4d ? 1 : 0;
     },
-});
+};
+
+IO_PIPELINE.formats.register(dicomSrFormat);

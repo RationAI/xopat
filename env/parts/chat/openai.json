@@ -1,0 +1,33 @@
+{
+  "$meta": {
+    "description": "OpenAI chat provider — operator key from OPENAI_API_KEY, or bring-your-own-key when unset",
+    "env": {
+      "OPENAI_API_KEY": "OpenAI API key held by the server; unset = each user enters their own"
+    }
+  },
+  /**
+   * One provider, stackable with the other `chat/*` fragments — see
+   * `chat/anthropic` for the three-state `apiKey` and why there is no `requires`.
+   * For any other OpenAI-shaped endpoint (vLLM, Ollama, an institutional
+   * gateway) use `chat/openai-compatible`.
+   */
+  "core": {
+    "server": {
+      "secure": {
+        "plugins": {
+          "chat-openai": {
+            "providerDefaults": {
+              "apiKey": "<% OPENAI_API_KEY %>"
+            }
+          }
+        }
+      }
+    }
+  },
+  "plugins": {
+    "chat-openai": { "enabled": true, "permaLoad": true }
+  },
+  "modules": {
+    "vercel-ai-chat-sdk": { "enabled": true }
+  }
+}

@@ -19,7 +19,7 @@ and every user gets the buttons, with no assistant configured at all.
 ## Enabling
 
 The module is not loaded by default. Load it in the deployment ENV (or compose the demo with
-`npm run up -- synthetic flags/user-actions-demo`):
+`npm run up -- default flags/user-actions-demo`):
 
 ```jsonc
 "modules": {

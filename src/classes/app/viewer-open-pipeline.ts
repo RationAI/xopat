@@ -324,7 +324,8 @@ export class ViewerOpenPipeline {
                     for (let i = 0; i < world.getItemCount(); i++) {
                         const item = world.getItemAt(i);
                         const key = item?.__xopatLoadKey;
-                        if (item?.source && typeof key === "string" && key.startsWith("data:")) {
+                        // Region crops (`#crop:` suffix) carry the crop's geometry, not the parent's.
+                        if (item?.source && typeof key === "string" && key.startsWith("data:") && !key.includes("#crop:")) {
                             const dataId = key.slice(5);
                             const geom = seed(dataId, item.source);
                             if (geom) dimsMap[dataId] = geom;
@@ -1776,6 +1777,11 @@ export class ViewerOpenPipeline {
             const worldIndexEntries: [any, number][] = [];
             const openedSpecOrder: any[] = [];
             const renderOutput: Record<string, any> = {};
+            // Structural (pre per-viewer namespace) ids of the BACKGROUND layers in
+            // `renderOutput`. Overlaid mode interleaves bg/viz per region, so the
+            // role of a layer cannot be told from its position or its id; record it
+            // where it is known. Published as `viewer.__backgroundShaderIds`.
+            const backgroundShaderIds: string[] = [];
             // Per-tile kind ("background" | "visualization"), parallel to `toOpen`.
             // Replaces a single `firstVizIndex` boundary so that OVERLAID mode can
             // interleave N per-region stacks (each bg + viz) in one viewer.
@@ -1800,6 +1806,13 @@ export class ViewerOpenPipeline {
             // slide". Consumed by `applyPixelScale` once both sources are ready.
             const tileScales: (any | undefined)[] = [];
             let stackPlacement: any | undefined = undefined;
+            // Load-key suffix naming the current stack's crop ("" = uncropped), and its
+            // per-tile copy parallel to `toOpen`. `openedSpecOrder` keeps the UNCROPPED
+            // spec, so without it every region of an overlaid split shares one load key:
+            // one failing region marks them all faulty, and a rebuild can reuse another
+            // region's cropped item.
+            let stackCropKey = "";
+            const tileCropKeys: string[] = [];
             // World index of the current stack's background — the image every
             // `pixelScale` in this stack is relative to.
             let stackBaseWorldIndex: number | undefined = undefined;
@@ -1857,7 +1870,7 @@ export class ViewerOpenPipeline {
                 // so runtime scrubs go through our resolver (no library append).
                 if (isSeriesLikeMeta(meta) && shaderSourceController) {
                     const tileSource = sourceFactory(dataIndex as number);
-                    const loadKey = deriveLoadKey(cfg.data[dataIndex as number], tileSource, dataIndex as number);
+                    const loadKey = deriveLoadKey(cfg.data[dataIndex as number], tileSource, dataIndex as number) + stackCropKey;
                     // opacity > 0 is required so the flex-renderer's first-pass
                     // actually paints this tile into its atlas layer
                     // (flex-renderer.js:_drawTwoPassFirst gates on getOpacity() > 0).
@@ -1882,6 +1895,7 @@ export class ViewerOpenPipeline {
                             openedSpecOrder.push(cfg.data[dataIndex as number]);
                             tileKinds.push("visualization");
                             tilePlacements.push(stackPlacement);
+                            tileCropKeys.push(stackCropKey);
                             tileClients.push(clientForSource(tileSource));
                             worldIndexEntries.push([dataIndex, worldIndex]);
                         }
@@ -1933,6 +1947,9 @@ export class ViewerOpenPipeline {
                 // Every tile this stack opens gets the stack's viewport placement
                 // (bg + viz are co-registered). Read by buildManagedShaderSourceEntry.
                 stackPlacement = placement;
+                stackCropKey = croppingContext?.region
+                    ? `#crop:${safeStringify(croppingContext.region)}`
+                    : "";
                 stackBaseWorldIndex = undefined;
                 const stackActiveV = (renderingWithWebGL && Number.isInteger(stackVizIndex)
                     && Array.isArray(vis) && vis[stackVizIndex as number])
@@ -1983,6 +2000,7 @@ export class ViewerOpenPipeline {
                     openedSpecOrder.push(cfg.data[dataIndex]);
                     tileKinds.push(kind);
                     tilePlacements.push(placement);
+                    tileCropKeys.push(stackCropKey);
                     // Scale is relative to THIS stack's background, so it is only
                     // meaningful once that background has a world slot — which it
                     // always does here, allocated just below before any call.
@@ -2008,6 +2026,7 @@ export class ViewerOpenPipeline {
                     openedSpecOrder.push(BackgroundConfig.dataSpecification(stackBg));
                     tileKinds.push("background");
                     tilePlacements.push(placement);
+                    tileCropKeys.push(stackCropKey);
                     tileScales.push(undefined);
                     tileClients.push(clientForSource(baseSource));
                     worldIndexEntries.push([baseIndex, allocated]);
@@ -2031,12 +2050,16 @@ export class ViewerOpenPipeline {
 
                 const stackRO: Record<string, any> = {};
                 assembleBackgroundShaders(env, stackRO);
+                const stackBackgroundIds = Object.keys(stackRO);
                 assembleVisualizationShaders(env, stackRO);
 
                 if (prefix) {
-                    Object.assign(renderOutput, renameShaderIds(stackRO, buildShaderIdNamespace(prefix, "r")));
+                    const regionNamespace = buildShaderIdNamespace(prefix, "r");
+                    Object.assign(renderOutput, renameShaderIds(stackRO, regionNamespace));
+                    for (const id of stackBackgroundIds) backgroundShaderIds.push(regionNamespace + id);
                 } else {
                     Object.assign(renderOutput, stackRO);
+                    backgroundShaderIds.push(...stackBackgroundIds);
                 }
             };
 
@@ -2118,7 +2141,8 @@ export class ViewerOpenPipeline {
                 }
             }
 
-            const loadKeys = toOpen.map((source, index) => deriveLoadKey(openedSpecOrder[index], source, index));
+            const loadKeys = toOpen.map((source, index) =>
+                deriveLoadKey(openedSpecOrder[index], source, index) + (tileCropKeys[index] || ""));
 
             // Slide-aware IO lifecycle (per-viewer-background bundle scope):
             // flush the just-vacated (viewer, background) before the world is
@@ -2285,6 +2309,7 @@ export class ViewerOpenPipeline {
                     // back to internally-managed mode. This is the only path
                     // that genuinely needs `overrideConfigureAll(undefined)`.
                     if (!Object.keys(renderOutput).length) {
+                        delete (viewer as any).__backgroundShaderIds;
                         await viewer.drawer.overrideConfigureAll(undefined);
                         return false;
                     }
@@ -2314,6 +2339,7 @@ export class ViewerOpenPipeline {
                     const shaderNamespace = buildShaderIdNamespace(viewer.id ?? viewerIndex, "v");
                     const namespacedRenderOutput = renameShaderIds(renderOutput, shaderNamespace);
                     (viewer as any).__shaderNamespace = shaderNamespace;
+                    (viewer as any).__backgroundShaderIds = new Set(backgroundShaderIds.map(id => shaderNamespace + id));
 
                     const attemptApply = async () => {
                         await viewer.drawer.overrideConfigureAll(namespacedRenderOutput);

@@ -348,7 +348,8 @@ export async function ensureChatProviderRegistered(ctx: any, _clientInput: any =
     // Deployment-controlled, and read ONLY from secure config — never from `input`, which
     // is caller-supplied (see the note above deploymentAuthInput). Default false: see the
     // configSchema entry for why this is opt-in rather than opt-out.
-    const includeUsage = defaults.includeUsage === true;
+    // `"true"` too: ENV-substituted booleans arrive as strings (`<% VAR:-false %>`).
+    const includeUsage = defaults.includeUsage === true || defaults.includeUsage === "true";
     // `providerDefaults.apiKey` carries three states: a string is the operator key,
     // absent/"" means "a key is required but none is configured" (discovery stays
     // off until someone supplies one — BYOK included), and `false` is the operator

@@ -9,6 +9,7 @@ import { pluginsCookieKey } from "./classes/app/deployment-key";
 import { ViewerShaderSourceController } from "./classes/app/viewer-shader-source-controller";
 import { ViewerFaultySourceRegistry } from "./classes/app/viewer-faulty-source-registry";
 import { ViewerDepthController } from "./classes/app/viewer-depth-controller";
+import { RegionFrames } from "./classes/app/viewer-region-frames";
 import { ViewerJoystickController } from "./classes/app/viewer-joystick-controller";
 import { ViewerRotationController } from "./classes/app/viewer-rotation-controller";
 import { ViewerScrollZoomController } from "./classes/app/viewer-scroll-zoom-controller";
@@ -1596,7 +1597,7 @@ export function initXOpatLoader(ENV: XOpatCoreConfig, PLUGINS: Record<string, XO
             // place for the rest of the session.
             const i18n = $.i18n;
             if (i18n && _hasNoTranslationArgs(options)) {
-                const memoKey = `${i18n.language} ${this.id} ${key}`;
+                const memoKey = `${i18n.language}\u0000${this.id}\u0000${key}`;
                 const hit = _staticTranslations.get(memoKey);
                 if (hit !== undefined) return hit;
                 const value = $.t(key, {ns: this.id});
@@ -5357,6 +5358,10 @@ form.submit();
             // Per-viewer focal-plane (z-stack) navigator. Swaps the active plane
             // on the reference tiled image without re-entering the open pipeline.
             (viewer as any).__depthController = new ViewerDepthController(viewer);
+            // Per-viewer region frames: where the slide's GLOBAL pixels land on the
+            // canvas, split into virtual regions or not. Public API for anything that
+            // places content on the slide (src/VIRTUAL_VIEWPORTS_SPLIT.md).
+            (viewer as any).regionFrames = new RegionFrames(viewer);
             // Per-viewer joystick navigation (mode toggled via the
             // core.viewport.toggleJoystick shortcut). No-op until the mode is on.
             (viewer as any).__joystickController = new ViewerJoystickController(viewer);
@@ -5473,6 +5478,7 @@ form.submit();
                 event.preventDefault();
                 let osdPos: { x: number; y: number } = { x: 0, y: 0 };
                 let pixelPos: { x: number; y: number } = { x: 0, y: 0 };
+                let frame: any;
                 try {
                     const rect = (viewer.element as HTMLElement).getBoundingClientRect();
                     const offsetX = orig.clientX - rect.left;
@@ -5481,8 +5487,14 @@ form.submit();
                     if (Pt && viewer.viewport) {
                         const vp = viewer.viewport.pointFromPixel(new Pt(offsetX, offsetY));
                         osdPos = { x: vp.x, y: vp.y };
+                        // Global slide pixels through the region under the pointer, so a
+                        // split slide reports the coordinates content is stored in.
+                        const hit = (viewer as any).regionFrames?.frameAt?.({ x: offsetX, y: offsetY });
                         const tiledImage = viewer.world?.getItemAt?.(0);
-                        if (tiledImage && typeof tiledImage.viewportToImageCoordinates === "function") {
+                        if (hit) {
+                            pixelPos = hit.global;
+                            frame = hit.frame;
+                        } else if (tiledImage && typeof tiledImage.viewportToImageCoordinates === "function") {
                             const ip = tiledImage.viewportToImageCoordinates(vp);
                             pixelPos = { x: ip.x, y: ip.y };
                         } else {
@@ -5497,6 +5509,7 @@ form.submit();
                     viewer,
                     osdPosition: osdPos,
                     pixelPosition: pixelPos,
+                    frame,
                     source: 'canvas',
                 });
             });

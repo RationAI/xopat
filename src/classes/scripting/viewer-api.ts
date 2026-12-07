@@ -12,6 +12,7 @@ import type {
 
 import {XOpatScriptingApi} from "./abstract-api";
 import {fetchDtsCached} from "./dts-fetch";
+import {croppedSourceOf} from "../app/viewer-region-frames";
 
 
 // todo consider providing this as a real base class so people can reuse this, or support dependency between namespaces
@@ -61,8 +62,27 @@ export class XOpatViewerScriptApi extends XOpatScriptingApi implements ViewerScr
      * regardless of which region the viewer happens to show.
      */
     protected _croppedSourceOf(item: any): any {
-        const s = item?.source;
-        return s && typeof s.getParentId === "function" && s.getParentId() ? s : null;
+        return croppedSourceOf(item);
+    }
+
+    /**
+     * OSD image coordinates of an item → the slide's global pixels. Undoes the
+     * flip (OSD mirrors pixels when drawing, not in its coordinate conversion)
+     * and the crop, as `viewer.regionFrames` does for its matrices.
+     */
+    protected _itemToGlobal(item: any, p: { x: number; y: number }) {
+        let x = p.x;
+        if (typeof item?.getFlip === "function" && item.getFlip() === true) x = (item.source?.dimensions?.x ?? 0) - x;
+        const cropped = this._croppedSourceOf(item);
+        return cropped ? cropped.toParentImageCoordinates({ x, y: p.y }) : { x, y: p.y };
+    }
+
+    /** Inverse of {@link _itemToGlobal}: global pixels → the item's OSD image coordinates. */
+    protected _globalToItem(item: any, p: { x: number; y: number }) {
+        const cropped = this._croppedSourceOf(item);
+        const local = cropped ? cropped.fromParentImageCoordinates({ x: p.x, y: p.y }) : { x: p.x, y: p.y };
+        if (typeof item?.getFlip === "function" && item.getFlip() === true) local.x = (item.source?.dimensions?.x ?? 0) - local.x;
+        return local;
     }
 
     protected _point(p: OpenSeadragon.Point | { x: number; y: number } | undefined | null) {
@@ -267,18 +287,20 @@ export class XOpatViewerScriptApi extends XOpatScriptingApi implements ViewerScr
         const item: any = viewer.world.getItemAt(0);
         const contentSize = item?.getContentSize?.();
 
-        const referenced = (viewer as any).scalebar?.getReferencedTiledImage?.();
-        const micronsX = referenced?.getWidthInMicrons?.();
-        const micronsY = referenced?.getHeightInMicrons?.();
+        // Calibration comes from the scalebar — the same source getMagnification()
+        // and the on-screen bar read, fed from `background.microns` or the tile
+        // source's own metadata. A virtual-region crop inherits the parent's
+        // calibration, so the ratio holds for split viewers too. Width / height
+        // are the PARENT's full dimensions so scripts see the un-split slide.
+        const scalebar: any = (viewer as any).scalebar;
+        const mppFrom = (ppm: unknown): number | null =>
+            typeof ppm === "number" && Number.isFinite(ppm) && ppm > 0 ? 1e6 / ppm : null;
+        const micronsPerPixel = mppFrom(scalebar?.pixelsPerMeter);
+        const micronsPerPixelX = mppFrom(scalebar?.pixelsPerMeterX) ?? micronsPerPixel;
+        const micronsPerPixelY = mppFrom(scalebar?.pixelsPerMeterY) ?? micronsPerPixel;
 
-        // micronsPerPixel is the µm ÷ pixel ratio of the REFERENCED item — for a
-        // virtual-region crop that ratio is the parent's (microns are propagated
-        // and width is region-local, so the ratio is preserved). Report width /
-        // height as the PARENT's full dimensions so scripts see the un-split slide.
         const regionW = contentSize?.x ?? 0;
         const regionH = contentSize?.y ?? 0;
-        const micronsPerPixelX = micronsX && regionW ? micronsX / regionW : null;
-        const micronsPerPixelY = micronsY && regionH ? micronsY / regionH : null;
 
         const cropped = this._croppedSourceOf(item);
         const parentDims = cropped?.getParentDimensions?.();
@@ -347,16 +369,12 @@ export class XOpatViewerScriptApi extends XOpatScriptingApi implements ViewerScr
 
     viewportToImage(x: number, y: number, tiledImageIndex = 0) {
         const item: any = this._getTiledImage(tiledImageIndex);
-        let p: any = item.viewportToImageCoordinates(new OpenSeadragon.Point(x, y));
-        const cropped = this._croppedSourceOf(item);
-        if (cropped) p = cropped.toParentImageCoordinates(p);
-        return this._point(p);
+        return this._point(this._itemToGlobal(item, item.viewportToImageCoordinates(new OpenSeadragon.Point(x, y))));
     }
 
     imageToViewport(x: number, y: number, tiledImageIndex = 0) {
         const item: any = this._getTiledImage(tiledImageIndex);
-        const cropped = this._croppedSourceOf(item);
-        const local = cropped ? cropped.fromParentImageCoordinates({ x, y }) : { x, y };
+        const local = this._globalToItem(item, { x, y });
         return this._point(item.imageToViewportCoordinates(new OpenSeadragon.Point(local.x, local.y)));
     }
 
@@ -364,17 +382,13 @@ export class XOpatViewerScriptApi extends XOpatScriptingApi implements ViewerScr
         const viewer = this.activeViewer;
         const item: any = this._getTiledImage(tiledImageIndex);
         const vp = viewer.viewport.pointFromPixel(new OpenSeadragon.Point(x, y));
-        let p: any = item.viewportToImageCoordinates(vp);
-        const cropped = this._croppedSourceOf(item);
-        if (cropped) p = cropped.toParentImageCoordinates(p);
-        return this._point(p);
+        return this._point(this._itemToGlobal(item, item.viewportToImageCoordinates(vp)));
     }
 
     imageToWindow(x: number, y: number, tiledImageIndex = 0) {
         const viewer = this.activeViewer;
         const item: any = this._getTiledImage(tiledImageIndex);
-        const cropped = this._croppedSourceOf(item);
-        const local = cropped ? cropped.fromParentImageCoordinates({ x, y }) : { x, y };
+        const local = this._globalToItem(item, { x, y });
         const vp = item.imageToViewportCoordinates(new OpenSeadragon.Point(local.x, local.y));
         return this._point(viewer.viewport.pixelFromPoint(vp));
     }
@@ -384,19 +398,17 @@ export class XOpatViewerScriptApi extends XOpatScriptingApi implements ViewerScr
         const item: any = this._getTiledImage(tiledImageIndex);
         const bounds = viewer.viewport.getBounds();
 
-        let topLeft: any = item.viewportToImageCoordinates(bounds.getTopLeft());
-        let bottomRight: any = item.viewportToImageCoordinates(bounds.getBottomRight());
-        const cropped = this._croppedSourceOf(item);
-        if (cropped) {
-            topLeft = cropped.toParentImageCoordinates(topLeft);
-            bottomRight = cropped.toParentImageCoordinates(bottomRight);
-        }
+        // All four corners: under rotation or a flip the two named ones need not be the extremes.
+        const corners = [bounds.getTopLeft(), bounds.getTopRight(), bounds.getBottomRight(), bounds.getBottomLeft()]
+            .map((c: any) => this._itemToGlobal(item, item.viewportToImageCoordinates(c)));
+        const xs = corners.map(c => c.x), ys = corners.map(c => c.y);
+        const x0 = Math.min(...xs), y0 = Math.min(...ys);
 
         return {
-            x: topLeft.x,
-            y: topLeft.y,
-            width: bottomRight.x - topLeft.x,
-            height: bottomRight.y - topLeft.y
+            x: x0,
+            y: y0,
+            width: Math.max(...xs) - x0,
+            height: Math.max(...ys) - y0
         };
     }
 

@@ -427,8 +427,8 @@ export class SAMInference {
     }
 
     /**
-     * Trace a binary mask into a polygon in the supplied viewer's image
-     * coordinates. Delegates to the shared pathology-foundation tracer so SAM
+     * Trace a binary mask into a polygon in the slide's GLOBAL pixels (placed
+     * through the viewer's region frames). Delegates to the shared pathology-foundation tracer so SAM
      * and any other model share one mask→polygon implementation.
      */
     maskToPolygon(

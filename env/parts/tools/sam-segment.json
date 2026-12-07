@@ -1,0 +1,8 @@
+{
+  "$meta": {
+    "description": "Experimental SAM point-prompt segmentation tool, writing into the active annotation engine"
+  },
+  "plugins": {
+    "sam-segment-tool-experimental": { "enabled": true, "permaLoad": true }
+  }
+}

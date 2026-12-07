@@ -280,8 +280,11 @@ can still choose one.
 > **⚠ Potentially unsafe: `allowUnsafeTargetPlaceholders`.** An operator may widen
 > that token set with trusted config, e.g.
 > `ENV.client.io.sinkOverrides.mlflow.allowUnsafeTargetPlaceholders: ["slideName"]`.
-> Only `slideName`, `resourceName`, `itemId`, `direction` and `ext` can be added
-> (anything else is ignored with a console warning). The exclusions above exist
+> Only `slideName`, `resourceName`, `itemId` and `ext` can be added (anything
+> else, or a value that is not an array, is ignored with a warning on the
+> `module.io-mlflow-sink` log channel). `direction` is not offered: it resolves
+> differently on writes (`export`/`create`/`update`) and reads (`import`/`read`),
+> so a target using it would read from a different place than it wrote. The exclusions above exist
 > for a reason, and this key switches them off:
 >
 > - `slideName` lets **anyone who can supply a session** — the embedding app, URL
@@ -295,9 +298,18 @@ can still choose one.
 >   refuses with `W_MLFLOW_NO_TARGET` instead of merging records.
 >
 > Values are still sanitized to `[A-Za-z0-9._-]` and the resolved name is still
-> judged by the allowlists. Targets are validated against the deployment-default
-> value when set, and each dispatch re-checks against its own (per-binding)
-> config, so a binding without the opt-in refuses such a target. Like
+> judged by the allowlists. When a target is set (session params or
+> `setTarget()`) only its syntax is checked, against every opt-in name. Whether
+> an opt-in token is honoured is decided per dispatch, against that dispatch's
+> own (per-binding) config. A dispatch whose config lacks the opt-in refuses the
+> target with `W_MLFLOW_NO_TARGET`. So the opt-in can be set at deployment level
+> (`sinkOverrides.mlflow`) or on one binding only.
+>
+> **A binding inherits the deployment's opt-in.** Omitting
+> `allowUnsafeTargetPlaceholders` on a binding, or setting it to `null` (stripped
+> before the merge, like every `null` placeholder), keeps the deployment value.
+> To remove the opt-in for one binding and refuse such targets there, set
+> `allowUnsafeTargetPlaceholders: []` on that binding explicitly. Like
 > `sessionTarget`, the key is never read from a session.
 
 | Layout you want | `params.ioSinks.mlflow.target` |

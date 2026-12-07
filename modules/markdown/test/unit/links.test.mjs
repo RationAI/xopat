@@ -31,27 +31,37 @@ await esbuild.build({
     logLevel: "silent",
 });
 const { XOpatLinks } = await import(pathToFileURL(outfile).href);
+// The core's region frames (`viewer.regionFrames`), as the loader attaches them.
+const { RegionFrames } = await import(pathToFileURL(path.join(fromRoot(), "src", "classes", "app", "viewer-region-frames.ts")).href);
 
 test.afterAll(() => rmSync(tmp, { recursive: true, force: true }));
 
 const links = () => new XOpatLinks((key) => key);
 
+/** A world item: image px / 1000 = viewport, shifted by `dx`; a crop of "slide" when `rect` is given. */
+const item = (rect = null, dx = 0) => ({
+    source: rect ? { dimensions: { x: rect.w, y: rect.h }, getParentId: () => "slide", getRegionPx: () => rect } : { dimensions: { x: 10000, y: 10000 } },
+    imageToViewportCoordinates: (point) => ({ x: point.x / 1000 + dx, y: point.y / 1000 }),
+});
+
 /** A viewer stub recording what the region handler did to it. */
-const fakeViewer = (uniqueId) => {
+const fakeViewer = (uniqueId, items = [item()]) => {
     const calls = [];
-    return {
+    const viewer = {
         uniqueId,
         calls,
-        world: { getItemCount: () => 1, getItemAt: () => ({
-            source: {},
-            imageToViewportCoordinates: (point) => ({ x: point.x / 1000, y: point.y / 1000 }),
-        }) },
+        world: { getItemCount: () => items.length, getItemAt: (i) => items[i] },
         viewport: {
-            fitBounds: (rect) => calls.push(["fitBounds", rect]),
+            // viewport ↔ viewer px is × 500
+            pixelFromPoint: (p) => ({ x: p.x * 500, y: p.y * 500 }),
+            pointFromPixel: (p) => ({ x: p.x / 500, y: p.y / 500 }),
+            fitBoundsWithConstraints: (rect) => calls.push(["fitBounds", rect]),
             panTo: (point) => calls.push(["panTo", point]),
             applyConstraints: () => calls.push(["applyConstraints"]),
         },
     };
+    viewer.regionFrames = new RegionFrames(viewer);
+    return viewer;
 };
 
 const withViewers = (viewers, activeId, run) => {
@@ -134,5 +144,22 @@ test("a sized region fits bounds; a point pans without zooming", () => {
         viewer.calls.length = 0;
         expect(registry.open("#xopat-region?x=1000&y=2000&w=0&h=0")).toBe(true);
         expect(viewer.calls[0][0]).toBe("panTo");
+    });
+});
+
+test("on a split slide a link goes to the region that holds it", () => {
+    // Two regions stacked side by side: the second shows global x 5000..7000 at viewport x 3.
+    const viewer = fakeViewer("slide-a", [item({ x: 0, y: 0, w: 2000, h: 2000 }), item({ x: 5000, y: 0, w: 2000, h: 2000 }, 3)]);
+    withViewers([viewer], "slide-a", () => {
+        const registry = links();
+        expect(registry.open("#xopat-region?x=5500&y=100&w=0&h=0")).toBe(true);
+        const [kind, point] = viewer.calls[0];
+        expect(kind).toBe("panTo");
+        expect(point.x).toBeCloseTo(3.5, 9);
+        expect(point.y).toBeCloseTo(0.1, 9);
+        // In no region: refused, nothing moves.
+        viewer.calls.length = 0;
+        expect(registry.open("#xopat-region?x=3000&y=100")).toBe(false);
+        expect(viewer.calls).toEqual([]);
     });
 });

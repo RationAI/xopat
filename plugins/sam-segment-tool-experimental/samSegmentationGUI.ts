@@ -2,25 +2,25 @@
 /// <reference path="../../src/types/loader.d.ts" />
 
 import { SAMInference } from "./samInference";
-// Side-effect: defines and attaches OSDAnnotations.SegmentAnythingState.
-import "./samState";
+import { defineSegmentAnythingState } from "./samState";
+import { registerSamTool } from "./samTool";
 
 /**
  * Host plugin for the Segment Anything annotation tool.
  *
- * It owns the SAM inference engine (composition) and registers the SAM
- * annotation mode with the annotations module. The gui_annotations toolbar
- * auto-discovers any registered custom mode and renders its button +
- * mode-options panel, so there is no toolbar/DOM code here. Shared viewport
- * capture + mask→polygon tracing live in the pathology-foundation module, which
- * SAM delegates to and also registers a local segmentation driver with.
+ * It owns the SAM inference engine (composition) and registers the SAM tool
+ * with whichever annotation engine the deployment runs: a tool of the WebGL
+ * engine (`annotations`), or a custom mode of the deprecated fabric engine.
+ * Either annotations toolbar discovers it and renders its button + options, so
+ * there is no toolbar/DOM code here. Shared viewport capture + mask→polygon
+ * tracing live in the pathology-foundation module, which SAM delegates to and
+ * also registers a local segmentation driver with.
  *
  * @class SAMSegmentationPlugin
  * @extends XOpatPlugin
  */
 class SAMSegmentationPlugin extends (XOpatPlugin as any) {
-    private context: any;
-    // Public: the annotation mode resolves the engine via
+    // Public: the tool resolves the engine via
     // `plugin('sam-segment-tool-experimental').sam`.
     sam: any;
 
@@ -29,36 +29,48 @@ class SAMSegmentationPlugin extends (XOpatPlugin as any) {
     }
 
     async pluginReady(): Promise<void> {
-        const OSDAnnotationsRef: any = (window as any).OSDAnnotations;
-        this.context = OSDAnnotationsRef?.instance?.();
-
-        if (!this.context) {
-            console.error("SAM: OSDAnnotations module not available.");
-            return;
-        }
-
-        // The mode-options labels live in this plugin's bundle; register it
-        // before the mode (and so its panel) can be reached.
+        // The tool's labels live in this plugin's bundle; register it before the
+        // tool (and so its options) can be reached.
         await this.loadLocale();
 
-        // Build the inference engine before registering the mode/driver — both
+        // Build the inference engine before registering the tool/driver — both
         // read it back via `plugin('sam-segment-tool-experimental').sam`.
         this.sam = new SAMInference(this);
 
-        // Register only once the annotations GUI plugin is present — it hosts
-        // the toolbar that surfaces the mode. Without it there is no way to
-        // activate the mode anyway.
-        this.integrateWithPlugin("gui_annotations", () => {
-            if (!this.context.Modes["SAM_SEGMENTATION"]) {
-                this.context.setCustomModeUsed("SAM_SEGMENTATION", OSDAnnotationsRef.SegmentAnythingState);
-            }
-        });
+        if (!this._registerTool()) {
+            APPLICATION_CONTEXT.log("plugin.sam-segment-tool-experimental").error("no annotation engine available.");
+            return;
+        }
 
         // Expose in-browser SAM as a local driver implementing the `segment`
         // feature, so an agent can request a prompt/point-driven mask offline.
         // SAM is point-prompted; the foundation passes a seed point (defaulting
         // to the view centre when the caller gives none).
         this._registerPathologyDriver();
+    }
+
+    /** Register with the deployment's annotation engine. False when there is none. */
+    private _registerTool(): boolean {
+        const w = window as any;
+        const gl = ["annotations", "annotations-gl"].map(id => w.singletonModule?.(id))
+            .find((m: any) => m && typeof m.layerFor === "function" && m.active !== false);
+        if (gl) {
+            if (!gl.tools?.get?.("sam-segmentation")) registerSamTool(gl, this.sam);
+            return true;
+        }
+        const fabric = w.OSDAnnotations?.engine === "fabric" ? w.OSDAnnotations : undefined;
+        const context = fabric?.instance?.();
+        if (!context) return false;
+        // The fabric toolbar hosts the mode; without it there is no way to activate it.
+        // Its id is `gui_annotations_fabric` (`gui_annotations` before the engine rename).
+        const useMode = () => {
+            if (!context.Modes["SAM_SEGMENTATION"]) {
+                context.setCustomModeUsed("SAM_SEGMENTATION", defineSegmentAnythingState(fabric));
+            }
+        };
+        this.integrateWithPlugin("gui_annotations_fabric", useMode);
+        this.integrateWithPlugin("gui_annotations", useMode);
+        return true;
     }
 
     private _registerPathologyDriver(): void {

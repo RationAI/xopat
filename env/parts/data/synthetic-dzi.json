@@ -13,7 +13,7 @@
    * The zero-dependency deployment. Generate the pyramid once:
    *
    *     npm run fixtures:synthetic
-   *     npm run up:dev -- synthetic
+   *     npm run up:dev -- default
    *
    * `test/harness/slides/make-synthetic.mjs` writes a DeepZoom directory of PNGs
    * plus one XML descriptor. OpenSeadragon autodetects a `.dzi` from the URL, so

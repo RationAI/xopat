@@ -801,6 +801,7 @@
               "dist/tile-source.js",
               "dist/classes/preview-level.js",
               "dist/classes/tile-sources/extended-dzi-tile-source.js",
+              "dist/classes/tile-sources/zstack-dzi-tile-source.js",
               "dist/classes/tile-sources/empty-tile-source.js",
               "dist/classes/tile-sources/preview-slide-source.js",
 
