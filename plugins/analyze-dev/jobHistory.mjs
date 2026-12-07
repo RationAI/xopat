@@ -267,7 +267,7 @@ class JobHistoryCard extends UI.BaseComponent {
             div({ class: 'flex items-center gap-1 text-xs' },
                 span({
                     class: 'w-2 h-2 rounded-full flex-shrink-0 ' + (completed ? 'bg-success' : 'bg-error'),
-                    title: completed ? 'Completed' : 'Failed',
+                    title: completed ? 'Completed' : (entry.errorMessage ? `Failed: ${entry.errorMessage}` : 'Failed'),
                 }),
                 span({ class: 'font-medium truncate min-w-0', title: name }, name),
                 entry.rerunOf ? span({ class: 'badge badge-xs badge-outline opacity-60 flex-shrink-0' }, 'rerun') : null,
@@ -282,6 +282,9 @@ class JobHistoryCard extends UI.BaseComponent {
                     this._renderDeleteButton(),
                 ),
             ),
+            !completed && entry.errorMessage
+                ? div({ class: 'text-xs text-error mt-1 break-words' }, entry.errorMessage)
+                : null,
             () => this.resultsOpen.val
                 ? this._renderResults(history._resultsCache.get(entry.jobId) || [])
                 : span({ class: 'hidden' }),

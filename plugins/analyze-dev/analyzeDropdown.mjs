@@ -338,14 +338,26 @@ addPlugin('analyze-dev', class extends XOpatPlugin {
         } catch(_) {}
     }
 
-    _setJobBanner(label, colorKey, bounds) {
+    /** Why a job failed: the job's error_message, else the thrown error, else its status. */
+    _jobErrorMessage(job, err) {
+        return job?.error_message || err?.message || (job?.status ? `Job ended with status ${job.status}` : 'Unknown error');
+    }
+
+    /** Failed-job banner: the message is shortened in the label, the full text is in the tooltip. */
+    _setJobFailedBanner(appLabel, message, bounds) {
+        const short = message.length > 15 ? `${message.slice(0, 14)}…` : message;
+        this._setJobBanner(`${appLabel}: Failed: ${short}`, 'ERROR', bounds, message);
+    }
+
+    _setJobBanner(label, colorKey, bounds, detail) {
         const bannerId = 'banner';
+        const hint = bounds ? 'Click to focus ROI' : 'Click to dismiss';
         USER_INTERFACE.AppBar.addBadge(bannerId, {
             label,
             color: colorKey.toLowerCase(),
             dot: colorKey === 'WARNING',
             pulse: colorKey === 'WARNING',
-            title: bounds ? 'Click to focus ROI' : 'Click to dismiss',
+            title: detail ? `${detail}\n\n${hint}` : hint,
             onClick: () => {
                 if (bounds) {
                     const tiledImage = VIEWER.scalebar.getReferencedTiledImage();
@@ -594,7 +606,7 @@ addPlugin('analyze-dev', class extends XOpatPlugin {
                         this._showOutputValuesWindow(valueOutputs);
                     }
                 } else {
-                    setJobBanner(`${appLabel}: Failed`, 'ERROR', annotBounds);
+                    this._setJobFailedBanner(appLabel, this._jobErrorMessage(res), annotBounds);
                 }
                 if (res?.id) {
                     this._jobHistory.recordJob({
@@ -604,6 +616,7 @@ addPlugin('analyze-dev', class extends XOpatPlugin {
                         caseId,
                         name,
                         status: isSuccess ? 'COMPLETED' : 'FAILED',
+                        ...(isSuccess ? {} : { errorMessage: this._jobErrorMessage(res) }),
                         hasAnnotations,
                         timestamp: Date.now(),
                         inputs,
@@ -613,7 +626,7 @@ addPlugin('analyze-dev', class extends XOpatPlugin {
                 }
             } catch (err) {
                 console.error('[analyze] Failed to run app job', err);
-                setJobBanner(`${appLabel}: Failed`, 'ERROR', annotBounds);
+                this._setJobFailedBanner(appLabel, this._jobErrorMessage(null, err), annotBounds);
             }
         };
 
@@ -723,7 +736,7 @@ addPlugin('analyze-dev', class extends XOpatPlugin {
             await this._runFromEntry(entry, { asRerun: false });
         } catch (e) {
             console.error('[analyze] Recent app run failed', e);
-            this._setJobBanner(`${entry.appName || entry.appId || 'Job'}: Failed`, 'ERROR', null);
+            this._setJobFailedBanner(entry.appName || entry.appId || 'Job', this._jobErrorMessage(null, e), null);
         }
     }
 
@@ -792,6 +805,7 @@ addPlugin('analyze-dev', class extends XOpatPlugin {
             name: choice.name,
             ...(asRerun ? { rerunOf: entry.jobId } : {}),
             status,
+            ...(status === 'COMPLETED' ? {} : { errorMessage: this._jobErrorMessage(res) }),
             hasAnnotations,
             timestamp: Date.now(),
             inputs,
@@ -803,7 +817,7 @@ addPlugin('analyze-dev', class extends XOpatPlugin {
             const valueOutputs = await this._fetchOutputValues(res, entry.appId);
             if (valueOutputs.length > 0) this._showOutputValuesWindow(valueOutputs);
         } else {
-            this._setJobBanner(`${appLabel}: Failed`, 'ERROR', annotBounds);
+            this._setJobFailedBanner(appLabel, this._jobErrorMessage(res), annotBounds);
         }
     }
 

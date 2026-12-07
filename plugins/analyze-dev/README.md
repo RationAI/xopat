@@ -56,7 +56,8 @@ Job flow
    - Anything else is a plain text field for a resource id.
 4. Run calls `EmpaiaStandaloneJobs.createAndRunJob({ appId, caseId, inputs, ead })`, which turns
    primitive values into `/primitives` resources, runs/finalizes the job and polls it to a
-   terminal state. An AppBar badge shows Pending, then Completed or Failed; clicking it fits the ROI.
+   terminal state. An AppBar badge shows Pending, then Completed or Failed with the job's error message
+   (shortened; hover for the full text); clicking it fits the ROI. Job History shows the message under a failed job.
 5. On `COMPLETED`, outputs are read from the job (`scope.jobs.get`) using the EAD `io`:
    - `collection` with `items.reference` is decoded by the `empaia` convertor and shown on the overlay.
    - `collection` without a reference holds values, shown in a "Job Results" window.
