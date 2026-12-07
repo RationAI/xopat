@@ -1,6 +1,6 @@
 import type {
     AllowedScriptApiManifest, AnyFn, ApiCallMessage, ApiResponseMessage, ContextAwareHostAction,
-    ExecuteScriptOptions, ExternalScriptApiRegistration, MethodKeys, NamespaceSchema, NamespacesState, ParsedDts, ScriptApiMetadata,
+    ExecuteScriptOptions, ExternalScriptApiRegistration, MethodKeys, NamespaceSchema, NamespacesState, ParsedDts, ScriptApiAssistantHints, ScriptApiAssistantManifest, ScriptApiMetadata,
     ScriptApiNamespaces, ScriptApiObject, ScriptManagerStatic, ScriptMethodManifestEntry, ScriptNamespaceConsentEntry,
     ScriptingContextState, StoredResultSlice, ViewerActionMap, WorkerRecord
 } from "./scripting/abstract-types";
@@ -11,6 +11,8 @@ import { XOpatApplicationScriptApi } from "./scripting/app-api";
 import { XOpatViewerScriptApi } from "./scripting/viewer-api";
 import { XOpatVisualizationScriptApi } from "./scripting/visualization-api";
 import { XOpatPatientScriptApi } from "./scripting/patient-api";
+import { XOpatUiScriptApi } from "./scripting/ui-api";
+import { XOpatAdjustmentsScriptApi } from "./scripting/adjustments-api";
 
 
 /**
@@ -33,6 +35,7 @@ const WORKER_STARTUP_TIMEOUT_MS = 15_000;
 
 const WORKER_RESERVED_GLOBALS = [
     "progress",
+    "input",
     "onmessage",
     "postMessage",
     "close",
@@ -63,7 +66,33 @@ const WORKER_SCHEMA_META_KEYS = new Set([
     "name",
     "description",
     "sensitive",
+    "assistant",
 ]);
+
+/**
+ * JSON form of a namespace's `ScriptApiMetadata.assistant`: patterns become
+ * `{source, flags}` (the manifest is hashed and shipped to the server), stateful
+ * `g`/`y` flags are dropped, and a sensitive namespace loses its intent patterns —
+ * a keyword must never pull its docs into a prompt.
+ */
+function normalizeAssistantHints(hints: ScriptApiAssistantHints | undefined, sensitive: boolean): ScriptApiAssistantManifest | undefined {
+    if (!hints || typeof hints !== "object") return undefined;
+    const out: ScriptApiAssistantManifest = {};
+    if (!sensitive && Array.isArray(hints.intentPatterns)) {
+        const patterns = hints.intentPatterns
+            .filter((re): re is RegExp => re instanceof RegExp)
+            .map(re => ({ source: re.source, flags: [...new Set(re.flags.replace(/[gy]/g, "") + "i")].join("") }));
+        if (patterns.length) out.intentPatterns = patterns;
+    }
+    if (hints.promptTier === "full" || hints.promptTier === "compact") out.promptTier = hints.promptTier;
+    if (typeof hints.framing === "string" && hints.framing.trim()) out.framing = hints.framing;
+    if (typeof hints.guidance === "string" && hints.guidance.trim()) out.guidance = hints.guidance;
+    if (Array.isArray(hints.examples)) {
+        const examples = hints.examples.filter((e): e is string => typeof e === "string" && !!e.trim());
+        if (examples.length) out.examples = examples;
+    }
+    return Object.keys(out).length ? out : undefined;
+}
 
 // Cache the debug flag to avoid an APPLICATION_CONTEXT.getOption + try/catch
 // per worker dispatch. Refreshed on the `option-change` broadcast and
@@ -79,6 +108,16 @@ function isScriptingDebugEnabled(): boolean {
         _scriptingDebugCache = false;
     }
     return _scriptingDebugCache;
+}
+
+/**
+ * Role gate `core.scripting.run` (src/USER_ROLES.md). One check for both sides of
+ * scripting: running a script, and advertising the API a script would be written
+ * against. Open when no user/role system is present.
+ */
+function canRunScripts(): boolean {
+    const user = (window as any).XOpatUser?.instance?.();
+    return !user || user.can("core.scripting.run") !== false;
 }
 
 function scriptingDebugLog(label: string, data?: unknown): void {
@@ -107,6 +146,36 @@ function createExecId(): string {
  * every match against a member is anchored at its start. Exported for the
  * parser's unit test.
  */
+/**
+ * The methods of an API instance a script may call.
+ *
+ * TypeScript `protected`/`private` is erased at runtime, so the class alone cannot say
+ * which of its methods are helpers. The namespace's declaration (`.scripts.d.ts`, or the
+ * equivalent `ScriptApiMetadata` tables) is the contract: when one exists, ONLY what it
+ * declares is exposed. A helper is then unreachable whatever it is called, and a method
+ * added without a declaration stays private until someone decides it is public.
+ * A namespace with no declaration at all falls back to the underscore convention.
+ */
+export function scriptCallableMethodNames(
+    apiInstance: object,
+    declared?: Iterable<string> | null
+): { exposed: string[]; withheld: string[] } {
+    // Through descriptors: a getter is not a method, and must not be run to find that out.
+    const candidates = Object.entries(Object.getOwnPropertyDescriptors(Object.getPrototypeOf(apiInstance)))
+        .filter(([name, descriptor]) =>
+            name !== "constructor" &&
+            !name.startsWith("_") &&
+            typeof descriptor.value === "function"
+        )
+        .map(([name]) => name);
+    const allow = declared ? new Set(declared) : null;
+    if (!allow?.size) return { exposed: candidates, withheld: [] };
+    return {
+        exposed: candidates.filter(name => allow.has(name)),
+        withheld: candidates.filter(name => !allow.has(name)),
+    };
+}
+
 export function stripLeadingLineComments(text: string): string {
     let rest = text;
     // Only `//` lines: a leading `/** */` is the member's own doc block and is
@@ -392,6 +461,9 @@ function buildGenericWorkerBootstrap(): string {
 // Privileged references captured before hardening; unreachable from user scripts.
 const _AsyncFn = (async function () {}).constructor;
 const _postToMain = self.postMessage.bind(self);
+const _defineProperty = Object.defineProperty;
+const _freeze = Object.freeze;
+const _isFrozen = Object.isFrozen;
 
 let _securePort = null;
 const _pendingCalls = new Map();
@@ -487,6 +559,26 @@ const _buildStubs = (manifest) => {
     }
 };
 
+// Caller-supplied invocation data ('input'). It arrives structured-cloned, so the
+// script owns a private copy; freezing it keeps the value stable for the whole run.
+const _deepFreeze = (value) => {
+    if (value === null || typeof value !== "object" || _isFrozen(value)) return value;
+    _freeze(value);
+    const keys = Object.keys(value);
+    for (let i = 0; i < keys.length; i++) _deepFreeze(value[keys[i]]);
+    return value;
+};
+
+const _installInput = (value) => {
+    // Installed on EVERY run (undefined when none was given) so a reused worker never
+    // shows a script the previous run's input. configurable so the next run replaces it.
+    try {
+        _defineProperty(self, "input", { value: _deepFreeze(value), writable: false, configurable: true });
+    } catch (err) {
+        console.warn("[scripting-worker] cannot install input", err);
+    }
+};
+
 const _harden = () => {
     if (_hardened) return;
     _hardened = true;
@@ -570,6 +662,8 @@ const _runHandler = (e) => {
         // is still available.
         _buildStubs(data.namespaces);
     }
+
+    _installInput(data.input);
 
     const execId = data.execId;
     _currentExecId = execId;
@@ -1284,7 +1378,8 @@ export class ScriptingContext<
         workerId: string,
         script: string,
         execId: string,
-        onProgress?: (value: unknown) => void
+        onProgress?: (value: unknown) => void,
+        input?: unknown
     ): Promise<unknown> {
         return new Promise((resolve, reject) => {
             const timeoutId = setTimeout(() => {
@@ -1310,6 +1405,7 @@ export class ScriptingContext<
                 // run and skips ones already installed (see _buildStubs). First run
                 // additionally transfers the secure port below.
                 namespaces: buildNamespaceManifestForWorker(this.manager.namespaces),
+                input,
             };
 
             try {
@@ -1340,13 +1436,14 @@ export class ScriptingContext<
         workerId: string,
         script: string,
         execId: string,
-        onProgress?: (value: unknown) => void
+        onProgress?: (value: unknown) => void,
+        input?: unknown
     ): Promise<unknown> {
         if (!record.reusable) {
-            return this._dispatchRun(record, workerId, script, execId, onProgress);
+            return this._dispatchRun(record, workerId, script, execId, onProgress, input);
         }
         const prior = record.busyTail || Promise.resolve();
-        const runOnce = () => this._dispatchRun(record, workerId, script, execId, onProgress);
+        const runOnce = () => this._dispatchRun(record, workerId, script, execId, onProgress, input);
         const result = prior.then(runOnce, runOnce);
         record.busyTail = result.then(() => undefined, () => undefined);
         return result;
@@ -1406,11 +1503,9 @@ export class ScriptingContext<
         // rather than resolving empty so a caller cannot mistake a refusal for
         // a script that legitimately returned nothing.
         // Inert unless an operator denies the id — see src/USER_ROLES.md.
-        const User = (window as any).XOpatUser;
-        const user = User?.instance?.();
-        if (user && !user.can("core.scripting.run")) {
+        if (!canRunScripts()) {
             throw new Error($.t("user.roles.refused", {
-                capability: User.capabilityLabel("core.scripting.run"),
+                capability: (window as any).XOpatUser.capabilityLabel("core.scripting.run"),
             }));
         }
         // Namespace ingest may still be running (boot no longer awaits it);
@@ -1448,7 +1543,7 @@ export class ScriptingContext<
             }
         }
 
-        return this._enqueueRun(record, workerId, transformed, execId, options.onProgress);
+        return this._enqueueRun(record, workerId, transformed, execId, options.onProgress, options.input);
     }
 
     /**
@@ -1480,7 +1575,7 @@ export class ScriptingContext<
             }
         }
         // Kick the run; swallow the result (fire-and-forget). Rejections are logged.
-        void this._enqueueRun(record, workerId, maybeAutoReturnTrailingIife(script), createExecId())
+        void this._enqueueRun(record, workerId, maybeAutoReturnTrailingIife(script), createExecId(), undefined, options.input)
             .catch((e) => scriptingDebugLog("CREATE_WORKER_RUN_ERROR", { contextId: this._id, workerId, error: e }));
         return record.worker;
     }
@@ -1681,7 +1776,9 @@ export class ScriptingManager<
         if (this._actionConsentKvHandle !== undefined) return this._actionConsentKvHandle;
         try {
             const io = (globalThis as any).APPLICATION_CONTEXT?.io;
-            this._actionConsentKvHandle = io?.kv?.('core', 'kv:cache') ?? null;
+            // Deployment-scoped: a "don't ask again" given in one deployment of
+            // this origin must not silence the prompt in another.
+            this._actionConsentKvHandle = io?.kv?.('core', 'kv:cache')?.deploymentScoped?.() ?? null;
         } catch (_) {
             this._actionConsentKvHandle = null;
         }
@@ -1819,6 +1916,8 @@ export class ScriptingManager<
                 new XOpatViewerScriptApi("viewer"),
                 new XOpatVisualizationScriptApi("visualization"),
                 new XOpatPatientScriptApi("patient"),
+                new XOpatUiScriptApi("ui"),
+                new XOpatAdjustmentsScriptApi("adjustments"),
             ];
 
             // Warm the declaration cache up front so the serial ingest below —
@@ -1910,13 +2009,15 @@ export class ScriptingManager<
         try {
             const parsedDts = await this.loadDtsMetadata(apiInstance, metadata);
 
-            const prototype = Object.getPrototypeOf(apiInstance);
-            const methodNames = Object.getOwnPropertyNames(prototype)
-                .filter(name =>
-                    name !== "constructor" &&
-                    !name.startsWith("_") &&
-                    typeof (apiInstance as any)[name] === "function"
-                ) as MethodKeys<TApi>[];
+            const { exposed, withheld } = scriptCallableMethodNames(apiInstance, [
+                ...Object.keys(parsedDts?.tsSignature || {}),
+                ...Object.keys(metadata?.tsSignature || {}),
+                ...Object.keys(metadata?.docs || {}),
+            ]);
+            const methodNames = exposed as MethodKeys<TApi>[];
+            if (withheld.length) {
+                scriptingDebugLog(`namespace '${ns}': undeclared methods are not script-callable`, withheld);
+            }
 
             methodNames.forEach(name => {
                 schema[name] = true;
@@ -1988,6 +2089,7 @@ export class ScriptingManager<
                 namespaceTsDeclaration:
                     metadata?.namespaceTsDeclaration ||
                     parsedDts?.namespaceTsDeclaration,
+                assistant: normalizeAssistantHints(metadata?.assistant, !!schema.sensitive),
             };
             this._apiInstances.set(ns, apiInstance);
             console.log(`Registered API namespace '${ns}'.`, this.namespaces[ns]);
@@ -2734,6 +2836,11 @@ export class ScriptingManager<
     }
 
     getAllowedApiManifest(allowedNamespaces?: string[]): AllowedScriptApiManifest {
+        // A user who may not run scripts gets no API to write scripts against.
+        // Advertising it anyway makes an assistant plan scripts that are refused,
+        // then improvise around the refusal (it read the capability label "Run
+        // scripts" as a UI feature and sent the user looking for it).
+        if (!canRunScripts()) return { namespaces: [] };
         const cacheable = !allowedNamespaces;
         const { map: availability, key: availabilityKey } = this._computeApiAvailability();
         if (cacheable
@@ -2771,6 +2878,7 @@ export class ScriptingManager<
                 description: schema.description,
                 sensitive: !!schema.sensitive,
                 tsDeclaration: schema.namespaceTsDeclaration,
+                ...(schema.assistant ? { assistant: schema.assistant } : {}),
                 methods,
             });
         }

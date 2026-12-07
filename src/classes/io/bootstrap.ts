@@ -37,6 +37,15 @@ export function bootstrapIOPipeline(
     const IO_PIPELINE: IOPipeline = createIOPipeline({
         POST_DATA,
         getConfig: () => (ENV?.client as any)?.io,
+        // The session's per-sink on/off map. Read from POST_DATA rather than
+        // through `APPLICATION_CONTEXT.getOption` for two reasons: the pipeline is
+        // built BEFORE the context exists (see the file header), and `getOption`
+        // would add an AppCache layer — a destination switch must not outlive the
+        // session that asked for it. `src/app.ts` has already filtered
+        // `visualization.params` against the `setup` schema by the time this runs,
+        // and the operator still decides per sink whether the value is honoured at
+        // all (`ENV.client.io.sinks.<id>.sessionControllable`).
+        getSessionSinks: () => (POST_DATA?.visualization as any)?.params?.ioSinks,
         cookieAttributes: {
             path: ENV.client.js_cookie_path,
             domain: normalizeCookieDomain(ENV.client.js_cookie_domain || ENV.client.domain),
@@ -51,7 +60,7 @@ export function bootstrapIOPipeline(
                 ? vm.viewers.filter(Boolean).map((v: any) => ({ uniqueId: v.uniqueId, viewer: v }))
                 : [];
         },
-        notify: (m, l) => {
+        notify: (m, l, buttons) => {
             const D = (window as any).Dialogs;
             if (D?.show) {
                 const lvl = l === "error" ? D.MSG_ERR : l === "warn" ? D.MSG_WARN : D.MSG_INFO;
@@ -59,7 +68,9 @@ export function bootstrapIOPipeline(
                 // glancing away briefly still catches them; info stays
                 // short so successful-write confirmations don't pile up.
                 const duration = l === "info" ? 5000 : 12000;
-                D.show(m, duration, lvl);
+                // A message that offers a way out stays until it is dealt with.
+                if (buttons?.length) D.show(m, 60000, lvl, { buttons });
+                else D.show(m, duration, lvl);
             } else {
                 (l === "error" ? console.error : l === "warn" ? console.warn : console.info)(`[IO] ${m}`);
             }

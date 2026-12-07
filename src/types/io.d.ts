@@ -118,8 +118,29 @@ interface IOContext {
      * blob storage by `ctx.key` get a deterministic slot per slide.
      */
     key: string;
-    /** Set for viewer-scoped exports/imports. */
+    /**
+     * Set for viewer-scoped exports/imports. Despite the (legacy) name this is
+     * SLIDE identity: the viewer's `uniqueId`, derived from the background id.
+     * It names the DOCUMENT and is what `key` is built from — it does not name
+     * a viewport, and two viewports showing the same slide share it.
+     * `backgroundId` is the same axis. To get the viewer, call
+     * `IO_PIPELINE.viewerFor(ctx)`.
+     */
     viewerId?: string;
+    /**
+     * The viewport (`viewer.id`, e.g. `"osd-2"`) this dispatch addresses — the
+     * only viewport identity in the context. Owners do not read it: they call
+     * `IO_PIPELINE.viewerFor(ctx)`, which resolves it.
+     *  - import: an owner that declares `perViewport` gets the document once
+     *    for every viewport showing it, each call naming its viewport. Any
+     *    other owner gets one delivery per document; the field then names the
+     *    viewport the restore was triggered for, as information only.
+     *  - export: a document is written once, from its primary viewport (the
+     *    first one showing it); this names that viewport.
+     * Unset only when the viewer is not known to the viewer manager. Never part
+     * of `key`: slot ids do not survive a reload.
+     */
+    viewportId?: string;
     /**
      * Set for slide-scoped exports/imports (`bundleScope: "per-viewer-background"`
      * or `"all"`). Resolved via `UTILITIES.currentBackgroundIdFor(viewer)`
@@ -163,7 +184,17 @@ interface IOContext {
      * would let a real refusal disappear, which nobody notices at all.
      */
     trigger?: "user" | "system";
-    /** Free-form metadata, e.g. format hints. */
+    /**
+     * The format this bundle travels in, when one is known.
+     *
+     * On export the pipeline resolves it per sink — a binding's `format`, else
+     * the first registered format the sink says it takes (`IOSink.formats`) —
+     * and calls `exportBundle` once per distinct format; `undefined` means "the
+     * owner's own default". On import it is what the sink said it returned,
+     * else the binding/sink format, else what `formats.detect` recognised.
+     */
+    format?: IOFormatDescriptor;
+    /** Free-form metadata. On import it also carries what the sink returned as `IOResult.meta`. */
     meta: Record<string, unknown>;
 }
 
@@ -173,7 +204,18 @@ interface IOContext {
  * surfaced via `Dialogs.show`; `reason` is what gets logged.
  */
 type IOResult<T = unknown> =
-    | { ok: true; payload?: T }
+    | {
+          ok: true;
+          payload?: T;
+          /**
+           * `readBundle` only: the format id of `payload`, when the sink knows
+           * it (a sink that stores DICOM returns `"dicom"`). Reaches the owner
+           * as `ctx.format`.
+           */
+          format?: string;
+          /** `readBundle` only: decoder-side metadata, merged into the owner's `ctx.meta`. */
+          meta?: Record<string, unknown>;
+      }
     | {
           ok: false;
           refused: true;
@@ -212,6 +254,119 @@ interface IOBinaryPayload {
     fileExt?: string;
 }
 
+// ── formats ────────────────────────────────────────────────────────────────
+
+/** A format's wire form: text, or bytes. */
+type IOEncoded = string | Uint8Array | ArrayBuffer;
+
+/** UI descriptor of one format option. `default` seeds the per-call value. */
+interface IOFormatOptionDescriptor {
+    /** Control kind (`"checkBox"`, `"select"`, `"numberInput"`, …) for a settings UI. */
+    type: string;
+    default?: unknown;
+    [key: string]: unknown;
+}
+
+/** What a format's conversion call is told. */
+interface IOFormatContext {
+    /** Declared defaults overlaid with the caller's values. Per call — never stored on the format. */
+    options: Record<string, unknown>;
+    /** The dispatch this conversion serves, when the pipeline (or a sink) is the caller. */
+    io?: IOContext;
+    /**
+     * Whatever the domain's owner hands its formats (the annotations module
+     * passes the viewer's canvas wrapper). Optional: a format must also work
+     * for a conversion that has no live view behind it.
+     */
+    context?: unknown;
+    /** Name of the file the data came from, when decoding one. */
+    fileName?: string;
+}
+
+interface IOFormatSniffHint {
+    fileName?: string;
+    contentType?: string;
+    /** The data parsed as JSON, when it is JSON — so N formats do not parse it N times. */
+    json?: unknown;
+}
+
+/**
+ * A conversion between a domain's model and a wire representation.
+ *
+ * `domain` is the owner id of the data (`"annotations"`); the model is that
+ * owner's plain in-memory shape. Register with `IO_PIPELINE.formats.register` —
+ * from the owner or from anyone else. Every method is optional: a format may be
+ * import-only, export-only, or item-level only.
+ */
+interface IOFormat<Model = any, Item = any> {
+    domain: string;
+    id: string;
+    /** Resolved when shown, so it can be a translated string. */
+    title: string | (() => string);
+    description?: string | (() => string);
+    /** File extensions, the first being the one written (`[".geojson", ".geo.json"]`). */
+    extensions: string[];
+    /** MIME type. Default `text/plain`, or `application/octet-stream` when `binary`. */
+    contentType?: string;
+    /** The wire form is bytes, not text. */
+    binary?: boolean;
+    /** Set when encoding loses information; the text says what. */
+    lossy?: string | (() => string);
+    options?: Record<string, IOFormatOptionDescriptor>;
+    /** Domain-defined hints for the owner building the model (e.g. which properties to include). */
+    traits?: Record<string, unknown>;
+
+    /**
+     * `undefined` means "this format has nothing to say for this context" (a
+     * DICOM SR for a slide that is not DICOM) — the bundle is then simply not
+     * part of the flush, which is different from throwing.
+     */
+    encode?(model: Model, fctx: IOFormatContext): IOEncoded | undefined | Promise<IOEncoded | undefined>;
+    decode?(data: string | Uint8Array | ArrayBuffer, fctx: IOFormatContext): Model | Promise<Model>;
+    /** One item ⇄ its wire shape, for per-item traffic and manual conversion. */
+    encodeItem?(item: Item, fctx: IOFormatContext): unknown;
+    decodeItem?(raw: unknown, fctx: IOFormatContext): Item | undefined;
+    /** Confidence (0..1) that `data` is in this format. `0` is a definite no. */
+    sniff?(data: string | Uint8Array | ArrayBuffer, hint: IOFormatSniffHint): number;
+}
+
+/** The format a dispatch travels in — `IOContext.format`. */
+interface IOFormatDescriptor {
+    domain: string;
+    id: string;
+    /** `false` when the id was named (by a binding, a sink, a stored tag) but nothing registered it. */
+    registered: boolean;
+    contentType: string;
+    /** Without the leading dot; `""` when unknown. */
+    fileExt: string;
+    binary: boolean;
+    /**
+     * Option values set explicitly for this dispatch (the binding's
+     * `formatOptions`), never the format's declared defaults — the registry
+     * applies those at encode/decode, underneath whatever the owner passes.
+     * An owner overlays these on its own (user-chosen) values, on export
+     * and import alike.
+     */
+    options: Record<string, unknown>;
+}
+
+interface IOFormatRegistryLike {
+    register(format: IOFormat): IODisposer;
+    get(domain: string, id: string): IOFormat | undefined;
+    has(domain: string, id: string): boolean;
+    list(domain: string): IOFormat[];
+    title(domain: string, id: string): string;
+    descriptor(domain: string, id: string, options?: Record<string, unknown>): IOFormatDescriptor;
+    resolveOptions(format: IOFormat | undefined, options?: Record<string, unknown>): Record<string, unknown>;
+    /** Format id recognising `data` (file name first, then content), or `undefined`. */
+    detect(domain: string, data: unknown, hint?: IOFormatSniffHint): string | undefined;
+    encode(domain: string, id: string, model: unknown, fctx?: Partial<IOFormatContext>): Promise<IOEncoded | undefined>;
+    /** `id` may be `"auto"`; the result says which format decoded it. */
+    decode(domain: string, id: string, data: unknown, fctx?: Partial<IOFormatContext>): Promise<{ model: unknown; format: string }>;
+    encodeItem(domain: string, id: string, item: unknown, fctx?: Partial<IOFormatContext>): unknown;
+    decodeItem(domain: string, id: string, raw: unknown, fctx?: Partial<IOFormatContext>): unknown;
+}
+
 /**
  * Options for `IO_PIPELINE.formatPath`.
  *
@@ -229,8 +384,13 @@ interface IOFormatOptions {
      * `"raw"` — no charset restriction; control characters (incl. CR/LF)
      *   are still stripped and the value is capped at 256 chars. For
      *   NON-ADDRESSING text only, e.g. a commit message.
+     * `"uri"` — each value is percent-encoded (`encodeURIComponent`) into ONE
+     *   URL segment, so distinct ids stay distinct (`a:1` ≠ `a_1`) and nothing
+     *   is truncated; `.`/`..` are encoded too, so a value cannot climb a
+     *   segment. Control characters are stripped. For REST paths whose
+     *   server stores items under their raw ids.
      */
-    mode?: "path" | "name" | "raw";
+    mode?: "path" | "name" | "raw" | "uri";
     /** Substitute for values that sanitize to empty. Default `"_"`. */
     empty?: string;
     /** Extra placeholders, merged over the ctx-derived set. */
@@ -329,6 +489,25 @@ interface IOSink {
      * still lives in the guards (see src/IO_SINK_AUTHORING.md §0).
      */
     route?: "sink" | "local";
+    /**
+     * Bundle formats this sink takes, per domain (owner id; `"*"` for any):
+     * `{ annotations: ["dicom"] }`. The pipeline asks the owner for the first
+     * one that is registered and hands the sink that payload, with
+     * `ctx.format` describing it. A sink that stores bytes verbatim declares
+     * nothing and receives whatever the binding (or the owner) chose.
+     */
+    formats?: Record<string, string[]>;
+    /**
+     * The format this sink's OWN operator config pins for a domain
+     * (`modules["io-github-sink"].github.formats`, `sinkOverrides`, a
+     * binding's `config`). Lets a plain binding (`["github"]`) select a format
+     * without the `{sink, format}` object form. Resolution: binding `format`
+     * → this → `formats` above → the owner's `defaultFormat`. Validated like a
+     * binding pin: unregistered, or outside `formats`, declines the sink.
+     * Read from trusted config only — never session input. Implement with
+     * `IO_PIPELINE.pinnedFormatFrom(options, domain)`.
+     */
+    preferredFormat?(domain: string, ctx: IOContext): IOFormatPin | undefined;
     accepts?(ctx: IOContext): boolean | IOAcceptDecision;
 
     writeBundle?(ctx: IOContext, payload: unknown): Promise<IOResult> | IOResult;
@@ -338,6 +517,29 @@ interface IOSink {
     read?(ctx: IOContext): Promise<IOResult> | IOResult;
     update?(ctx: IOContext, patch: unknown): Promise<IOResult> | IOResult;
     delete?(ctx: IOContext): Promise<IOResult> | IOResult;
+    /**
+     * Optional bulk forms of `create` / `delete`. When a bound sink implements
+     * one, the resource outbox hands it a run of consecutive same-direction ops
+     * (at most `maxBatch`) in ONE call instead of one call per op — the
+     * difference between a 10 000-annotation import draining in seconds and
+     * overflowing the outbox.
+     *
+     * Contract: return exactly one result per input, in input order. Each item
+     * succeeds or is refused on its own (a refused item is reverted locally, the
+     * rest stay). `ctxs[i]` is that item's own context (`itemId`,
+     * `meta.localId`, `meta.clientOpId`, viewer scope) — a batch may span
+     * viewers. A throw refuses the whole batch. Sinks without these methods are
+     * called per item as before; there is no `updateMany`.
+     *
+     * The contract is enforced: a slot with no result object (no array, a
+     * short one, a hole) is refused with `W_IO_BULK_RESULT` and reverted — it
+     * is never read as success. A sink may implement the bulk form alone; a
+     * lone op then arrives as a batch of one.
+     */
+    createMany?(ctxs: IOContext[], items: unknown[]): Promise<IOResult[]> | IOResult[];
+    deleteMany?(ctxs: IOContext[]): Promise<IOResult[]> | IOResult[];
+    /** Largest batch `createMany` / `deleteMany` accept. Default 200. */
+    maxBatch?: number;
     /**
      * Streamed parameterised read. The owner sends `params` (free-form,
      * domain-specific — bbox + zoom, page tokens, anything) and the
@@ -410,6 +612,14 @@ interface IOKVHandle {
     get<T = any>(key: string, defaultValue?: T): T | string | boolean | null | Promise<T | string | boolean | null>;
     set(key: string, value: any): void | Promise<void>;
     delete(key: string): void | Promise<void>;
+
+    /**
+     * The same namespace with keys confined to the served deployment
+     * (`src/classes/app/deployment-key.ts`). Browser storage is origin-wide and
+     * one origin may serve many deployments: use this for anything carrying a
+     * decision or data (consents, remembered providers, drafts, slide ids).
+     */
+    deploymentScoped(): IOKVHandle;
 }
 
 /**
@@ -478,12 +688,15 @@ interface IOResourceDef<T = unknown> {
     persistOutbox?: boolean;
     /**
      * Maximum entries kept in the persistent outbox before refusing new
-     * enqueues with `code: "W_IO_OUTBOX_FULL"`. Default 5000.
+     * enqueues with `code: "W_IO_OUTBOX_FULL"`. Default 5000. Counted as ops
+     * still owed to a destination, so it applies only while one is bound (or
+     * bound and not registered yet): with nothing bound nothing is owed and
+     * local editing is not limited.
      */
     persistMaxEntries?: number;
     /**
-     * Drop persisted entries older than this (ms) on boot and during
-     * periodic sweeps. Default 7 days. Stale ops are unlikely to be
+     * Drop persisted entries older than this (ms) on boot. Default 7 days.
+     * Stale ops are unlikely to be
      * acceptable to the server anyway.
      */
     persistMaxAgeMs?: number;
@@ -517,8 +730,10 @@ interface IOResourceDef<T = unknown> {
  *                   provided alongside `apply`, the resource auto-pushes a
  *                   history entry. Also used by the post-commit rollback path
  *                   when `rollbackOnAsyncRefuse: true` and the queued dispatch
- *                   resolves to refusal — the pipeline drives `history.undo()`
- *                   so the entry is popped and `inverseApply` runs once.
+ *                   resolves to refusal — the resource runs THIS call's
+ *                   `inverseApply` once and invalidates its history entry
+ *                   (it does not go through `history.undo()`, which would
+ *                   undo whatever happens to be on top of the stack).
  *  - `inversePayload`
  *                   wire payload the *inverse* op carries when auto-history
  *                   replays this mutation. `inverseApply` fixes local state;
@@ -618,6 +833,21 @@ interface IOResource<T = unknown> {
      */
     flush(): Promise<IOResult[]>;
     /**
+     * How many more ops the outbox takes before refusing with
+     * `W_IO_OUTBOX_FULL`. `Infinity` for a resource without `persistOutbox`,
+     * and while no destination is bound (the cap counts ops owed to one).
+     * A synchronous bulk gesture checks this once up front instead of letting
+     * the tail of the batch be refused and rolled back item by item.
+     */
+    headroom(): number;
+    /**
+     * Backpressure for bulk producers: resolves `true` once `count` more ops
+     * fit (immediately when they already do; `count` is clamped to the cap).
+     * Resolves `false` when they do not fit and the queue cannot drain right
+     * now (offline, or the bound sink has not registered) — never hangs.
+     */
+    whenHeadroom(count?: number): Promise<boolean>;
+    /**
      * Abandon any pending (unstarted) ops in the outbox queue. Their
      * `.settled` Promises resolve to a refusal with `code: "W_IO_QUEUE_DROPPED"`.
      * Started ops continue and are not interrupted. Use for hard-shutdown.
@@ -697,7 +927,21 @@ interface IOGuardSpec {
 interface IOOwnerBundleHooks {
     exportBundle?(ctx: IOContext): Promise<unknown> | unknown;
     importBundle?(ctx: IOContext, data: unknown): Promise<void> | void;
+    /**
+     * The format id (registered under this owner's domain) that a sink taking
+     * any format stores when neither the binding nor the sink's own config
+     * pins one. Deployment-derived only — a user preference here would make
+     * what is stored change with a UI choice. The exception is `ctx.route ===
+     * "local"`: a file the user downloads may follow the user's own choice.
+     */
+    defaultFormat?(ctx?: IOContext): string | undefined;
 }
+
+/**
+ * A format pinned in a sink's own operator config: an id, or an id with the
+ * format's option values. See `IOSink.preferredFormat` / `IO_PIPELINE.pinnedFormatFrom`.
+ */
+type IOFormatPin = string | { id: string; options?: Record<string, unknown> };
 
 /**
  * App-level IO config (lives in `ENV.client.io`).
@@ -706,10 +950,12 @@ interface IOOwnerBundleHooks {
  * Resolution order (highest to lowest):
  *   1. `disabled[ownerId]` set → IO inert
  *   2. `bindings[ownerId][capabilityId]` defined → that exact list
- *   3. include.json `io.defaultBindings[capabilityId]` defined → that list
- *   4. capability kind === `"bundle"` → fallback to `["post-data"]`
- *      (preserves legacy HTML-form session export)
- *   5. capability kind === `"crud"` → `[]` (inert)
+ *   3. a runtime `claimBinding(...)` from a module → the merged claims
+ *   4. include.json `io.defaultBindings[capabilityId]` defined → that list
+ *   5. capability kind === `"kv"` → inherit `bindings.core[capabilityId]`
+ *   6. built-in fallback: slide-aware bundle → `["session-memory", "post-data"]`,
+ *      any other bundle → `["post-data"]` (legacy HTML-form session export),
+ *      `"kv"` → the namespace default, `"crud"` → `[]` (inert)
  */
 /**
  * One entry in a binding list: either a bare sink id (the legacy form, still
@@ -748,6 +994,14 @@ type IOBindingTarget =
           config?: Record<string, unknown>;
           /** Optional human label for admin/debug surfaces. */
           label?: string;
+          /**
+           * Bundle format this destination receives (a registered format id of
+           * the owner's domain). Overrides what the sink would pick itself; must
+           * be one the sink takes when it declares `formats`.
+           */
+          format?: string;
+          /** Values for that format's options. */
+          formatOptions?: Record<string, unknown>;
       };
 
 /** Normalized binding entry, as returned by `bindingTargetsFor`. */
@@ -756,11 +1010,23 @@ interface IOResolvedBinding {
     /** Always an object (`{}` when the binding carried none). Frozen. */
     config: Readonly<Record<string, unknown>>;
     label?: string;
+    format?: string;
+    formatOptions?: Readonly<Record<string, unknown>>;
 }
 
 interface IOConfigBlock {
     /** Owner ids (or uids) for which IO is fully inert. Highest precedence. */
     disabled?: string[];
+    /**
+     * Operator secret keying `{slideHash}` (HMAC-SHA256 of the slide's data
+     * entry). Without it, a template using `{slideHash}` refuses
+     * (`W_IO_SLIDE_HASH_KEY`) — an unkeyed hash of a guessable slide path is
+     * reversible by whoever holds the stored data. Inject it from the server
+     * environment (`<% XOPAT_SLIDE_HASH_KEY %>`); it reaches the browser, so it
+     * protects stored data from third parties, not from viewer users. Changing
+     * it re-addresses every slide-keyed record. Never session-controllable.
+     */
+    slideHashKey?: string;
     /**
      * Per-(owner, capability) disable. Each tuple is `[ownerId, capabilityId]`
      * (matches by `ownerId` OR `ownerUid`). Resolved at the same precedence
@@ -788,6 +1054,33 @@ interface IOConfigBlock {
      * deployment-specific values (repo URL, baseURL, token, …).
      */
     sinkOverrides?: Record<string, Record<string, unknown>>;
+    /**
+     * Per-sink availability, keyed by sink id — "is this destination plugged in".
+     *
+     * Operator policy, so it lives here and not in `setup.*`: `setup` is readable
+     * and overridable through a session / POST_DATA / URL, and whether a session may
+     * redirect data at all is not a session's decision to make. Omitting the block
+     * is therefore the hard pin: the sink behaves exactly as it always has and
+     * nothing but ENV can change it.
+     *
+     * A sink that is registered but disabled is filtered out of its binding
+     * list. If that empties the list, resolution does NOT fall through to
+     * lower-precedence rules: a bundle capability lands on the built-in local
+     * sinks instead of stalling, anything else resolves to no sinks. That is
+     * deliberately NOT the same state as a sink which has not registered yet
+     * (that one holds writes and refuses with `W_IO_SINK_NOT_READY`).
+     *
+     * @see IOPipelineLike.setSinkEnabled
+     */
+    sinks?: Record<string, {
+        /** Operator baseline. @default true */
+        enabled?: boolean;
+        /**
+         * May a session (`params.ioSinks`) or runtime caller
+         * (`IO_PIPELINE.setSinkEnabled`) change `enabled`? @default false
+         */
+        sessionControllable?: boolean;
+    }>;
 }
 
 /**
@@ -823,14 +1116,45 @@ type IODisposer = () => void;
  * `APPLICATION_CONTEXT.io`).
  */
 interface IOPipelineLike {
+    /** Format registry and conversion service — see {@link IOFormat}. */
+    readonly formats: IOFormatRegistryLike;
+
     // ── capability registry ─────────────────────────────────────────────
     registerCapability(ownerUid: string, cap: IOCapability): IODisposer;
     listCapabilities(ownerUid?: string): Array<{ ownerUid: string; capability: IOCapability }>;
 
     // ── sink registry ───────────────────────────────────────────────────
     registerSink(s: IOSink): IODisposer;
+    /** Every registered sink, switched on or not — pair with {@link isSinkEnabled}. */
     listSinks(): IOSink[];
     getSink(id: string): IOSink | undefined;
+
+    // ── sink availability ───────────────────────────────────────────────
+    /**
+     * Is this sink plugged in? `ENV.client.io.sinks.<id>.enabled` is the baseline
+     * (default `true`); a session value overrides it only where the operator set
+     * `sessionControllable`.
+     */
+    isSinkEnabled(sinkId: string): boolean;
+    /**
+     * Plug a sink in or unplug it at runtime, on a session's behalf.
+     *
+     * Refused (returns `false`) unless the operator marked the sink
+     * `sessionControllable` — that is what makes a deployment's choice a pin
+     * rather than a default. A disabled sink stays registered but resolves as if
+     * no binding named it, so writes continue to whatever else is bound (or to the
+     * built-in local sinks) instead of stalling behind it.
+     */
+    setSinkEnabled(sinkId: string, enabled: boolean): boolean;
+    /**
+     * The session's settings for one sink — the object form of
+     * `params.ioSinks.<id>` (`{enabled?, ...settings}`) without `enabled` — or
+     * `undefined`. Returned only for sinks the operator marked
+     * `sessionControllable`. Opaque to core and untrusted: the sink validates
+     * every field it reads and keeps its own trusted limits (allowlists) in ENV.
+     * Each call returns a fresh plain-JSON copy.
+     */
+    sessionSinkConfig(sinkId: string): Record<string, unknown> | undefined;
 
     // ── runtime binding claims ──────────────────────────────────────────
     /**
@@ -862,7 +1186,13 @@ interface IOPipelineLike {
     // ── owner registry (for bundle hooks + ownerId↔uid mapping) ─────────
     registerOwner(
         ownerUid: string,
-        info: { ownerId: string; xoType: "core" | "plugin" | "module" } & IOOwnerBundleHooks,
+        info: {
+            ownerId: string; xoType: "core" | "plugin" | "module";
+            /** See `initIO`'s `bundleScope`. Default `"global"`. */
+            bundleScope?: "global" | "per-viewer" | "per-viewer-background" | "both" | "all";
+            /** Bundle state is held per viewport — see `initIO`'s `perViewport`. */
+            perViewport?: boolean;
+        } & IOOwnerBundleHooks,
     ): IODisposer;
 
     // ── binding resolution ──────────────────────────────────────────────
@@ -933,6 +1263,12 @@ interface IOPipelineLike {
         ownerUid?: string;
         capabilityId?: string;
         viewerId?: string;
+        /**
+         * The viewport leaving the slide (`viewer.id`), for a slide-leave flush:
+         * only its hydration is re-armed. The document itself is still written
+         * from its primary viewport — see {@link IOContext.viewportId}.
+         */
+        viewportId?: string;
         backgroundId?: string;
         skipFileFallback?: boolean;
         /**
@@ -942,8 +1278,31 @@ interface IOPipelineLike {
          */
         trigger?: "user" | "system";
     }): Promise<IOResult[]>;
-    importBundle(rawData: unknown, scope?: { ownerUid?: string }): Promise<IOResult[]>;
+    /**
+     * Hand caller-supplied data (a user-picked file) to owners' `importBundle`
+     * on the local route. `viewerId` / `backgroundId` address it like a restore
+     * would; a per-viewer owner ignores an import that names no viewer.
+     */
+    importBundle(
+        rawData: unknown,
+        scope?: {
+            ownerUid?: string; viewerId?: string; backgroundId?: string;
+            /** The viewport to import into (`viewer.id`) — see {@link IOContext.viewportId}. */
+            viewportId?: string;
+            /** Format id of `rawData`; detected (from `fileName` and content) when omitted. */
+            format?: string;
+            fileName?: string;
+        },
+    ): Promise<IOResult[]>;
     dispatch(ctx: IOContext, payload?: unknown): Promise<IOResult>;
+    /**
+     * `dispatch` for a run of same-owner, same-capability, same-direction ops.
+     * One result per input, in order. Uses a sink's `createMany` / `deleteMany`
+     * where present and falls back to its per-item method otherwise.
+     */
+    dispatchMany(ctxs: IOContext[], payloads: unknown[]): Promise<IOResult[]>;
+    /** Largest run the outbox may hand to `dispatchMany` (1 = no bound sink batches). */
+    batchLimit(ownerUid: string, capabilityId: string, direction: IODirection): number;
 
     /**
      * Drain every registered CRUD resource's outbox. Awaits each
@@ -1027,7 +1386,17 @@ interface IOPipelineLike {
      * Placeholders:
      *   `{ownerId}` `{ownerUid}` `{xoType}` `{direction}` `{capabilityId}`
      *   `{capabilityGroup}` `{viewerId}` `{backgroundId}` `{key}`
-     *   `{resourceName}` `{itemId}`
+     *   `{resourceName}` `{itemId}` `{slideHash}` `{slideName}`
+     *
+     * `{slideHash}` / `{slideName}` describe the slide behind `backgroundId`
+     * (`UTILITIES.slideIdentityFor`). `{slideHash}` (16 hex of HMAC-SHA256 of
+     * the slide's data entry, keyed by `ENV.client.io.slideHashKey`) is stable
+     * across sessions and explicit background ids — use it to address
+     * per-slide data. Without the key it throws `W_IO_SLIDE_HASH_KEY` (a sink
+     * pass reports that as a refusal) whenever a slide is behind the context.
+     * `{slideName}` is the file name: readable, but two folders with the same
+     * file name collide, and it may carry a case number. Unresolvable:
+     * `{slideHash}` → `_any` (like `{backgroundId}`), `{slideName}` → `empty`.
      *
      * `{capabilityId}` is direction-DEPENDENT (`bundle-export` on the way
      * out, `bundle-import` on the way back) and is therefore NOT round-trip
@@ -1039,6 +1408,14 @@ interface IOPipelineLike {
     formatPath(template: string, ctx: IOContext, options?: IOFormatOptions): string;
 
     /**
+     * Read a sink config's format pin for one domain:
+     * `formats: { annotations: "geo-json" | { id, options }, "*": … }`.
+     * The shared parser for `IOSink.preferredFormat`, so format-agnostic sinks
+     * agree on the config shape. `undefined` when nothing (valid) is pinned.
+     */
+    pinnedFormatFrom(config: unknown, domain: string): IOFormatPin | undefined;
+
+    /**
      * Anchored glob match (`*` = any run of characters). Used for
      * `IOSinkSupport` patterns; exposed so sinks can reuse one dialect for
      * their own allowlists (mlflow's `experimentAllow`, …) instead of
@@ -1046,7 +1423,18 @@ interface IOPipelineLike {
      */
     matchesPattern(value: string, patterns: string[] | null | undefined): boolean;
 
-    // ── events: 'io:refused', 'io:reverted', 'io:fully-refused', … ──────
+    /**
+     * Slide slots whose stored state could not be read; exports to bound sinks
+     * are refused for them (`W_IO_NOT_HYDRATED`) until a restore succeeds.
+     */
+    unreadableSlots(): Array<{ ownerUid: string; viewerId: string; backgroundId?: string }>;
+    /**
+     * Read an unreadable slot again. Success imports the stored state (which
+     * replaces what is on screen) and reopens the slot; failure changes nothing.
+     */
+    retryRestore(scope: { ownerUid?: string; viewerId: string; backgroundId: string }): Promise<IOResult[]>;
+
+    // ── events: 'io:refused', 'io:reverted', 'io:fully-refused', 'io:restore-unreadable', … ──
     addHandler(eventName: string, handler: (e: any) => void): void;
     removeHandler(eventName: string, handler: (e: any) => void): void;
 
@@ -1063,6 +1451,12 @@ interface IOPipelineLike {
     tryRestoreImport(scope?: {
         ownerUid?: string;
         viewerId?: string;
+        /**
+         * The viewport this restore is for (`viewer.id`). Omitted, a
+         * `perViewport` owner gets the document for every viewport showing
+         * `viewerId`, each at most once; any other owner gets it once.
+         */
+        viewportId?: string;
         backgroundId?: string;
         /**
          * `"system"` for boot hydration and the restore after a slide opens —
@@ -1077,10 +1471,16 @@ interface IOPipelineLike {
     invalidateAll(): void;
     /** @internal Boot restore finished; late owners may now catch up per-viewer. */
     markBootRestoreComplete(): void;
+    /**
+     * The viewer a dispatch is about: the viewport named by `ctx.viewportId`,
+     * else the first one showing `ctx.viewerId`. Owners and sinks resolve their
+     * viewer through this instead of reading either id.
+     */
+    viewerFor(ctx: Pick<IOContext, "viewerId" | "viewportId"> | undefined): OpenSeadragon.Viewer | undefined;
     /** @internal Forget hydration marks for a viewer — uniqueIds are data-derived and get reused. */
-    clearHydratedFor(viewerId: string): void;
+    clearHydratedFor(viewerId: string, viewportId?: string): void;
     /** @internal Surface a post-commit refusal. Used by `IOResource`; owners should not call it. */
-    surfaceRefusal_(ctx: IOContext, r: Extract<IOResult, { ok: false }>): void;
+    surfaceRefusal_(ctx: IOContext, r: Extract<IOResult, { ok: false }>, toast?: boolean): void;
     /** @internal Emit one of the `io:queue-*` / `io:outbox-*` events. */
     emitQueueEvent_(name: string, payload: Record<string, unknown>): void;
     /** @internal The shared POST_DATA dictionary the `post-data` sink writes into. */

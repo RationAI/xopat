@@ -11,8 +11,9 @@ export function createErrorHandlers(plugin) {
             Dialogs.show(
                 plugin.t('annotations.errors.noPresetSelect'),
                 3000, Dialogs.MSG_WARN,
-                { actions: { selectPreset: () => highlight('RightSideMenu', 'annotations-panel',
-                    e.isLeftClick ? 'annotations-left-click' : 'annotations-right-click') } }
+                // Open the class picker itself: the link takes the user to
+                // the control, not to a spot they then have to decode.
+                { actions: { selectPreset: () => plugin._presetSwatchButton?.open?.() } }
             );
             return false;
         },
@@ -41,10 +42,11 @@ export function createErrorHandlers(plugin) {
 
 export const handlerMethods = {
     initHandlers() {
-        VIEWER.addHandler('background-image-swap', () => this.setupActiveTissue());
+        VIEWER_MANAGER.broadcastHandler('background-image-swap', () => this.setupActiveTissue());
         VIEWER_MANAGER.broadcastHandler('warn-user', (e) => this._errorHandlers[e.code]?.apply(this, [e]));
 
         this.context.addHandler('import', () => {
+            this.updatePresetsHTML?.();
             this._refreshAllPresetLists?.();
             this._refreshAllAuthorLists?.();
             this._refreshAllAnnotationFilterBadges?.();
@@ -57,7 +59,7 @@ export const handlerMethods = {
         this.context.addHandler('enabled', this.annotationsEnabledHandler.bind(this));
         this.context.addHandler('preset-select', () => {
             this._refreshAllPresetLists?.();
-            this.updatePresetsMouseButtons?.();
+            this.updatePresetsHTML?.();
         });
 
         this.context.addHandler('preset-create', () => {
@@ -94,8 +96,16 @@ export const handlerMethods = {
             this._refreshAllPresetLists?.();
         });
 
-        this.context.addFabricHandler('annotation-set-private', () => {
-            this.context.fabric.rerender();
+        // Broadcast from every viewer's canvas: repaint the one that raised it.
+        this.context.addFabricHandler('annotation-set-private', (e) => {
+            e.eventSource.rerender();
+            this._refreshAllBoardPanels?.();
+        });
+
+        // The padlock icon and the row badge both read the resolved lock state, and
+        // interactivity was already re-derived by the setter — this is the repaint.
+        this.context.addFabricHandler('annotation-lock-change', (e) => {
+            e.eventSource.rerender();
             this._refreshAllBoardPanels?.();
         });
 

@@ -13,6 +13,10 @@ Always resolve it from the calling scripting context.**
 > across scripts — an opt-in, same-context relaxation. Either way, resolve everything from the
 > calling `ScriptingContext`: namespaces are context-agnostic and a reused worker must not
 > leak one script's selection into the next. See `src/SCRIPTING.md` for the execution model.
+>
+> A host that runs a script for a trigger passes its data as `executeScript(script, { input })`;
+> the script reads the deep-frozen global `input` (`src/SCRIPTING.md` → *Invocation data*).
+> `input` is a reserved worker global, so no namespace can take that name.
 
 ---
 
@@ -73,10 +77,23 @@ A good namespace usually has:
 - one public class extending `XOpatScriptingApi`
 - one `.scripts.d.ts` file describing the script-visible API
 - private helper methods prefixed with `_`
+- **the declaration is the allowlist**: with a `.scripts.d.ts` (or `ScriptApiMetadata` `tsSignature`/`docs`
+  tables) only declared methods are script-callable. `protected`/`private` is erased at runtime, so an
+  undeclared helper would otherwise be a public scripting method. A new method stays unreachable until
+  it is declared; a namespace with no declaration falls back to the `_` convention alone
 - public methods that return plain data and accept plain inputs
 - no direct dependence on "who is globally active right now"
 
 ---
+
+## Core namespaces
+
+`application`, `viewer`, `visualization`, `patient` (sensitive) and `ui` are registered in
+`ScriptingManager._initializeBuiltins`. `ui` (`ui-api.ts`) explores and drives the interface
+through `USER_INTERFACE.AppBar.Catalog` (see `ui/services/README.md`): `listUi`, `describeUi`,
+`getUiState`, `openUi`, `closeUi`, `showUi` (one-step tour overlay; the message is escaped to
+text) and `invokeUiAction` (behind `requireActionConsent`, cached per element id). It holds no
+knowledge of specific menus — new UI shows up there by registering through the existing registries.
 
 ## Existing API:
 Use the provided base class to implement your scripting and rely on existing functionality.
@@ -388,6 +405,41 @@ never baked (server logs a warning).
 
 ---
 
+### Do: tell the assistant about your namespace in its own metadata
+
+A namespace is self-contained: everything an assistant (the chat module, or any
+other LLM consumer) should know about it beyond its signatures is declared in
+`ScriptApiMetadata.assistant`, and consumers render it generically. Never add
+per-namespace prompt text, keyword tables or tier lists to the chat module.
+
+```ts
+static ScriptApiMetadata: ScriptApiMetadata<XOpatMyNamespaceScriptApi> = {
+    dtypesSource: { /* … */ },
+    assistant: {
+        // User text matching any pattern documents the namespace in full up front.
+        // Case-insensitive; `g`/`y` are dropped. Stripped for `sensitive` namespaces.
+        intentPatterns: [/my feature|synonym|\bterm\b/i],
+        // "full" documents it on every step (small, hot namespaces only); default compact.
+        promptTier: "compact",
+        // Always shown while the namespace is allowed — keep it short.
+        framing: `### My feature — what a request about it means here\n- …`,
+        // Shown only where the namespace is documented in full (tier, or after expansion).
+        guidance: `### My namespace — required workflow\n- …`,
+        // One-line examples for the "Recommended patterns" list.
+        examples: ["To list things: `return await myNamespace.listThings();`"],
+    },
+};
+```
+
+All fields are optional. The manifest (`getAllowedApiManifest`) carries them as
+`ns.assistant`, with patterns serialized to `{source, flags}`; the chat server
+drops any text field over 32 KB whole. Long texts belong in a sibling file
+(`visualization-api.assistant.ts`, `modules/pathology-foundation/scripting/assistant.ts`).
+Namespaces added with the lightweight `registerNamespace(...)` carry no metadata
+and therefore no assistant hints.
+
+---
+
 ### Do: register namespaces early
 
 Good:
@@ -497,6 +549,50 @@ Properties:
 `namespace.method` pairs (same rendering as `getAllowedApiManifest`); pair it with the
 static `ScriptingManager.extractApiReferences(script, knownNamespaces)` text scan to
 attach exact signatures of the methods a failing script referenced.
+
+### Asking consent — remember scopes and pixel reads
+
+`requireActionConsent({ ..., cacheKey, slideKey? })` shows one **Remember** select whose options depend on
+the action (logic in `consent-scope.ts`):
+- only this time
+- until reload, all slides (the default, and what the `window.confirm` fallback grants)
+- this slide until reload, and this slide for 7 days — only when you pass `slideKey`
+- all slides for 1, 7 or 30 days, and always
+
+Persistent options are hidden under `secureMode` or when the action passes `allowRemember: false`. Pass
+`slideKey: this.slideConsentKey(viewer)` when the decision is naturally per slide. It is a hash, so the slide
+path never reaches storage. A slide grant never satisfies another slide.
+
+**Any method that hands slide pixels to the caller** (a PNG, a data URL, RGBA values) calls
+`await this.requirePixelReadConsent(viewer, $.t("…what…"))` first. That is one shared action class
+(`core:pixel-read`), so the user decides once for every kind of read. Methods that only return
+*statistics* computed from pixels (`probeData`) do not ask. A trusted in-process caller that already holds
+consent for the same pixels sets `pixelReadPreapproved: true` on its synthetic context. Pathology-foundation
+does this because its own remote-driver consent covers it. Never set it to silence the prompt.
+
+The current viewport has three reads, all on the live first pass and all reporting `isComplete` instead of
+waiting: `renderCurrentBackgroundPixels` (the slide), `renderCurrentViewportPixels` (a caller-supplied
+visualization) and `renderCurrentLayersPixels` (a selection of the live layers: `"visualization"` or
+`{shaderIds}`, optionally `transparent` for a real alpha channel). In-page tools that analyse what is on
+screen use these rather than a private standalone drawer plus `gl.readPixels` — the annotation magic wand and
+viewport segmentation both go through `renderCurrentLayersPixels`. Their pixels never leave the tool and the
+user's own gesture is the request, which is the other legitimate case for `pixelReadPreapproved`.
+
+### Looking is not acting
+
+A script that only needs to SEE the slide must leave the user's session as it found it. The core verb is
+`viewer.captureRegion({ region, magnification | targetPixels | size, layers })`: an off-screen render of any
+region, the scan without overlays by default, with the effective `scale` / `magnification` reported back. It
+is a thin delegate to `visualization.renderRegionPngDetailed`, bound to the caller's own invocation context,
+so there is one render path and one pixel-read consent. Output sizing lives in `region-render-size.ts`, and
+callers state a request (`magnification` / `targetPixels`) rather than computing a size — pathology-foundation's
+region renders go through the same rule.
+
+Two consequences for namespace authors:
+- A method that inspects takes a `region` and renders off-screen. It never navigates the viewer, and it never
+  hides, removes or re-activates a visualization to get an unobstructed read (`layers: "background"` already is one).
+- Say so in the declaration. An assistant picks its tools from the `.scripts.d.ts` text, and a navigation or
+  mutation method that does not say "changes what the user sees" gets used as a way to look.
 
 ---
 
@@ -785,6 +881,7 @@ Before shipping a namespace, check:
 - [ ] No per-script state is stored in globals or statics
 - [ ] Inputs and outputs are plain serializable values
 - [ ] A `.scripts.d.ts` file exists for real namespaces
+- [ ] Assistant hints (intent patterns, guidance) live in `ScriptApiMetadata.assistant`, not in the chat module
 - [ ] The namespace is registered before workers are started
 - [ ] Error messages explain what the script should do next
 

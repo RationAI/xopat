@@ -1,6 +1,10 @@
 {
   "$meta": {
     "description": "slide-scoring records land in MLflow experiments/runs",
+    "hint": "Needs an MLflow tracking server reachable at MLFLOW_URL",
+    "env": {
+      "MLFLOW_URL": "Base URL of the MLflow tracking server"
+    },
     "dimension": "io",
     "defaults": { "MLFLOW_URL": "http://localhost:5000/" }
   },
@@ -46,6 +50,19 @@
               "experimentAllow": ["xopat-*"],
               "auth": null
             }
+          },
+          /* Is the destination plugged in? `enabled` is the operator's baseline;
+             `sessionControllable` lets a session say `params.ioSinks`:
+             {"mlflow": false} (or call IO_PIPELINE.setSinkEnabled) to run without
+             pushing anything upstream.
+
+             DROP `sessionControllable` to pin it: the session value is then not
+             read and the runtime call is refused, so no bundle a third party hands
+             the viewer can redirect where scores go. Switched off, bundle exports
+             fall back to the local sinks and crud:score goes nowhere — the sink is
+             unplugged, not stalled. */
+          "sinks": {
+            "mlflow": { "enabled": true, "sessionControllable": true }
           }
         }
       }
@@ -115,10 +132,8 @@
            escape the prefix (W_MLFLOW_ARTIFACT_DENIED). Trusted config —
            keep it set for the same reason as experimentAllow.
 
-           NO TRAILING SLASH. The check compares against
-           `sanitizeArtifactPath(prefix)`, which rewrites the empty segment a
-           trailing slash produces into `_` — so "xopat/" becomes "xopat/_" and
-           denies every path the template actually emits. */
+           Matched on whole path segments: "xopat" admits `xopat/…`, never
+           `xopat-other/…`. A trailing slash is ignored. */
         "artifactPathPrefix": "xopat",
         "auth": null
       }

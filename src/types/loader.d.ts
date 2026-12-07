@@ -177,6 +177,19 @@ interface IXOpatElement extends OpenSeadragon.EventSource {
          *  - `all` — global + per-viewer + per-viewer-background.
          */
         bundleScope?: "global" | "per-viewer" | "per-viewer-background" | "both" | "all";
+        /**
+         * Set when the bundle state lives per VIEWPORT (a canvas, an overlay)
+         * and not per document. `ctx.viewerId` is derived from the slide, so two
+         * viewports showing the same slide share it and `ctx.key`: with this set,
+         * a restore is delivered to each of them (`ctx.viewportId` names which),
+         * each hydrated once. Leave it unset when the state is keyed by
+         * `ctx.key` / `ctx.viewerId` — one copy serves every viewport, and a
+         * second delivery would overwrite what the user changed since the first.
+         * See src/IO_PIPELINE.md.
+         */
+        perViewport?: boolean;
+        /** See `IOOwnerBundleHooks.defaultFormat`. */
+        defaultFormat?: (ctx?: IOContext) => string | undefined;
         ignore?: boolean;
     }): Promise<void>;
 

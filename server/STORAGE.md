@@ -12,6 +12,42 @@ understands the other.
 
 ---
 
+## Named deployments
+
+One env can serve several named deployments from one process, each with its own
+`core.server.secure`. An element does nothing about this and never reads
+`ctx.deployment`: core runs every RPC method and server route inside the
+request's deployment, and these surfaces resolve against it on each access, even
+when the handle was opened at module load.
+
+- `XOPAT_SERVER.state(ownerUid, factory)`: one long-lived object per deployment,
+  for plain module state such as registries. It also survives a hot reload of the
+  element. Use it instead of a module-level variable or a `globalThis` key;
+  those are shared by every deployment.
+- `storage`: each deployment has its own namespaces. `base` keeps the plain name,
+  a named deployment uses `<namespace>.dp-<id>`. Bindings and retention apply to
+  the unsuffixed capability, so one binding covers all deployments.
+- `cache.create`: each deployment has its own cache, with the full bound.
+  `crossDeployment: true` makes it one cache, only for state that follows a login
+  rather than a deployment (a replay guard, a login handoff), because login state
+  is shared per auth context id.
+- `getStaticModuleConfig(id)` / `getStaticPluginConfig(id)`: the running deployment's
+  config. Core publishes every deployment's at boot; a deployment never reads
+  another's (not even the default's) as a fallback.
+
+`.dp-` is reserved: a namespace or cache name containing it is refused, since it
+would alias another deployment's partition.
+
+With no request in scope (module load, `register()`, timers) the running
+deployment is the default one, fixed at boot from `defaultDeployment`; a request
+never moves it. Core also enters the request's deployment for RPC and proxy auth
+verifiers, and runs a partitioned handle's `onEvict` in the deployment that
+evicted. Do not capture config or a destructured handle method at module top
+level: it is bound to the default deployment for the life of the process.
+A `XOPAT_SERVER.onSessionEvicted` listener runs in the deployment it subscribed from.
+Changing an env from no `deployments` to a named `defaultDeployment` therefore leaves
+the data under `base`.
+
 ## Which one do I want?
 
 One question decides it: **can the value be serialized?**
@@ -281,6 +317,22 @@ overrides:
 | `XOPAT_STORAGE_ROOT` | Storage root directory | `<XOPAT_CACHE_DIR>/storage` |
 | `XOPAT_STORAGE_SWEEP_INTERVAL_MS` | Shared sweeper period | `60000` |
 | `XOPAT_STORAGE_MEMORY_MAX_BYTES` | Default memory-driver byte budget | unset |
+
+### Windows, and storage roots inside a synced folder
+
+Every `file`-driver write is temp-file + `rename`. On Windows that rename fails with
+`EPERM`/`EBUSY` while anything else holds a handle on the destination, and a file-sync client
+(OneDrive, Dropbox) or real-time antivirus opens each file it sees change. The driver retries for
+about two seconds and then fails the write with an error that says so.
+
+**Keep the storage root out of synced trees.** The default is `<XOPAT_CACHE_DIR>/storage`, i.e.
+inside the repository — so a checkout under `OneDrive\…` puts chat transcripts and sessions there.
+Point `core.server.secure.storage.root` (or `XOPAT_STORAGE_ROOT`) at a plain local directory.
+
+Within one process, writes that span two files — a log `append`/`trim` and a blob `put` — are
+serialized per key, so overlapping requests on one key (two turns of the same chat session) take
+turns instead of racing the rename and losing a `length` increment. Across cluster workers there is
+no such ordering: the retry is the defence, and a log's `length` is advisory.
 
 ---
 

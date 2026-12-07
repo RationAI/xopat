@@ -52,6 +52,11 @@ to mark the request as handled.
 ##### `preset-update` | `{ preset: OSDAnnotations.Preset }`
 
 ##### `preset-select` | `{ preset: OSDAnnotations.Preset | undefined, isLeftClick: boolean }`
+Selecting a preset changes the class only, never the drawing tool.
+
+##### `active-factory-change` | `{ factory: OSDAnnotations.AnnotationObjectFactory }`
+The drawing tool changed (`setActiveFactory`). The tool is shared by both mouse buttons and
+is independent of the active presets; read it with `getActiveFactory()`.
 
 ##### `preset-meta-add` | `{ preset: OSDAnnotations.Preset, key: string }`
 Custom metadata is key-addressed, and keys round-trip through export/import verbatim.
@@ -105,6 +110,9 @@ Raised when the annotations were imported/loaded in a bigger chunk.
 ##### `annotation-board-save-request` | `{ viewer: OpenSeadragon.Viewer }`
 
 ##### `active-layer-changed` | `{ layer: OSDAnnotations.Layer | undefined }`
+The active layer is the one newly created annotations land in — nothing more. It does not
+restrict which annotations can be selected. `createLayer()` makes the new layer active;
+deleting or hiding the active layer releases it.
 
 ##### `layer-selection-changed` | `{ selected: OSDAnnotations.Layer[], deselected: OSDAnnotations.Layer[] }`
 
@@ -112,10 +120,15 @@ Raised when the annotations were imported/loaded in a bigger chunk.
 
 ##### `layer-removed` | `{ layer: OSDAnnotations.Layer }`
 
-##### `layer-objects-changed` | `{ layerId: string }`
-Raised after loading/import changes the object set of a layer.
+##### `layer-objects-changed` | `{ layerId: string | null }`
+Raised after the object set of a layer changes (loading/import, moving annotations between
+layers, `renameLayer()`). A batch move (`setAnnotationsLayer`) raises it once; `layerId` is
+`null` when several layers or the root level are affected.
 
 ##### `annotation-selection-changed` | `{ selected: fabric.Object[], deselected: fabric.Object[], fromCanvas: boolean }`
+`selected` is the whole resulting selection. Bulk changes — `selectAnnotations(objects)`,
+`selectAllAnnotations({layerId})` — raise it **once** for the whole batch; never call
+`selectAnnotation` in a loop, each call raises its own event.
 
 ##### `annotation-before-create` | `{ object: fabric.Object, isCancelled: () => boolean, setCancelled: (cancelled: boolean) => void }`
 Cancelable event raised before promoting/inserting an annotation.
@@ -150,10 +163,22 @@ Cancelable event raised before changing an annotation preset.
 
 ##### `annotation-set-private` | `{ object: fabric.Object }`
 
+##### `annotation-lock-change` | `{ object: fabric.Object, locked: boolean, state: AnnotationLockState }`
+The **user's** lock was placed or released from the padlock in the annotation's toolbar (or from
+the board row's menu). By default a locked annotation leaves the press path — not hit-tested, so
+the user can draw over it, though a plain click still selects it — and every `pre-update` /
+`pre-delete` is refused by the module's IO guard (`W_ANNOTATION_LOCKED`), except the lock toggle
+itself. `state` is the resolved descriptor from `getAnnotationLockState`, so it already reflects
+any `registerLockPolicy` override; read it rather than the raw flag. Set it with
+`fabric.setAnnotationLocked(object, value)`, which dispatches through the IO pipeline (synced,
+undoable). See also `annotation-readonly-change` for the lock the user cannot lift.
+
 ##### `annotation-readonly-change` | `{ object: fabric.Object, readOnly: boolean }`
 An annotation was marked read-only, or released. A read-only annotation may be selected,
 inspected and commented on, but every `pre-update` / `pre-delete` for it is refused by the
-module's own IO guard (`W_ANNOTATION_READONLY`) and it renders locked. Distinct from `private`, which controls export.
+module's own IO guard (`W_ANNOTATION_READONLY`) and it renders locked. Unlike `locked` it is
+imposed rather than placed by this user, and the padlock offers no toggle for it. Distinct from
+`private`, which is about who else may see the annotation.
 Set it with `fabric.setAnnotationReadOnly(object, value)`, or carry it in from a convertor
 (`empaia-workbench` marks job-produced annotations this way).
 

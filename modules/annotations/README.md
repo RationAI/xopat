@@ -7,7 +7,7 @@ The complex functionality will be described later. This plugin allows to create,
 
 ### Formats
 The native format used comes from the underlying library and available features. To support multiple formats, 
-you can either use supported formats implemented as a build-in convertors, or provide a new convertor. 
+you can either use the built-in formats, or register a new one in the core format registry (`IO_PIPELINE.formats`, domain `"annotations"`). 
 Supported formats are `ASAP XML` annotations from the ASAP Viewer, and `GeoJSON` annotations. For Qpath, `qupath`
 GeoJSON annotation format is available too. Note that although supported, these are possibly lossy formats.
 More information can be found in `convert/README.md`.
@@ -22,8 +22,8 @@ object like this:
 > POST key: ``module[annotations]``
 > POST value: ``<serialized string>``
 
-where the actual serialized data depends on the target format used. xOpat can detect supported formats automatically, although
-it might take a while. So you can do something like ``module[annotations] = "<ASAP_Annotations><Annotations><Annotation Type=\"Polygon\" ..."``.
+where the actual serialized data depends on the target format used. xOpat detects the format of the supplied data
+from its content. So you can do something like ``module[annotations] = "<ASAP_Annotations><Annotations><Annotation Type=\"Polygon\" ..."``.
 Using the xOpat _native_ format is recommended if possible as other formats might be slow, or lossy.
 
 
@@ -125,23 +125,96 @@ Three things worth knowing:
 `0` and `false` are values, not absences — only `undefined`, `null` and `""` fall
 through to the next rule.
 
-### Read-only annotations
+### Locked annotations
 
-`annotation.readOnly` marks an annotation the user may see but not change — an
-analysis job's output, a record owned by another scope, anything a rights resolver
-locked. It is enforced at the IO checkpoint by a guard the module registers itself,
-so **every** mutation path is covered at once: delete, edit commit, preset change,
-and entering edit mode. Comments are deliberately still allowed; a locked finding is
-still discussable. Visually the object keeps its selection but cannot be dragged and
-shows a padlock instead of the `private` toggle.
+Two flags lock an annotation, and `getAnnotationLockState(object)` is the single
+answer every consumer reads — hit-testing, selectability, editability, the IO guard,
+the padlock icon, the board badge:
 
-Set it with `fabric.setAnnotationReadOnly(object, value)` or carry it in from a
-convertor. It lives in both `copiedProperties` and `necessaryProperties`, so it
-survives export, import and undo — a lock that evaporated on reload would be worse
-than no lock at all.
+| flag | who sets it | default meaning |
+|---|---|---|
+| `locked` | the user, via the padlock in the annotation's toolbar | out of the press path: not hit-tested, not rubber-band selectable, so the user can **draw straight over it**; a plain click still selects it; every mutation refused; releasable again |
+| `readOnly` | an owner — an analysis job's output, a record another scope owns, a rights resolver | stays selectable, readable and commentable; every mutation refused; **not** releasable by the user |
 
-Do not confuse it with `private`, which despite the padlock icon controls **export**,
-not mutability.
+Both are enforced at the IO checkpoint by a guard the module registers itself, so
+**every** mutation path is covered at once: delete, edit commit, preset change, and
+entering edit mode. Comments are deliberately still allowed; a locked finding is
+still discussable. The one mutation a releasable lock lets through is the lock
+toggle itself (`meta.kind: 'lock-change'`) — otherwise the flag that makes an
+annotation immutable would also make itself unwritable.
+
+Set them with `fabric.setAnnotationLocked(object, value)` (dispatched through the IO
+pipeline, so it syncs to a bound sink and is undoable) and
+`fabric.setAnnotationReadOnly(object, value)` (a direct write: it projects an owner's
+upstream policy during hydration, and dispatching it would echo that owner's own
+state back at its sink). Both live in `copiedProperties` and `necessaryProperties`,
+so they survive export, import and undo — a lock that evaporated on reload would be
+worse than no lock at all.
+
+A locked annotation is off the canvas's hit-test, but it must not look dead: a
+release that no mode consumed, that was a click rather than a drag, and that landed
+on nothing else selects the locked annotation under it
+(`fabric.Canvas#findBlockedObjectUnderMouse`). That brings its toolbar back with the
+padlock drawn closed and **red**, which both explains why the shape does not respond
+and is the control that releases it. The **board row** does the same — clicking it
+selects and centres the annotation — and the row's `…` menu carries Lock/Unlock
+directly.
+
+#### Redefining what a lock means
+
+Who may lock, who may release, and whether a locked record still answers the mouse
+are questions only the owner of the data can settle. State the rule instead of
+writing `evented`/`selectable` yourself (those are derived, see *visibility gates*
+below for why a direct write does not survive):
+
+```js
+const dispose = annotations.registerLockPolicy(this.id, (object, stateSoFar) =>
+    object.jobId ? { interactive: true, releasable: false } : undefined);
+```
+
+The policy returns a **partial** override of
+`{locked, interactive, mutable, releasable, reason, code}`, or nothing for "no
+opinion". Policies compose in registration order; throwing is treated as no opinion,
+so a broken policy cannot lock the whole canvas. It runs per annotation per
+visibility evaluation — keep it cheap and side-effect free.
+
+#### Styling annotations by state
+
+Fill, stroke and opacity are derived from the preset and the common visuals, so a
+value written on the object is lost on the next selection change. To style
+annotations by a state only you know, state the rule:
+
+```js
+const dispose = annotations.registerVisualPolicy(this.id, object =>
+    object.processing ? { modeOutline: true, opacity: 1, dashPattern: [4, 3] } : undefined);
+// the state of one object changed:
+fabric.updateSingleAnnotationVisuals(object);
+// the state of many changed:
+annotations.reapplyVisuals();
+```
+
+The policy returns a **partial** override of the common visuals (`modeOutline`,
+`stroke`, `opacity`, `originalStrokeWidth`), or nothing for "no opinion".
+`dashPattern` holds dash lengths in multiples of the stroke width, so it looks the
+same at every zoom. Policies compose in registration order, and throwing is treated
+as no opinion. The result is not exported, so derive it again after an import.
+
+#### `private` is a different question
+
+`private` is about **who else may see** the annotation, which only a storage
+integration can enforce — and standalone xOpat has no other users to hide it from.
+So the flag is inert, and therefore not offered, until an owner says it means
+something:
+
+```js
+annotations.registerPrivacyProvider(this.id);
+```
+
+That makes the eye toggle appear in the annotation's `…` menu. Export exclusion does
+**not** depend on it: it is the deployment's `exportPrivate` static meta alone
+(default `true` — private annotations are exported). Set
+`ENV.modules.annotations.exportPrivate: false` to withhold every annotation flagged
+`private` from all exports, whether or not a provider is loaded right now.
 
 A read-only annotation can still be **evicted**: `fabric.dropAnnotations(objects)`
 removes local copies without dispatching to any sink, running guards, or pushing
@@ -272,6 +345,22 @@ handleClickUp(o, point, isLeftClick, objectFactory) {
 }
 ```
 
+The `objectFactory` argument is the module's active drawing tool (`getActiveFactory()`), or
+`undefined` when no preset is bound to the button. It is not the preset's own factory: a preset
+is a class, and selecting one never changes the tool.
+
+**A mode never sees the second press of a double-click.** Users double-click to "confirm" out
+of desktop habit, and a point tool that received both presses left two points stacked on one
+spot. The canvas drops a repeated press before `handleClickDown`, for both buttons
+(`FabricWrapper#_isRepeatedPress`): a `mousedown` is judged by `MouseEvent.detail`, the
+browser's own click count, so the double-click speed is the one configured in the OS; a
+`pointerdown`, which carries no count, by same button, same spot, within 500 ms. The toolbar
+pill ignores the matching release, so a double-clicked padlock toggles once. What a double-click *means* is decided in one place, the
+canvas's `mouse:dblclick` handler: commit the multi-point shape in progress
+(`finishCurrentCreation()`), otherwise — only when the first click did nothing — cycle the
+selection through stacked annotations. A mode wanting its own double-click behaviour
+implements `finishCurrentCreation()`; it does not count presses.
+
 `OSDAnnotations.StateCustomCreate` and `OSDAnnotations.FixedAreaMode` are the reference
 implementations; `plugins/sam-segment-tool-experimental/samState.ts` shows the same rule applied
 to a plugin-owned mode. Modes whose short click does real work (the free-form-tool brushes, the
@@ -279,6 +368,25 @@ magic wand, viewport segmentation) legitimately consume every release.
 
 `objectSelected(event, object)` is the per-mode veto over a selection the canvas is about to make —
 return `false` to refuse it. It is consulted only on the NOT_CONSUMED path.
+
+##### Magic wand
+
+`OSDAnnotations.MagicWand` (`magic-wand.js`) selects by colour, and is driven by strokes rather than
+by a threshold: drag over the image to **add** what it detects to the annotation under the press (or
+to a new one), right-drag or Alt-drag to **remove** it. Nothing is detected while hovering.
+
+- The viewport is read once per viewport state, at CSS-pixel resolution, and a stroke works on that
+  frozen frame. A seed compares against the mean colour of its 5×5 neighbourhood, never one pixel,
+  and a stroke's region only ever grows — which is what keeps the result from jumping.
+- A fill that covers most of the frame is treated as a leak and dropped; the rest of the stroke stays.
+- The detected region is handed to the brush engine, `FreeFormTool.applyMask(canvas)` (white adds,
+  black removes, transparent keeps), so holes, multipolygons, annotations reaching outside the
+  viewport and the single undo step per stroke are the brush tools' behaviour, not a second copy.
+  Like a brush stroke, one annotation stays one connected shape.
+
+Modes that analyse what is on screen read it with `AnnotationState.readViewportLayers(options)`,
+a thin wrapper over the core `visualization.renderCurrentLayersPixels` — never a private standalone
+drawer plus `gl.readPixels` (viewport segmentation uses the same call with `layers: "visualization"`).
 
 #### The Factory
 Factories govern how object behave - it is the module API over annotations. They provide handful

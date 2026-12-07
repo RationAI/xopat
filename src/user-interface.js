@@ -51,6 +51,48 @@ function initXOpatUI() {
             APPLICATION_CONTEXT.setOption("notificationsPosition", pos);
         },
 
+        /**
+         * Notifications shown inside one viewport instead of the window: for
+         * a message about that viewport (an instruction for a tool running on
+         * it, its failure), so it appears where the user is looking and never
+         * covers another viewport's controls. Each viewport has its own
+         * queue; the global toast cannot preempt it, nor the other way round.
+         *
+         * @param {OpenSeadragon.Viewer} viewer
+         * @param {object} [options]
+         * @param {"top"|"bottom"} [options.position] defaults to the global
+         *   `notificationsPosition`
+         * @return {{show: function(string, number=, object=, object=): void,
+         *   hide: function(boolean=): void}} same contract as `Dialogs.show` /
+         *   `Dialogs.hide`; the global toast itself for a viewer with no container
+         */
+        forViewer(viewer, options = {}) {
+            const host = viewer?.container;
+            if (!host || !this._scheduler) return this;
+
+            this._viewerToasts ||= new WeakMap();
+            let entry = this._viewerToasts.get(viewer);
+            // The container is rebuilt with the viewer; a detached toast is dead.
+            if (!entry || !entry.view.root?.isConnected) {
+                const view = new UI.Toast({ anchored: true });
+                const scheduler = new UI.Toast.Scheduler(view);
+                host.appendChild(view.create());
+                entry = {
+                    view,
+                    handle: {
+                        show: (text, delayMS = 5000, importance = this.MSG_INFO, props = {}) => {
+                            scheduler.show(text, delayMS, importance, props);
+                        },
+                        hide: (withCallback = true) => scheduler.hide(withCallback),
+                    },
+                };
+                this._viewerToasts.set(viewer, entry);
+            }
+            entry.view.setPosition(
+                options.position || APPLICATION_CONTEXT.getOption("notificationsPosition"));
+            return entry.handle;
+        },
+
         init() {
             if (this._scheduler) return;
             const view = new UI.Toast();
@@ -324,18 +366,21 @@ style="width: 20px;font-size: 17px;${opts.iconCss || ''}" onclick=""></span>`
         },
 
         /**
-         * Highlight element in DOM ensuring given menus are open it is
-         * contained in
-         * @param menuName menu type it is contained in, the name of the menu as in USER_INTERFACE
-         * @param {(string|string[])} menuId id of the menu to focus, applicable for menus that can switch between
-         *   different contents
-         * @param id element ID to highlight
+         * Highlight a UI element, first opening the menus/panels it lives in.
+         * @param {string} uiId element id in `USER_INTERFACE.AppBar.Catalog`
+         *   (e.g. "viewer-tab:shaders", "fullscreen:keymap-menu")
          * @param timeout highlight timeout in ms, default 2000
          * @param animated default true
+         * @return {Promise<boolean>} false when the element is not on screen
          */
-        highlight(menuName, menuId, id, timeout = 2000, animated = true) {
-            this.focusMenu(menuName, menuId);
-            this.highlightElementId(id, timeout, animated);
+        async highlight(uiId, timeout = 2000, animated = true) {
+            const located = await UI.Services.AppBar.Catalog?.locate(uiId);
+            const element = located?.element;
+            if (!element) return false;
+            const cls = animated ? "ui-highlight-animated" : "ui-highlight";
+            element.classList.add(cls);
+            setTimeout(() => element.classList.remove(cls), timeout);
+            return true;
         },
 
 
@@ -384,6 +429,10 @@ style="width: 20px;font-size: 17px;${opts.iconCss || ''}" onclick=""></span>`
                 // see `errorMessageNode`: part of this content is session-supplied.
                 const titleNode = document.getElementById("system-message-title");
                 if (titleNode) titleNode.replaceChildren(errorMessageNode(title));
+                // Only the boot-failure screen (server/templates/index.html) writes
+                // the subtitle; a later error must not inherit its text.
+                const subtitleNode = document.getElementById("system-message-subtitle");
+                if (subtitleNode) subtitleNode.textContent = "";
                 const detailNode = document.getElementById("system-message-details");
                 if (detailNode) detailNode.replaceChildren(errorMessageNode(description));
                 document.getElementById("system-message")?.classList.remove("hidden");
@@ -428,6 +477,12 @@ style="width: 20px;font-size: 17px;${opts.iconCss || ''}" onclick=""></span>`
         Tooltip: UI.Services.GlobalTooltip, //alias
 
         MobileBottomBar: UI.Services.MobileBottomBar, //alias
+
+        /**
+         * Per-viewport icon buttons in the viewer chrome (scalebar strip),
+         * see ui/services/viewerControls.mjs.
+         */
+        ViewerControls: UI.Services.ViewerControls, //alias
 
         //setup component in config.json -> can be added in URL, important setting such as removed cookies, theme etc -> can be set from outside
         FullscreenMenu: {
@@ -565,12 +620,22 @@ style="width: 20px;font-size: 17px;${opts.iconCss || ''}" onclick=""></span>`
                 // OS preference). Unknown values resolve to "light".
                 const useDark = theme === "dark" ||
                     (theme === "auto" && window.matchMedia('(prefers-color-scheme: dark)').matches);
-                document.body.setAttribute("data-theme", useDark ? "xOpat-dark" : "xOpat-light");
+                const mode = useDark ? "dark" : "light";
+                // DaisyUI theme names come from ENV `core.setup.branding.themes`
+                // (defaultParams, never getOption: operator-trusted, AGENTS.md §7).
+                // The name lands in an attribute selector, so anything but a
+                // plain identifier falls back to the stock theme.
+                const configured = APPLICATION_CONTEXT.defaultParams?.branding?.themes?.[mode];
+                const themeName = typeof configured === "string" && /^[A-Za-z0-9_-]+$/.test(configured) ?
+                    configured : (useDark ? "xOpat-dark" : "xOpat-light");
+                document.body.setAttribute("data-theme", themeName);
+                // `dark:` variants and dark-only CSS key on this, not on a theme name.
+                document.body.setAttribute("data-theme-mode", mode);
                 // Persist the *intent* (auto/dark/light), not the resolved
                 // variant — otherwise calling this on init would silently
                 // collapse "auto" into the current OS preference and the user
                 // would lose their auto setting after a single refresh.
-                const persisted = theme === "auto" ? "auto" : (useDark ? "dark" : "light");
+                const persisted = theme === "auto" ? "auto" : mode;
                 APPLICATION_CONTEXT.setOption("theme", persisted);
             },
         },

@@ -467,6 +467,47 @@ export class Explorer extends BaseComponent {
 
         const bucket = this._ensureBucket(levelIndex, parent, this._search);
 
+        try {
+            await this._loadBucket(levelIndex, lvl, parent, bucket);
+        } catch (e) {
+            // A provider that throws used to reject this promise and leave the
+            // host blank. Un-latch the bucket so Retry really fetches again, and
+            // show what happened in place of the list.
+            bucket._init = false;
+            console.error("Explorer: failed to load level", e);
+            host.innerHTML = "";
+            host.appendChild(this._renderLoadError(levelIndex, e));
+            return;
+        }
+
+        const view = this._renderLevelView(levelIndex, parent, bucket);
+        if (replace) {
+            host.innerHTML = "";
+            host.appendChild(view);
+        } else {
+            host.appendChild(view);
+        }
+    }
+
+    /** Header (so the user can still navigate away) + the error and a Retry button. */
+    _renderLoadError(levelIndex, error) {
+        const detail = error?.message ? String(error.message) : "";
+        return div({ class: this.classMap.base, id: this.id },
+            this._renderHeader(levelIndex),
+            div({ class: "flex-1 min-h-0 flex flex-col items-center justify-center gap-2 p-4 text-center", role: "alert" },
+                span({ class: "ph-light ph-warning text-error text-3xl" }),
+                div({ class: "font-medium" }, $.t('explorer.loadFailed')),
+                detail ? div({ class: "text-sm text-base-content/60 break-all" }, detail) : null,
+                van.tags.button({
+                    type: "button",
+                    class: "btn btn-sm btn-outline mt-2",
+                    onclick: () => this._loadAndRender(levelIndex, { replace: true }).then(() => this._emitStateChange()),
+                }, span({ class: "ph-light ph-arrow-clockwise" }), $.t('common.retry')),
+            ),
+            this.loader.create());
+    }
+
+    async _loadBucket(levelIndex, lvl, parent, bucket) {
         // ⬅️ On first init for this bucket, pick the starting page.
         if (!bucket._init) {
             bucket._init = true;
@@ -489,14 +530,6 @@ export class Explorer extends BaseComponent {
                     await this._fetchPage(levelIndex, parent, bucket, bucket.currentPage);
                 }
             }
-        }
-
-        const view = this._renderLevelView(levelIndex, parent, bucket);
-        if (replace) {
-            host.innerHTML = "";
-            host.appendChild(view);
-        } else {
-            host.appendChild(view);
         }
     }
 
@@ -762,7 +795,10 @@ export class Explorer extends BaseComponent {
         });
 
         // UL we’ll reuse; we’ll put spacers + visible items into it
-        const listEl = ul({ class: "menu p-1 gap-1" });
+        // `flex-nowrap`: DaisyUI's `.menu` wraps, and a wrapping column sizes
+        // each line to its widest row's max-content — so a long item name
+        // never truncates and pushes the row's trailing controls off-screen.
+        const listEl = ul({ class: "menu flex-nowrap p-1 gap-1" });
 
         // footer controls (prev/next) – unchanged behavior
         const pageState = van.state((currentPage || 0) + 1);
@@ -1069,7 +1105,10 @@ export class Explorer extends BaseComponent {
      */
     _renderVirtualList(levelIndex, parent, bucket, scrollRoot = null) {
         const lvl = this._getLevel(levelIndex);
-        const listEl = ul({ class: "menu p-1 gap-1" });
+        // `flex-nowrap`: DaisyUI's `.menu` wraps, and a wrapping column sizes
+        // each line to its widest row's max-content — so a long item name
+        // never truncates and pushes the row's trailing controls off-screen.
+        const listEl = ul({ class: "menu flex-nowrap p-1 gap-1" });
         const root = scrollRoot || null;   // null => browser viewport, still bounded
 
         // Virtual mode: no remembering required

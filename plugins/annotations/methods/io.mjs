@@ -60,9 +60,11 @@ export const ioMethods = {
 
         // Caller-supplied hint (e.g. the settings panel's "Into slide:" select)
         // bypasses auto-resolution and the user prompt entirely.
+        // Matched on the slot id (`viewer.id`): `uniqueId` is derived from the
+        // slide, so two viewports showing the same one cannot be told apart by it.
         if (hintViewerOrId !== undefined && hintViewerOrId !== null) {
-            const hintId = String(hintViewerOrId?.uniqueId ?? hintViewerOrId);
-            const match = targets.find(t => String(t.uniqueId) === hintId);
+            const hintId = String(hintViewerOrId?.id ?? hintViewerOrId);
+            const match = targets.find(t => String(t.viewer?.id) === hintId);
             if (match) return match;
         }
 
@@ -90,20 +92,27 @@ export const ioMethods = {
 
         const requestedFormat = this.exportOptions.format;
         const replace = this.getOption('importReplace', true);
-        if (requestedFormat && requestedFormat !== 'auto') {
-            this.context.setIOOption('format', requestedFormat);
-        }
+
+        // A binary format (DICOM) must be read as bytes — as text it is
+        // corrupted before any decoder sees it. In auto mode the file name is
+        // the only evidence available before reading.
+        const likelyFormat = requestedFormat && requestedFormat !== 'auto'
+            ? requestedFormat
+            : OSDAnnotations.Convertor.detectFromFilename(file.name);
+        const binary = !!IO_PIPELINE.formats.get('annotations', likelyFormat)?.binary;
 
         // Read from the captured File reference, not from the event: the input's
         // onchange handler typically clears e.target.value synchronously right after
         // dispatching importFromFile, so e.currentTarget.files is empty by the time
         // any await resumes here. The File blob captured above is independent.
-        const data = await new Promise((resolve, reject) => {
-            const reader = new FileReader();
-            reader.onload = ev => resolve(ev.target?.result);
-            reader.onerror = () => reject(reader.error || new Error('Failed to read file'));
-            reader.readAsText(file);
-        });
+        // The core reader asks `core.io.local-file` and tells the user itself.
+        let data;
+        try {
+            data = await UTILITIES.readLocalFile(file, binary ? 'bytes' : 'text');
+        } catch (e) {
+            if (e?.code === 'W_PERM_DENIED') return { cancelled: true };
+            throw e;
+        }
         const fabric = this.context.getFabric(target.viewer);
         // fabric.import mutates options.format to the resolved format (relevant
         // for auto-detect); pass a fresh options object so we can read it back.
@@ -153,17 +162,23 @@ export const ioMethods = {
         });
     },
 
+    /**
+     * @param {OSDAnnotations.FabricWrapper} fabric the canvas to export (required)
+     */
     async getExportData(options = null, withObjects = true, withPresets = true, fabric = null) {
         options.scopeSelected = this.exportOptions.scope === 'selected' || false;
-        return (fabric || this.context.fabric).export(options, withObjects, withPresets);
+        fabric = fabric || this.context.getFabric(this.context.resolveImplicitViewer('getExportData'));
+        return fabric.export(options, withObjects, withPresets);
     },
 
+    /**
+     * @param {ViewerLikeItem} viewerOrId the viewer whose annotations to export (required)
+     */
     async exportToFile(withObjects = true, withPresets = true, viewerOrId = undefined) {
         const toFormat = this.exportOptions.format;
-        const fabric = (viewerOrId !== undefined && viewerOrId !== null)
-            ? this.context.getFabric(viewerOrId)
-            : this.context.fabric;
-        const activeViewer = fabric?.viewer || this.context.viewer;
+        const fabric = this.context.getFabric(viewerOrId ?? this.context.resolveImplicitViewer('exportToFile'));
+        if (!fabric) return;
+        const activeViewer = fabric.viewer;
         let scope = 'all';
         let selectedItems = [];
         if (withObjects) {
@@ -203,12 +218,21 @@ export const ioMethods = {
             + (withPresets && withObjects ? 'all' : (withObjects ? 'annotations' : 'presets'))
             + scopeSuffix;
 
-        const ioArgs = {};
-        if (toFormat) ioArgs.format = toFormat;
-        if (withObjects && scope === 'selected') ioArgs.filter = { ids: selectedItems };
+        // The scope itself travels as `scopeSelected` (set by getExportData).
+        const ioArgs = { format: toFormat };
 
         return this.getExportData(ioArgs, withObjects, withPresets, fabric).then((result) => {
-            UTILITIES.downloadAsFile(name + this.context.getFormatSuffix(toFormat), result);
+            // A format may have nothing to say for this viewer (a DICOM SR
+            // describes a DICOM series; other slides have none).
+            if (result === undefined || result === null) {
+                throw new Error(`Format "${toFormat}" produced no output for this slide.`);
+            }
+            // Typed, so a binary format downloads as its bytes and a text one
+            // with its own MIME type rather than text/plain.
+            const format = IO_PIPELINE.formats.descriptor('annotations', toFormat);
+            // false: refused by `core.io.local-file`, and the user was told.
+            if (!UTILITIES.downloadAsFile(name + this.context.getFormatSuffix(toFormat),
+                new Blob([result], { type: format.contentType }))) return;
 
             // Lossy-format heads-up: the file just downloaded does not round-trip
             // cleanly. Surfaced after the download so it doesn't block the action.
@@ -235,13 +259,5 @@ export const ioMethods = {
         if (allRadio) allRadio.checked = this.exportOptions.scope === 'all';
         const selectedRadio = document.getElementById('export-scope-selected-radio');
         if (selectedRadio) selectedRadio.checked = this.exportOptions.scope === 'selected';
-    },
-
-    RightSideMenuVisibleControls() {
-        return `
-<div style="float: right; transform: translateY(-5px);">
-<span id="annotations-left-click" class="d-inline-block position-relative mt-1 ml-2 border-md rounded-3" style="cursor:pointer;border-width:3px!important;"></span>
-<span id="annotations-right-click" class="d-inline-block position-relative mt-1 mx-2 border-md rounded-3" style="cursor:pointer;border-width:3px!important;"></span>
-</div>`;
     }
 };
