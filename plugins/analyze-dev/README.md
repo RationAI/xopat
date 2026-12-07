@@ -37,7 +37,8 @@ Files
 Job flow
 --------
 1. **Apps** calls `EmpaiaStandaloneJobs.getApps()` (apps with `job_modes: ['STANDALONE']`) and
-   hides apps whose `store_description` contains `NO-OP` / `NO_OP` and apps listed in `hiddenApps`.
+   hides apps whose `store_description` contains `NO-OP` / `NO_OP`, and apps whose id is listed in the
+   `hiddenApps` option (e.g. the generic QScript launcher).
 2. The case is resolved from the open slide (the case whose slides contain it), falling back to
    the `caseId` option/param and then the `empaia` plugin's active case.
 3. The inputs form is built from the EAD's `modes.standalone.inputs`:
@@ -45,11 +46,13 @@ Job flow
    - `rectangle` is captured by drawing: the apps window hides, rectangle mode is enabled, and the
      drawn shape is stored in EMPAIA as an annotation whose id becomes the input.
      Escape cancels. A "Draw ROI" hint modal precedes it unless `skipDrawROIModal` is set.
-   - `integer` / `float` / `bool` / `string` get editable fields, pre-filled from
-     `api.rationai.viewerConfig.get(appId).job_defaults` (MPS `configuration.global`).
-   - Inputs in `CONFIG_ONLY_INPUTS` (`script`) belong to the app rather than the user: when the
-     app's config has a value they are hidden and sent with that value. Without one (the generic
-     QScript app) they are shown as normal fields.
+   - `integer` / `float` / `bool` / `string` get editable fields set up by the app's viewer config
+     (`aigopath_viewer` V2 in the app's MPS `configuration.global`, fetched with
+     `api.rationai.viewerConfig.get(appId)` and resolved with EmpationAPI
+     `normalizeViewerConfig` + `resolveModeInputs`): `value` pre-fills the field, `prompt: false`
+     hides it and sends `value`, `options` make a select, `min`/`max`/`step`/`unit` apply to
+     numbers, `label` replaces the bare key and `description` shows as a hover tooltip on an ⓘ icon. Config issues are logged as warnings.
+     A Job History rerun pre-fills the saved inputs instead of the config values.
    - Anything else is a plain text field for a resource id.
 4. Run calls `EmpaiaStandaloneJobs.createAndRunJob({ appId, caseId, inputs, ead })`, which turns
    primitive values into `/primitives` resources, runs/finalizes the job and polls it to a

@@ -1,5 +1,5 @@
 const { Dropdown } = globalThis.UI;
-const { div, span, p, label, input, textarea, button } = globalThis.van.tags;
+const { div, span, p, label, input, select, option, textarea, button, i } = globalThis.van.tags;
 
 /**
  * Put `content` into `fw` at a fixed width, with the height following the
@@ -15,10 +15,6 @@ function setFittedBody(fw, content, width) {
     root.style.height = 'auto';
     root.style.maxHeight = 'calc(100vh - 80px)';
 }
-
-// Inputs that are part of the app, not choices for the user: hidden and sent with the value from the
-// app's config (job_defaults). Shown only when the app has no value for them, e.g. the generic QScript app.
-const CONFIG_ONLY_INPUTS = ['script'];
 
 addPlugin('analyze-dev', class extends XOpatPlugin {
     constructor(id, params) {
@@ -447,6 +443,7 @@ addPlugin('analyze-dev', class extends XOpatPlugin {
         try {
             const resp = await window.EmpaiaStandaloneJobs?.getApps?.();
             const all = Array.isArray(resp?.items) ? resp.items : [];
+            // app ids to leave out of the list (plugin option, e.g. the generic script launcher)
             const hiddenApps = new Set((this.getOption('hiddenApps') || []).map(String));
             items = all.filter(app => {
                 const desc = (app?.store_description || '').toUpperCase();
@@ -482,16 +479,29 @@ addPlugin('analyze-dev', class extends XOpatPlugin {
         const examination = await api.examinations.create(caseId, appId);
         const scope = await api.getScopeFrom(examination);
         const onCapture = () => this._captureAnnotation(fw, scope);
+        return this._buildInputsForm(appId, scope, onCapture, 'STANDALONE');
+    }
 
-        let jobDefaults = {};
+    /**
+     * Per-input settings from the app's `aigopath_viewer` config (V2, stored in
+     * MPS configuration.global): default value, visibility, bounds, options, label.
+     * Returns {} when the app has no config or it cannot be fetched.
+     */
+    async _resolveViewerInputs(appId, ead, mode) {
+        const lib = globalThis.EmpationAPI?.V3;
+        const api = singletonModule('empation-api')?.V3;
+        if (!lib?.normalizeViewerConfig || !api) return {};
         try {
-            const appConfig = await api.rationai?.viewerConfig?.get?.(appId);
-            jobDefaults = appConfig?.job_defaults || {};
+            const raw = await api.rationai?.viewerConfig?.get?.(appId);
+            const { config, issues } = lib.normalizeViewerConfig(raw, ead);
+            // 'info' issues lose nothing (e.g. annotation outputs that only carry a label)
+            const problems = issues.filter(issue => issue.severity !== 'info');
+            if (problems.length) console.warn(`[analyze] Viewer config issues for ${appId}:`, problems);
+            return lib.resolveModeInputs(config, ead, mode.toLowerCase());
         } catch (e) {
-            console.warn('[analyze] Failed to fetch job defaults for', appId, e);
+            console.warn('[analyze] Failed to fetch viewer config for', appId, e);
+            return {};
         }
-
-        return this._buildInputsForm(appId, scope, onCapture, 'STANDALONE', jobDefaults);
     }
 
     _createAppCard(app, idx, tOr, fw) {
@@ -838,10 +848,11 @@ addPlugin('analyze-dev', class extends XOpatPlugin {
                 return { container: note('No inputs required'), getInputs: () => ({}), ead };
             }
 
+            const viewerInputs = await this._resolveViewerInputs(appId, ead, mode);
             const currentSlideId = VIEWER.scalebar?.getReferencedTiledImage()?.source?.getEmpaiaId() || '';
             const inputFields = {};
             const container = formContainer(requiredInputs.map(spec =>
-                this._createInputRow(spec, currentSlideId, inputFields, initialValues)));
+                this._createInputRow(spec, currentSlideId, inputFields, initialValues, viewerInputs[spec.key])));
 
             const getInputs = () => {
                 const result = {};
@@ -883,8 +894,11 @@ addPlugin('analyze-dev', class extends XOpatPlugin {
     /**
      * Build the field for one EAD input and register it in inputFields.
      * Inputs filled automatically (wsi, rectangle) get a value holder and no row.
+     * `cfg` is the input's resolved viewer config (EmpationAPI resolveInput):
+     * a saved value in `initialValues` (Job History rerun) wins over `cfg.value`;
+     * `cfg.prompt === false` sends the value without showing a field.
      */
-    _createInputRow(spec, currentSlideId, inputFields, initialValues = {}) {
+    _createInputRow(spec, currentSlideId, inputFields, initialValues = {}, cfg = {}) {
         if (spec.type === 'wsi') {
             inputFields[spec.key] = { value: currentSlideId };
             return null;
@@ -894,8 +908,8 @@ addPlugin('analyze-dev', class extends XOpatPlugin {
             return null;
         }
 
-        const def = initialValues[spec.key];
-        if (CONFIG_ONLY_INPUTS.includes(spec.key) && def !== undefined && def !== null && def !== '') {
+        const def = initialValues[spec.key] !== undefined ? initialValues[spec.key] : cfg.value;
+        if (cfg.prompt === false && def !== undefined) {
             inputFields[spec.key] = { value: String(def) };
             return null;
         }
@@ -908,24 +922,63 @@ addPlugin('analyze-dev', class extends XOpatPlugin {
             fieldEl = input({
                 type: 'number',
                 class: 'input input-xs input-bordered flex-1',
-                ...(spec.type === 'float' ? { step: 'any' } : {}),
+                step: cfg.step ?? (spec.type === 'float' ? 'any' : 1),
+                ...(cfg.min !== undefined ? { min: cfg.min } : {}),
+                ...(cfg.max !== undefined ? { max: cfg.max } : {}),
                 ...initial,
             });
+        } else if (spec.type === 'string' && Array.isArray(cfg.options)) {
+            const opts = (def !== undefined && !cfg.options.some(o => o.value === String(def)))
+                ? [...cfg.options, { value: String(def) }] : cfg.options;
+            fieldEl = select({ class: 'select select-xs select-bordered flex-1' },
+                opts.map(opt => option({ value: opt.value }, opt.label ?? opt.value)));
+            // options must exist before the value can select one
+            if (def !== undefined) fieldEl.value = String(def);
         } else if (spec.type === 'string') {
-            fieldEl = textarea({
-                class: 'textarea textarea-xs textarea-bordered flex-1 font-mono text-xs',
-                rows: 4,
-                placeholder: 'Enter text value…',
-                ...initial,
-            });
+            const lengthLimit = cfg.maxLength !== undefined ? { maxlength: cfg.maxLength } : {};
+            fieldEl = (cfg.multiline || cfg.kind === undefined)
+                ? textarea({
+                    class: 'textarea textarea-xs textarea-bordered flex-1 font-mono text-xs',
+                    rows: 4,
+                    placeholder: 'Enter text value…',
+                    ...lengthLimit,
+                    ...initial,
+                })
+                : input({ type: 'text', class: 'input input-xs input-bordered flex-1', ...lengthLimit, ...initial });
         } else {
             fieldEl = input({ type: 'text', class: 'input input-xs input-bordered flex-1', placeholder: `${spec.type} ID` });
         }
 
         inputFields[spec.key] = fieldEl;
+        const description = cfg.description ?? spec.spec?.description;
+        let infoEl = null;
+        if (description) {
+            infoEl = i({ class: 'ph-light ph-info opacity-60', 'aria-label': description });
+            // the global tooltip floats above the window, so the window cannot clip it,
+            // and it flips/clamps to stay in the viewport
+            USER_INTERFACE.Tooltip?.bind?.(infoEl, {
+                content: description, placement: 'right', trigger: 'hover', interactive: false, offset: 6,
+            });
+        }
+        const labelEl = label({ class: 'text-xs font-medium flex-1 min-w-0 flex items-center gap-1' },
+            span(cfg.label ?? `${spec.key} (${spec.type})`),
+            infoEl,
+        );
+
+        // Free text gets the full width under its label; numbers, checkboxes and
+        // selects sit in a fixed column on the right, followed by their unit.
+        // (inline widths: the prebuilt Tailwind bundle lacks w-* sizes)
+        const isFreeText = fieldEl.tagName === 'TEXTAREA' || (fieldEl.tagName === 'INPUT' && fieldEl.type === 'text');
+        if (isFreeText) {
+            fieldEl.classList.add('w-full');
+            return div({ class: 'flex flex-col gap-1' }, labelEl, fieldEl);
+        }
+        fieldEl.classList.remove('flex-1');
+        if (fieldEl.type !== 'checkbox') fieldEl.style.width = '7rem';
         return div({ class: 'flex items-center gap-2' },
-            label({ class: 'text-xs font-medium min-w-20' }, `${spec.key} (${spec.type})`),
-            fieldEl,
+            labelEl,
+            div({ class: 'flex justify-end shrink-0', style: 'width: 7rem' }, fieldEl),
+            span({ class: 'text-xs opacity-70 shrink-0', style: 'width: 1.5rem' }, cfg.unit ?? ''),
         );
     }
 
