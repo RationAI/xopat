@@ -86,11 +86,15 @@ export interface RequestOptions {
      * never starve interactive tile loading. `"background-urgent"` is the same lane
      * and cap but jumps ahead of bulk background waiters — for latency-sensitive
      * background traffic (e.g. dictation transcription) that must not sit behind a
-     * pile of extraction chunks. `"high"`/`"normal"` (default) bypass the scheduler
+     * pile of extraction chunks. `"interactive"` is for work the user is waiting on
+     * (e.g. a report submit fanning out several inference calls): admitted ahead of
+     * bulk while the origin's total scheduled in-flight count is under its limit,
+     * so the rest of the connection pool stays with tiles, instead of the
+     * unbounded `"normal"`. `"high"`/`"normal"` (default) bypass the scheduler
      * entirely — zero overhead on the hot path.
      * @default "normal"
      */
-    priority?: "high" | "normal" | "background" | "background-urgent";
+    priority?: HttpRequestPriority;
 }
 
 /**
@@ -112,7 +116,20 @@ export interface FetchRawInit extends RequestInit {
      * bypasses the scheduler entirely.
      * @default "normal"
      */
-    priority?: "high" | "normal" | "background" | "background-urgent";
+    priority?: HttpRequestPriority;
+}
+
+/** Connection-pool scheduling hint; see {@link RequestOptions.priority}. */
+export type HttpRequestPriority = "high" | "normal" | "interactive" | "background" | "background-urgent";
+
+/** The scheduler lane for a priority, or null when the request bypasses the scheduler. */
+function schedulerLaneOf(priority: HttpRequestPriority | undefined): "bulk" | "urgent" | "interactive" | null {
+    switch (priority) {
+        case "background": return "bulk";
+        case "background-urgent": return "urgent";
+        case "interactive": return "interactive";
+        default: return null;
+    }
 }
 
 /** Options for {@link HttpClient.stream}. */
@@ -531,13 +548,15 @@ export class HttpClient extends XOpatRemoteEndpoint {
         // wait rides the composed signal, so a caller abort / timeout also drops
         // it from the queue.
         let releaseSlot: (() => void) | undefined;
-        if (priority === "background" || priority === "background-urgent") {
+        const lane = schedulerLaneOf(priority);
+        if (lane) {
             const scheduler = (globalThis as any).APPLICATION_CONTEXT?.requestScheduler;
             if (scheduler) {
                 try {
                     releaseSlot = await scheduler.acquire(this._originOf(url), {
                         signal: effectiveSignal,
-                        jumpQueue: priority === "background-urgent",
+                        lane,
+                        jumpQueue: lane === "urgent",
                     });
                 } catch (_e) {
                     abort.dispose();
@@ -695,7 +714,7 @@ export class HttpClient extends XOpatRemoteEndpoint {
      *   backoff can hold a connection slot for 7 s+ on a tile the viewer has
      *   already panned away from, and there is no point retrying something the
      *   draw loop will simply request again if it still needs it.
-     * - `priority` — `"background"` / `"background-urgent"` route through
+     * - `priority` — `"background"` / `"background-urgent"` / `"interactive"` route through
      *   {@link APPLICATION_CONTEXT.requestScheduler}, exactly as `request()`
      *   does, so bulk traffic yields to tiles. Anything else (the default) keeps
      *   the documented zero-overhead bypass on the hot path.
@@ -704,14 +723,16 @@ export class HttpClient extends XOpatRemoteEndpoint {
         const { maxRetries: initRetries, priority, ...fetchInit } = init;
         const maxRetries = typeof initRetries === "number" ? initRetries : this.maxRetries;
 
-        if (priority === "background" || priority === "background-urgent") {
+        const lane = schedulerLaneOf(priority);
+        if (lane) {
             const scheduler = (globalThis as any).APPLICATION_CONTEXT?.requestScheduler;
             if (scheduler) {
                 // Same lane key as `request()`: admission is per origin, so
                 // background traffic to the tile origin is what yields to tiles.
                 const release = await scheduler.acquire(this._originOf(this.resolveUrl(path)), {
                     signal: fetchInit.signal ?? undefined,
-                    jumpQueue: priority === "background-urgent",
+                    lane,
+                    jumpQueue: lane === "urgent",
                 });
                 try {
                     return await this._fetchRaw(path, fetchInit, maxRetries);

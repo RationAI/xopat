@@ -202,6 +202,28 @@ Failed responses (non-2xx) have at most 16 KiB of their body read into
 `{"retriable": …}` verdict is honoured only from **our own origin** — a
 cross-origin upstream cannot dictate this client's retry policy.
 
+### Scheduling priority
+
+`priority` (on `request()`, `fetchRaw()` and the buffered server-RPC call options) decides
+whether a request goes through `APPLICATION_CONTEXT.requestScheduler`, the
+per-origin gate that keeps tile loading responsive. `stream()` and streaming RPCs
+(`callServerStream`, `$stream`) do not take it and always bypass the scheduler.
+`fetchRaw()` returns its slot when the response headers arrive, not when the body
+has been read, so a large background download is not fully counted:
+
+| `priority` | Scheduler | Concurrency per origin (idle / tiles loading) | Use for |
+|---|---|---|---|
+| `"high"`, `"normal"` (default) | bypassed | unbounded | tiles, anything on the hot path |
+| `"interactive"` | own lane, behind urgent, ahead of bulk | admitted while the origin's total scheduled in-flight < 4 / 3 (`requestSchedulerInteractiveIdle` / `…Busy`) | work the user is waiting on that is not tiles — e.g. a report submit fanning out several inference RPCs |
+| `"background-urgent"` | jumps the bulk queue, 1 reserved slot | bulk cap + 1 reserved (`requestSchedulerUrgentReserved`) | latency-critical background, e.g. dictation transcription |
+| `"background"` | bulk | 2 / 0, starvation escape after 1500 ms (`requestSchedulerBgIdle` / `…BgBusy` / `…MaxStarveMs`) | prefetch, bulk metadata, LLM calls nobody waits on |
+
+Interactive requests count toward the bulk cap (bulk yields to them), but not
+toward urgent's capacity or bulk's starvation escape, so neither dictation nor
+background freezes behind a long interactive call. A full interactive lane does
+not hold back bulk queued behind it.
+Inspect live occupancy with `APPLICATION_CONTEXT.requestScheduler.stats()`.
+
 Example:
 
     const client = new HttpClient({

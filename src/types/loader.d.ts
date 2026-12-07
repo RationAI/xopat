@@ -69,8 +69,14 @@ type XOpatServerCallOptions = {
      * `signal` is the sole deadline.
      */
     timeoutMs?: number;
-    /** Connection-pool priority — background RPCs yield to interactive tile loads. */
-    priority?: string;
+    /**
+     * Connection-pool priority — background RPCs yield to interactive tile loads;
+     * `"interactive"` is the bounded lane for RPCs the user waits on. See
+     * `src/HTTP_CLIENT.md` → *Scheduling priority*. Honoured by buffered calls
+     * (`callServer`, `this.server().method`) only; streaming calls
+     * (`callServerStream`, `$stream`) ignore it and bypass the scheduler.
+     */
+    priority?: "high" | "normal" | "interactive" | "background" | "background-urgent" | string;
 };
 
 /**

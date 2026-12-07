@@ -381,11 +381,48 @@ runVisionInference(ctx, {
   system, prompt,
   imageBase64,                // no data-URL prefix
   mediaType,                  // e.g. "image/png"
-}) // → { text }
+  maxOutputTokens,            // optional: clamps the server cap DOWN only
+  jsonMode,                   // optional: ask the provider for a bare JSON object
+  reasoningEffort,            // optional: honoured only if the operator allow-lists it
+  serviceTier,                // optional: OpenAI adapter only, allow-listed
+}) // → { text, finishReason, usage, reasoningChars, attempts, reasoningEffort, serviceTier }
 ```
 
 This is the seam the pathology-foundation `vercel`/analyze driver uses; combine it with a hidden
 provider to reuse any SDK-supported model for internal image→text without publishing it to chat.
+
+**`jsonMode`** goes through the AI SDK's structured-output path (`Output.json()`), which each
+provider maps to its native switch: `text.format` on the OpenAI Responses API (the default
+`createOpenAI()(id)` factory), `response_format` on Chat Completions and openai-compatible
+endpoints. It is best-effort: a provider that rejects it is retried once without it, and a reply
+that still does not parse (a fenced block, a truncated object) is returned as raw text — callers
+keep their salvage parser. Pinned by `test/unit/inference-call-options.test.mjs`.
+
+**Operator config** (`core.server.secure.modules["vercel-ai-chat-sdk"].inference`, server-only —
+never session config, AGENTS.md §7):
+
+```jsonc
+"inference": {
+  // RPC admission budget, deployment-wide; the runtime divides it by the worker count.
+  // Read per request for the request's deployment. A per-deployment override caps
+  // the method's in-flight count, which every deployment of the process shares.
+  "vision":        { "maxConcurrency": 4, "queueLimit": 16 },   // runVisionInference
+  "transcription": { "maxConcurrency": 4, "queueLimit": 16 },   // runTranscription
+  // What a caller may request. Empty (default) = request fields ignored.
+  "allowedReasoningEfforts": ["low", "medium"],   // none | minimal | low | medium | high | xhigh
+  "defaultReasoningEffort": "low",                // applied when the request names none / a refused one
+  "allowedServiceTiers": ["priority"]             // auto | flex | priority | default (OpenAI adapter only)
+}
+```
+
+Defaults reproduce the previous behaviour exactly: 4 / 16, no reasoning effort sent, no tier
+sent. A reasoning model doing extraction (e.g. `gpt-oss-120b`) is the case for
+`defaultReasoningEffort: "low"`. A refused request value is logged on the `:vision` channel (at
+`debug`) and ignored, never an error. If the provider rejects the reasoning parameter itself
+(`defaultReasoningEffort` applies to every provider, and e.g. vLLM accepts only some efforts), the
+call is retried once without it and the result reports `reasoningEffort: null`. The OpenAI provider itself drops a tier the model does not support (with
+a warning). Client callers the user is waiting on should send the RPC with
+`{ priority: "interactive" }` (see `src/HTTP_CLIENT.md` → *Scheduling priority*), not `"normal"`.
 
 ## Transcription (server) — optional adapter capability
 

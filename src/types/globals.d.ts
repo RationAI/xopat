@@ -167,9 +167,14 @@ declare global {
          * Acquire a background slot for `origin`; resolves with an idempotent
          * `release()`. If `signal` aborts while queued, rejects and frees the slot.
          */
-        acquire(origin: string, opts?: { signal?: AbortSignal; jumpQueue?: boolean }): Promise<() => void>;
+        acquire(origin: string, opts?: { signal?: AbortSignal; lane?: "bulk" | "urgent" | "interactive"; jumpQueue?: boolean }): Promise<() => void>;
         /** Per-origin background occupancy snapshot (debug/verify). */
-        stats(): Record<string, { inFlight: number; queued: number; bgLimit: number; busy: boolean }>;
+        stats(): Record<string, {
+            inFlight: number; urgentInFlight: number; interactiveInFlight: number;
+            queued: number; urgentQueued: number; interactiveQueued: number;
+            bgLimit: number; urgentSlots: number; interactiveLimit: number;
+            busy: boolean; oldestWaitMs: number;
+        }>;
     }
 
     /**

@@ -319,6 +319,22 @@ type XOpatSetup = {
      */
     requestSchedulerMaxStarveMs?: number | null;
     /**
+     * Concurrent slots per origin held open for `priority:"background-urgent"`
+     * traffic (dictation transcription), granted even while tiles load. Default 1.
+     */
+    requestSchedulerUrgentReserved?: number | null;
+    /** Starvation window (ms) for urgent waiters beyond the reserved slots. Default 250. */
+    requestSchedulerUrgentStarveMs?: number | null;
+    /**
+     * `priority:"interactive"` requests (work the user is waiting on, e.g. a
+     * report submit's inference fan-out) are admitted while the origin's total
+     * scheduled in-flight count — every class — is below this, with no viewer
+     * loading tiles. Keep it under the ~6-socket pool. Minimum 1. Default 4.
+     */
+    requestSchedulerInteractiveIdle?: number | null;
+    /** Same bound while any viewer is loading tiles. Minimum 1. Default 3. */
+    requestSchedulerInteractiveBusy?: number | null;
+    /**
      * What happens to loaded tiles OUTSIDE the viewport on a plane change:
      * `"cached-only"` (default) swaps only planes already in the cache and
      * unloads the rest (they reload at the live plane when panned back to);

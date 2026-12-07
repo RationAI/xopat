@@ -251,3 +251,150 @@ export function getChatTuning(ctx?: any): ChatTuning {
     cached = { signature, value };
     return value;
 }
+
+// ---------------------------------------------------------------------------
+// One-shot inference (`runVisionInference` / `runTranscription`)
+// ---------------------------------------------------------------------------
+
+/** A reasoning effort AI SDK 7 accepts (`provider-default` = send nothing). */
+export type ReasoningEffort = ChatTuning['reasoning'];
+
+/** The effort named by `value`, or null for anything AI SDK 7 does not accept. */
+export function normalizeReasoningEffort(value: unknown): ReasoningEffort | null {
+    const text = typeof value === 'string' ? value.trim().toLowerCase() : '';
+    return REASONING_EFFORTS.find((effort) => effort === text) || null;
+}
+
+/** OpenAI `service_tier` values the `@ai-sdk/openai` provider accepts. */
+export const SERVICE_TIERS = ['auto', 'flex', 'priority', 'default'] as const;
+export type ServiceTier = (typeof SERVICE_TIERS)[number];
+
+/** Server admission budget for one inference RPC (deployment-wide; the runtime divides it per worker). */
+export interface InferenceBudget {
+    maxConcurrency: number;
+    queueLimit: number;
+}
+
+export type InferenceBudgetKind = 'vision' | 'transcription';
+
+/** Today's hardcoded budgets — the defaults, so an unconfigured deployment is unchanged. */
+export const INFERENCE_BUDGET_DEFAULTS: Readonly<Record<InferenceBudgetKind, InferenceBudget>> = Object.freeze({
+    vision: Object.freeze({ maxConcurrency: 4, queueLimit: 16 }),
+    transcription: Object.freeze({ maxConcurrency: 4, queueLimit: 16 }),
+});
+
+const BUDGET_BOUNDS = { maxConcurrency: [1, 256], queueLimit: [0, 4096] } as const;
+
+function readBudgetValue(value: unknown, fallback: number, [min, max]: readonly [number, number], label: string): number {
+    if (value === undefined || value === null || value === '') return fallback;
+    const raw = Number(value);
+    if (!Number.isFinite(raw) || raw < min) {
+        chatLog().warn(`Ignoring invalid ${label} '${String(value)}'; expected a number >= ${min}. Using ${fallback}.`);
+        return fallback;
+    }
+    return Math.min(max, Math.floor(raw));
+}
+
+/** Last parsed budget per kind, keyed by its config block — a re-parse (and its warnings) only on change. */
+const budgetLast: Record<InferenceBudgetKind, { signature: string; value: InferenceBudget } | null> = {
+    vision: null,
+    transcription: null,
+};
+
+/**
+ * Admission budget for an inference RPC, from
+ * `core.server.secure.modules["vercel-ai-chat-sdk"].inference.<kind>`.
+ *
+ * Read per request, for the request's own deployment: the core runtime copies a
+ * method's policy once per request and hands that copy to both acquire and
+ * release, so the two always agree without a process-wide memo. With named
+ * deployments, a per-deployment override applies to that deployment's requests,
+ * but the gate's in-flight count is per method and shared by every deployment of
+ * the process — an override is a cap on the shared count, not a private pool.
+ */
+export function getInferenceBudget(kind: InferenceBudgetKind): InferenceBudget {
+    const fallback = INFERENCE_BUDGET_DEFAULTS[kind];
+    let block: any = {};
+    try {
+        const configured = xs()?.getStaticModuleConfig?.(MODULE_ID) || {};
+        const candidate = configured?.inference?.[kind];
+        if (candidate && typeof candidate === 'object') block = candidate;
+    } catch {
+        block = {};
+    }
+    const signature = JSON.stringify([block.maxConcurrency ?? null, block.queueLimit ?? null]);
+    const last = budgetLast[kind];
+    if (last && last.signature === signature) return last.value;
+    const value: InferenceBudget = Object.freeze({
+        maxConcurrency: readBudgetValue(block.maxConcurrency, fallback.maxConcurrency, BUDGET_BOUNDS.maxConcurrency, `inference.${kind}.maxConcurrency`),
+        queueLimit: readBudgetValue(block.queueLimit, fallback.queueLimit, BUDGET_BOUNDS.queueLimit, `inference.${kind}.queueLimit`),
+    });
+    budgetLast[kind] = { signature, value };
+    return value;
+}
+
+/**
+ * Operator policy for what a `runVisionInference` caller may ask for.
+ *
+ * The request may name a reasoning effort or a service tier, but only one the
+ * operator listed: both change cost and latency on the operator's account, and
+ * the caller is a browser (AGENTS.md §7 — the allow-list is server config, never
+ * session config). Empty lists (the default) mean the request fields are ignored.
+ */
+export interface InferencePolicy {
+    allowedReasoningEfforts: ReasoningEffort[];
+    /** Applied when the request names none (or a refused one). Null = send nothing (today). */
+    defaultReasoningEffort: ReasoningEffort | null;
+    allowedServiceTiers: ServiceTier[];
+}
+
+function readList<T extends string>(value: unknown, normalize: (v: unknown) => T | null, label: string): T[] {
+    if (!Array.isArray(value)) return [];
+    const out: T[] = [];
+    for (const entry of value) {
+        const v = normalize(entry);
+        if (v) { if (!out.includes(v)) out.push(v); }
+        else chatLog().warn(`Ignoring unknown ${label} entry '${String(entry)}'.`);
+    }
+    return out;
+}
+
+/** The tier named by `value`, or null for anything the OpenAI provider does not accept. */
+export function normalizeServiceTier(value: unknown): ServiceTier | null {
+    const text = typeof value === 'string' ? value.trim().toLowerCase() : '';
+    return (SERVICE_TIERS as readonly string[]).includes(text) ? (text as ServiceTier) : null;
+}
+
+let policyLast: { signature: string; value: InferencePolicy } | null = null;
+
+/**
+ * The inference policy for this request (live per-request config when `ctx` is
+ * given). Parsed only when the config block changes, so an operator typo warns
+ * once per change rather than on every request.
+ */
+export function getInferencePolicy(ctx?: any): InferencePolicy {
+    const api = xs();
+    let block: any = {};
+    try {
+        const configured = (ctx && api?.getSecureModuleConfig
+            ? api.getSecureModuleConfig(ctx, MODULE_ID)
+            : api?.getStaticModuleConfig?.(MODULE_ID)) || {};
+        if (configured?.inference && typeof configured.inference === 'object') block = configured.inference;
+    } catch {
+        block = {};
+    }
+    const signature = JSON.stringify([
+        block.allowedReasoningEfforts ?? null, block.defaultReasoningEffort ?? null, block.allowedServiceTiers ?? null,
+    ]);
+    if (policyLast && policyLast.signature === signature) return policyLast.value;
+    const efforts = readList(block.allowedReasoningEfforts, normalizeReasoningEffort, 'inference.allowedReasoningEfforts')
+        .filter((e) => e !== 'provider-default');
+    const def = normalizeReasoningEffort(block.defaultReasoningEffort);
+    const value: InferencePolicy = Object.freeze({
+        allowedReasoningEfforts: efforts,
+        defaultReasoningEffort: def && def !== 'provider-default' ? def : null,
+        allowedServiceTiers: readList(block.allowedServiceTiers, normalizeServiceTier, 'inference.allowedServiceTiers'),
+    });
+    policyLast = { signature, value };
+    return value;
+}
