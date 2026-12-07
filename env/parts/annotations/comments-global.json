@@ -1,0 +1,16 @@
+{
+  "$meta": {
+    "description": "Annotation comments on, all shown at once (global closed-method, opened by default)",
+    "conflictsWith": ["annotations/gl"]
+  },
+  /* The global closed-method shows every comment at once — what you want when
+     checking that a measurement actually landed on the object. Configures
+     `gui_annotations` only — compose with `annotations/fabric`. */
+  "plugins": {
+    "gui_annotations": {
+      "commentsEnabled": true,
+      "commentsClosedMethod": "global",
+      "commentsDefaultOpened": true
+    }
+  }
+}

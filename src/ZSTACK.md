@@ -48,7 +48,51 @@ returned config object.
 (`RationaiStandaloneV3TileSource`): `static _buildZStack(...)` builds the
 descriptor from server extent, `setZDepth` clamps + stores `_activeZ`,
 `_zQuery()` appends `&z=<n>` in `getUrl`, and `getTileHashKey` keys by
-`x_y/level/fileId` only.
+`x_y/level/fileId` only. The smallest complete implementation is the core
+`ZStackDziTileSource` below (~80 lines).
+
+## Static multi-plane DeepZoom (xOpat extension)
+
+**Not a standard.** Deep Zoom has no focal-plane axis and no common convention
+adds one. For real acquisitions prefer a format that standardises z — DICOM WSI
+(the `dicom` plugin) or OME-TIFF / OME-Zarr. This format exists so a z-stack can
+be served as plain files from any static server, with no image server; the
+synthetic fixture (`test/harness/slides/make-synthetic-zstack.mjs`,
+`npm run up -- data/synthetic-zstack`) uses it.
+
+`OpenSeadragon.ZStackDziTileSource`
+(`src/classes/tile-sources/zstack-dzi-tile-source.ts`, always loaded by core)
+claims a JSON descriptor that wraps an ordinary DZI `Image` object in a `ZStack`
+envelope — the envelope is what keeps the stock `DziTileSource`, which claims
+any `Image` root, from opening it as a single plane:
+
+```json
+{"ZStack": {
+  "planes": 5,
+  "spacingUm": 1.5,
+  "labels": ["-3 µm", "-1.5 µm", "0", "+1.5 µm", "+3 µm"],
+  "Image": {"xmlns": "http://schemas.microsoft.com/deepzoom/2008",
+            "Format": "png", "Overlap": "0", "TileSize": "256",
+            "Size": {"Width": "4096", "Height": "4096"}}
+}}
+```
+
+`spacingUm` and `labels` are optional (`labels` is dropped unless it is a string
+array naming every plane). Tiles live next to the descriptor, one DeepZoom
+pyramid per plane:
+
+    slide.json
+    slide_files/p<plane>/<level>/<col>_<row>.<Format>
+
+All planes must share the geometry declared in `Image`. One way to produce it:
+
+```bash
+for z in 0 1 2 3 4; do
+  vips dzsave plane-$z.tif tmp-$z --suffix .png --overlap 0 --tile-size 256
+  mkdir -p slide_files && mv tmp-${z}_files slide_files/p$z
+done
+# then write slide.json from tmp-0.dzi's <Image> attributes, as above
+```
 
 ## What the core does
 
@@ -154,11 +198,14 @@ All read via `APPLICATION_CONTEXT.getOption(...)`, defaults + inline docs in
   at the live one — compositing and prefetch are asynchronous. Interior
   pass-through tiles need nothing: they already carry the parent's real URL.
 
-## Known limitation
+## Annotations
 
-**Annotations carry no z coordinate.** An annotation drawn while one plane is
-active renders on *every* plane. That is harmless for optical focal stacks (the
-planes are microns apart and depict the same field) but wrong-looking for any
-slice-like stack, where each plane is different content. Adding a plane
-coordinate would touch the annotation model, its renderer, existing-data
-migration and the DICOM SR round-trip; it is deliberately out of scope here.
+**`annotations-gl` scopes annotations to planes.** A record carries `zRange: [first, last]`
+(plane indices on the controller's reference axis); absent = every plane, so data written
+before needs no migration. A drawn annotation is pinned to the plane in view; off-plane ones
+are hidden (or ghosted with `zOffPlane: "ghost"`) and not pickable. The layer listens to
+`z-depth-changed` and switching planes is one shader uniform — no geometry is touched. See
+`modules/annotations-gl/README.md` → *Focal planes*.
+
+**Known limitation.** The fabric `annotations` engine still has no z coordinate (an annotation
+renders on every plane), and the DICOM SR round-trip does not carry a plane yet.

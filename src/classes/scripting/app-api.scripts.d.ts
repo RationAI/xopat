@@ -25,6 +25,36 @@ export interface GlobalContextInfo {
         shaders?: Record<string, VisualizationShaderGroupOrLayer>;
     } | null;
 
+    /** True for the viewer this script context's `viewer.*` calls act on (see `setActiveViewer`). */
+    active?: boolean;
+
+    /** True for the pane the user currently has focused. */
+    focused?: boolean;
+
+    /**
+     * The virtual split this viewer shows, or null for an ordinary slide.
+     * - `"overlaid"`: ONE slide cut into `regionCount` regions, all drawn in this viewer, each
+     *   cut shifted/rotated by its `transform` (tissue sections laid side by side for comparison).
+     *   The pane does NOT show the slide as scanned.
+     * - `"sidebyside"`: this viewer shows a single region of the split (`regions[0]`); sibling
+     *   regions are in other viewers.
+     * `region` is the crop as fractions (0..1) of the parent slide; `transform.dx/dy` are viewport
+     * units, `rotation` degrees. `viewer.getMetadata()` dimensions are the parent slide's.
+     * In an overlaid viewer a parent-slide pixel can appear in one region, several or none, so
+     * `viewer.captureRegion` resolves its rectangle through the FIRST region's cut only; to see the
+     * composed pane as the user does, use `viewer.getViewportScreenshot()`.
+     */
+    virtualization?: {
+        mode: "overlaid" | "sidebyside";
+        regionCount: number;
+        regions: Array<{
+            index: number;
+            id: string | null;
+            region: { x: number; y: number; w: number; h: number };
+            transform: { dx: number; dy: number; rotation: number; flip: boolean };
+        }>;
+    } | null;
+
     worldItems?: Array<{
         worldIndex: number;
         kind: "background" | "visualization" | "unknown";

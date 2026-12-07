@@ -19,8 +19,8 @@
  */
 
 import {
-    getInputs, getModes, getOutputs, isContainerized, leafTypeOf,
-    EAD_ANNOTATION_TYPES, type EadAnnotationType, type EadDocument, type EadMode,
+    eadClasses, getInputs, getModes, getOutputs, GLOBAL_ROI_CLASS, isContainerized, leafTypeOf,
+    EAD_ANNOTATION_TYPES, type EadAnnotationType, type EadClass, type EadDocument, type EadMode,
 } from "./ead";
 import { FAILED_JOB_STATUSES, type JobStatus } from "./types";
 
@@ -28,14 +28,35 @@ import { FAILED_JOB_STATUSES, type JobStatus } from "./types";
 export type InputSource =
     /** The open slide. */
     | "wsi"
-    /** One region the user draws. */
+    /** The region the user selected/drew for the run — the primary region input. */
     | "roi"
     /** A collection of regions the user draws — the staged batch. */
     | "roi-collection"
+    /** A further single region, drawn for this input in the input form. */
+    | "region"
     /** Produced by another mode of this same app (postprocessing consumes preprocessing). */
     | "from-job"
+    /** A value the user types: integer, float, bool or string. */
+    | "parameter"
+    /** A class the user picks from the app's class tree; attached to a region. */
+    | "class"
+    /** A pixel map already in the scope, picked by the user. */
+    | "pixelmap"
+    /** A list the user fills in the form: slides, parameters, classes or pixel maps. */
+    | "collection"
     /** Nothing here can supply it. */
     | "unsupported";
+
+/** The element of a `collection` input, described the same way as an input. */
+export interface InputNode {
+    type: string;
+    /** io key this value refers to (`reference: "io.<key>"`). */
+    reference?: string;
+    /** EAD class constraints (`classes: [...]`) — region inputs only. */
+    classes?: string[];
+    /** The element of a collection. */
+    items?: InputNode;
+}
 
 export interface ModeInput {
     /** The io key, e.g. `"my_rectangles"`. */
@@ -45,14 +66,34 @@ export interface ModeInput {
     type: string;
     /** Collection nesting: 0 = the value itself, 1 = inside one collection. */
     depth: number;
+    /** The declaration itself, for the form and the writer. */
+    node?: InputNode;
+    /** io key this input refers to (EAD `reference`). */
+    reference?: string;
+    /** EAD class constraints on a region input. */
+    classes?: string[];
+    /** EAD description, shown under the form control. */
+    description?: string;
     /** For `unsupported`, the i18n key naming why (namespace `empaia-workbench`). */
     reasonKey?: string;
     /** Interpolation for `reasonKey`. */
     reasonArgs?: Record<string, string>;
 }
 
-/** Annotation types the wire models but the drawing tool cannot author as a ROI. */
-const UNDRAWABLE_ANNOTATIONS = new Set(["point", "line", "arrow"]);
+/** Value types the user can type in the form. */
+export const PARAMETER_TYPES = ["integer", "float", "bool", "string"] as const;
+/** Pixel map types a pixel-map input can name. */
+export const PIXELMAP_TYPES = ["continuous_pixelmap", "discrete_pixelmap", "nominal_pixelmap"] as const;
+/** Deepest collection nesting the form builds. */
+export const MAX_COLLECTION_DEPTH = 8;
+
+const isParameterType = (t: string) => (PARAMETER_TYPES as readonly string[]).includes(t);
+const isPixelmapType = (t: string) => (PIXELMAP_TYPES as readonly string[]).includes(t);
+const isRegionType = (t: string) => (EAD_ANNOTATION_TYPES as readonly string[]).includes(t);
+
+/** Inputs whose value the user supplies in the input form (not the slide or the region selection). */
+export const FORM_SOURCES: ReadonlySet<InputSource> =
+    new Set<InputSource>(["region", "parameter", "class", "pixelmap", "collection"]);
 
 /** Every io key any OTHER mode of this app declares as an output. */
 function keysProducedElsewhere(ead: EadDocument, mode: EadMode): Set<string> {
@@ -64,6 +105,41 @@ function keysProducedElsewhere(ead: EadDocument, mode: EadMode): Set<string> {
     return produced;
 }
 
+/**
+ * `reference: "io.<key>"` → `<key>`. A reference into a collection's items
+ * (`io.<key>.items`) pairs element with element across collections — the
+ * multi-slide shape — and is reported separately (`itemReference`).
+ */
+function parseReference(reference: unknown): { key?: string; itemReference?: boolean; invalid?: boolean } {
+    if (reference === undefined || reference === null || reference === "") return {};
+    const match = /^io\.([A-Za-z0-9_]+)((?:\.items)*)$/.exec(String(reference));
+    if (!match) return { invalid: true };
+    return { key: match[1], itemReference: !!match[2] };
+}
+
+/** The declaration as an {@link InputNode}, or undefined when unreadable. */
+function nodeOf(raw: any, depth = 0): InputNode | undefined {
+    if (!raw || typeof raw !== "object" || typeof raw.type !== "string" || !raw.type) return undefined;
+    const node: InputNode = { type: raw.type };
+    const ref = parseReference(raw.reference);
+    if (ref.key) node.reference = ref.key;
+    if (Array.isArray(raw.classes)) node.classes = raw.classes.filter((c: unknown) => typeof c === "string");
+    if (raw.type === "collection" && depth <= MAX_COLLECTION_DEPTH) {
+        const element = Array.isArray(raw.items) ? raw.items[0] : raw.items;
+        const items = nodeOf(element, depth + 1);
+        if (items) node.items = items;
+    }
+    return node;
+}
+
+/** Every item reference in a declaration, for the `itemReference` refusal. */
+function hasItemReference(raw: any, depth = 0): boolean {
+    if (!raw || typeof raw !== "object" || depth > MAX_COLLECTION_DEPTH) return false;
+    if (parseReference(raw.reference).itemReference) return true;
+    const element = Array.isArray(raw.items) ? raw.items[0] : raw.items;
+    return hasItemReference(element, depth + 1);
+}
+
 /** Every input `mode` declares, described. Order follows the EAD. */
 export function resolveModeInputs(ead: EadDocument | undefined, mode: EadMode): ModeInput[] {
     if (!ead) return [];
@@ -73,60 +149,156 @@ export function resolveModeInputs(ead: EadDocument | undefined, mode: EadMode): 
 
     const out: ModeInput[] = [];
     for (const key of getInputs(ead, mode)) {
-        const leaf = leafTypeOf((io as any)[key]);
-        if (!leaf) {
+        const raw = (io as any)[key];
+        const leaf = leafTypeOf(raw);
+        const node = nodeOf(raw);
+        if (!leaf || !node) {
             out.push({
                 key, source: "unsupported", type: "", depth: 0,
                 reasonKey: "ead.blocked.unreadableInput", reasonArgs: { key },
             });
             continue;
         }
-        out.push({ key, ...classify(key, leaf, produced) });
+        const input: ModeInput = {
+            key, node, ...classify(key, leaf, node, produced),
+            ...(node.reference ? { reference: node.reference } : {}),
+            ...(node.classes?.length ? { classes: node.classes } : {}),
+            ...(typeof raw.description === "string" && raw.description ? { description: raw.description } : {}),
+        };
+        // Element-wise references pair the n-th item with the n-th item of another
+        // collection (TA09: thresholds per region per slide). Not a form shape.
+        if (input.source !== "from-job" && input.source !== "unsupported" && hasItemReference(raw)) {
+            Object.assign(input, {
+                source: "unsupported", reasonKey: "ead.blocked.itemReference", reasonArgs: { key },
+            });
+        }
+        out.push(input);
     }
-    return out;
+    return assignRegionRoles(out);
 }
 
 function classify(
     key: string,
     leaf: { type: string; depth: number },
+    node: InputNode,
     produced: Set<string>,
-): Omit<ModeInput, "key"> {
+): Pick<ModeInput, "source" | "type" | "depth" | "reasonKey" | "reasonArgs"> {
     const { type, depth } = leaf;
     const base = { type, depth };
 
     // Provenance beats shape. TA12's `my_cells` is a `collection<polygon>` — the
     // shape of something the user could draw — but the app declares it as an
     // output of its preprocessing mode, so it is a *result being consumed*, not a
-    // region to ask for. Classifying by shape first is how a postprocessing run
-    // would have demanded the pathologist hand-draw the cells preprocessing had
-    // already found.
+    // region to ask for.
     if (produced.has(key)) return { ...base, source: "from-job" };
 
-    if (type === "wsi") {
-        // A slide collection is a multi-slide job: a different shape of run
-        // entirely, not a deeper version of this one.
-        return depth === 0
-            ? { ...base, source: "wsi" }
-            : { ...base, source: "unsupported", reasonKey: "ead.blocked.wsiCollection" };
+    if (depth > MAX_COLLECTION_DEPTH) {
+        return { ...base, source: "unsupported", reasonKey: "ead.blocked.inputType", reasonArgs: { type, key } };
     }
 
-    if ((EAD_ANNOTATION_TYPES as readonly string[]).includes(type)) {
+    if (type === "wsi") {
+        // The open slide, or a list of slides picked in the form. A slide list is
+        // only buildable next to a single slide input (see `modeBlockers`).
+        return depth === 0 ? { ...base, source: "wsi" } : { ...base, source: "collection" };
+    }
+
+    if (isRegionType(type)) {
         if (depth === 0) return { ...base, source: "roi" };
         if (depth === 1) return { ...base, source: "roi-collection" };
         return { ...base, source: "unsupported", reasonKey: "ead.blocked.nestedRoiCollection" };
     }
 
-    if (UNDRAWABLE_ANNOTATIONS.has(type)) {
-        return { ...base, source: "unsupported", reasonKey: "ead.blocked.roiShape", reasonArgs: { type } };
+    if (isParameterType(type) || type === "class" || isPixelmapType(type)) {
+        if (depth > 0) return { ...base, source: "collection" };
+        if (isParameterType(type)) return { ...base, source: "parameter" };
+        if (type === "class") return { ...base, source: "class" };
+        return { ...base, source: "pixelmap" };
     }
 
-    // Everything else — primitives, classes, pixel maps, FHIR documents. Nothing
-    // the user can author, and no other mode produces it (that was checked
-    // first), so nothing here can fill it.
+    // FHIR documents and anything else: nothing the user can author, and no
+    // other mode produces it (that was checked first), so nothing can fill it.
+    void node;
     return {
         ...base, source: "unsupported",
         reasonKey: "ead.blocked.inputType", reasonArgs: { type, key },
     };
+}
+
+/**
+ * The first region input is the PRIMARY one — filled from the region selection
+ * or the staged batch, as before. A further single region input is a form
+ * field the user draws for (`region`), keyed by its io key, so two rectangle
+ * inputs are no longer ambiguous. Region collections all ride the batch, which
+ * routes regions by type — two collections of one type stay ambiguous.
+ */
+function assignRegionRoles(inputs: ModeInput[]): ModeInput[] {
+    let primary = false;
+    for (const input of inputs) {
+        if (input.source !== "roi" && input.source !== "roi-collection") continue;
+        if (!primary) { primary = true; continue; }
+        if (input.source === "roi") input.source = "region";
+    }
+    return inputs;
+}
+
+/**
+ * Reference rules, checked once the whole input list is known: what may refer
+ * to what. A reference to anything outside this mode's inputs is refused — the
+ * writer has nothing to resolve it to.
+ */
+function referenceProblem(node: InputNode, byKey: Map<string, ModeInput>): boolean {
+    const check = (n: InputNode | undefined): boolean => {
+        if (!n) return false;
+        if (n.reference) {
+            const target = byKey.get(n.reference);
+            if (!target || target.source === "unsupported") return true;
+            const targetType = target.node?.type ?? target.type;
+            const region = isRegionType(targetType);
+            if (isParameterType(n.type) && !(targetType === "wsi" || targetType === "collection" || region)) return true;
+            if (isPixelmapType(n.type) && targetType !== "wsi") return true;
+            if (n.type === "collection" && !(targetType === "wsi" || region)) return true;
+            if (isRegionType(n.type) && targetType !== "wsi") return true;
+            if (n.type === "class" && !region) return true;
+        } else if (n.type === "class") {
+            // A class labels something. Without a reference it labels nothing.
+            return true;
+        }
+        return check(n.items);
+    };
+    return check(node);
+}
+
+/**
+ * The order inputs must be WRITTEN in: everything an input refers to before it
+ * (a parameter's `reference_id` is the id of what it refers to). Undefined when
+ * the references form a cycle.
+ */
+export function inputOrder(inputs: ModeInput[]): ModeInput[] | undefined {
+    const byKey = new Map(inputs.map(i => [i.key, i]));
+    const deps = (n: InputNode | undefined): string[] =>
+        n ? [n.reference, ...deps(n.items)].filter((k): k is string => !!k) : [];
+    const order: ModeInput[] = [];
+    const visiting = new Set<string>(), visited = new Set<string>();
+    const visit = (key: string): boolean => {
+        if (visited.has(key)) return true;
+        if (visiting.has(key)) return false;
+        const input = byKey.get(key);
+        if (!input) return true;
+        visiting.add(key);
+        for (const dep of deps(input.node)) if (!visit(dep)) return false;
+        visiting.delete(key);
+        visited.add(key);
+        order.push(input);
+        return true;
+    };
+    for (const input of inputs) if (!visit(input.key)) return undefined;
+    return order;
+}
+
+/** Inputs the user fills in the input form, in write order. */
+export function formInputs(ead: EadDocument | undefined, mode: EadMode): ModeInput[] {
+    const inputs = resolveModeInputs(ead, mode);
+    return (inputOrder(inputs) ?? inputs).filter(i => FORM_SOURCES.has(i.source));
 }
 
 // ── derived questions ───────────────────────────────────────────────────────
@@ -301,8 +473,7 @@ export function modeBlockers(
     if (mode === "preprocessing") add("ead.blocked.platformRun");
 
     // `containerized: false` means the app computes this step inside its own UI
-    // and posts the result back. This module writes no primitives, collections
-    // or pixel maps, by design.
+    // and posts the result back as the job's outputs. There is no such UI here.
     if (mode === "postprocessing" && !isContainerized(ead, mode)) {
         add("ead.blocked.nonContainerized");
     }
@@ -317,17 +488,57 @@ export function modeBlockers(
     // describes our own refusal back to the user.
     if (!inputs.some(i => i.type === "wsi")) add("ead.blocked.noWsi");
 
+    // A slide list is fine NEXT TO the open slide; a job whose only slide input
+    // is a list belongs to no slide, and this viewer lists jobs per slide.
+    const hasSlide = inputs.some(i => i.source === "wsi");
+    if (!hasSlide && inputs.some(i => i.type === "wsi" && i.source === "collection")) {
+        add("ead.blocked.wsiCollection");
+    }
+
+    // The primary region decides the run shape: one region per job, or a staged
+    // batch. A single primary next to a region collection has no batch to put
+    // the collection in.
     const rois = inputs.filter(i => i.source === "roi" || i.source === "roi-collection");
-    if (rois.some(i => i.source === "roi") && rois.some(i => i.source === "roi-collection")) {
+    if (rois[0]?.source === "roi" && rois.some(i => i.source === "roi-collection")) {
         add("ead.blocked.singleAndMulti");
     }
-    const atDepth = (depth: number) => rois.filter(i => i.depth === depth).map(i => i.type);
-    for (const depth of [0, 1]) {
-        const types = atDepth(depth);
-        if (new Set(types).size !== types.length) add("ead.blocked.sameInputTypes");
+    // The batch routes a region by its type; two collections of one type are
+    // ambiguous. Single regions are keyed by io key (the form), so they are not.
+    const collectionTypes = rois.filter(i => i.source === "roi-collection").map(i => i.type);
+    if (new Set(collectionTypes).size !== collectionTypes.length) add("ead.blocked.sameInputTypes");
+
+    // References: what may refer to what, and no cycles.
+    const byKey = new Map(inputs.map(i => [i.key, i]));
+    for (const input of inputs) {
+        if (input.source === "unsupported" || input.source === "from-job" || !input.node) continue;
+        if (referenceProblem(input.node, byKey)) add("ead.blocked.reference", { key: input.key });
+    }
+    if (!inputOrder(inputs)) add("ead.blocked.cyclicReference");
+
+    // A region input constrained to classes the app does not declare could
+    // never be satisfied.
+    for (const input of inputs) {
+        if (!input.classes?.length) continue;
+        if (!classOptions(ead, input.classes).length) add("ead.blocked.unknownClasses", { key: input.key });
     }
 
     return blockers;
+}
+
+/**
+ * Classes a region input accepts: each EAD constraint matches the class itself
+ * and everything under it (`…tumor` accepts `…tumor.grade1`).
+ */
+export function classOptions(ead: EadDocument | undefined, constraints?: string[]): EadClass[] {
+    const all = [{ value: GLOBAL_ROI_CLASS, name: "" }, ...eadClasses(ead)];
+    if (!constraints?.length) return [];
+    const seen = new Map<string, EadClass>();
+    for (const c of constraints) {
+        for (const option of all) {
+            if (option.value === c || option.value.startsWith(`${c}.`)) seen.set(option.value, option);
+        }
+    }
+    return [...seen.values()];
 }
 
 /**

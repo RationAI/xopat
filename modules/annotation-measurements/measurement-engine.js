@@ -232,6 +232,7 @@
             const downscale = this._chooseDownscale(viewer, bbox, targetMpp);
 
             const sample = await NS.sampler.sampleRegion(viewer, bbox, {
+                space: this._space(),
                 downscale,
                 source: cfg?.source || 'background-raw',
                 maxPixels: DEFAULT_MAX_PIXELS,
@@ -603,7 +604,22 @@
             return out;
         }
 
+        /**
+         * What annotation coordinates are in. The gl-backed `OSDAnnotations` shim hands
+         * out annotations-gl's objects, in the slide's GLOBAL pixels; the fabric engine
+         * draws in the referenced image's own.
+         */
+        _space() {
+            return global.OSDAnnotations?.isLegacyShim ? 'global' : 'reference';
+        }
+
         _isVisibleInViewer(viewer, o) {
+            if (this._space() === 'global') {
+                const r = o.getBoundingRect?.(true, true);
+                const v = viewer?.regionFrames?.viewportBounds?.();
+                if (!r || !v) return true;
+                return !(r.left + r.width < v.x || r.top + r.height < v.y || r.left > v.x + v.width || r.top > v.y + v.height);
+            }
             const vp = viewer?.viewport;
             const image = viewer?.scalebar?.getReferencedTiledImage?.() || viewer?.world?.getItemAt?.(0);
             if (!vp || !image) return true;

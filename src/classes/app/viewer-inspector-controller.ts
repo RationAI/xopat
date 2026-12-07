@@ -39,6 +39,8 @@ export class ViewerInspectorController {
         // viewport-segmentation offscreen pass).
         window.UTILITIES.getBackgroundShaderSplitIndex = (viewer: OpenSeadragon.Viewer) =>
             this.getBackgroundShaderSplitIndex(viewer);
+        window.UTILITIES.getBackgroundShaderIds = (viewer: OpenSeadragon.Viewer) =>
+            this.getBackgroundShaderIds(viewer);
 
         window.UTILITIES.toggleVisualizationInspector = (enabled?: boolean) => {
             const next = enabled === undefined
@@ -46,7 +48,6 @@ export class ViewerInspectorController {
                 : !!enabled;
 
             this.appContext.setOption("visualizationInspectorEnabled", next);
-            this.appContext.setDirty();
             this.refreshVisualizationInspector();
             UTILITIES.syncSessionToUrl(false);
             return next;
@@ -59,7 +60,6 @@ export class ViewerInspectorController {
             );
 
             this.appContext.setOption("visualizationInspectorRadiusPx", next);
-            this.appContext.setDirty();
             this.refreshVisualizationInspector();
             UTILITIES.syncSessionToUrl(false);
             return next;
@@ -75,7 +75,6 @@ export class ViewerInspectorController {
                 : "reveal-inside";
 
             this.appContext.setOption("visualizationInspectorMode", next);
-            this.appContext.setDirty();
             this.refreshVisualizationInspector();
             UTILITIES.syncSessionToUrl(false);
             return next;
@@ -87,7 +86,6 @@ export class ViewerInspectorController {
                 : !!enabled;
 
             this.appContext.setOption("valueInspectorEnabled", next);
-            this.appContext.setDirty();
             this.refreshValueInspector();
             UTILITIES.syncSessionToUrl(false);
             return next;
@@ -323,6 +321,25 @@ export class ViewerInspectorController {
      */
     getBackgroundShaderSplitIndex(viewer: OpenSeadragon.Viewer): number {
         return this.getViewerInspectorShaderSplitIndex(viewer);
+    }
+
+    /**
+     * Renderer ids (as `getShaderLayerOrder()` reports them) of the viewer's
+     * BACKGROUND layers, in render order. Unlike the split index this holds for
+     * an OVERLAID virtual split, whose per-region stacks interleave background
+     * and visualization layers: the open pipeline records the background ids
+     * as it assembles them (`viewer.__backgroundShaderIds`). Falls back to the
+     * positional split for a renderer the pipeline did not configure.
+     * Exposed as `UTILITIES.getBackgroundShaderIds`.
+     */
+    getBackgroundShaderIds(viewer: OpenSeadragon.Viewer): string[] {
+        const renderer = (viewer as any)?.drawer?.renderer;
+        const order: string[] = Array.isArray(renderer?.getShaderLayerOrder?.()) ? renderer.getShaderLayerOrder() : [];
+        const recorded = (viewer as any)?.__backgroundShaderIds;
+        if (recorded instanceof Set) {
+            return order.filter(id => recorded.has(id));
+        }
+        return order.slice(0, Math.max(0, this.getViewerInspectorShaderSplitIndex(viewer)));
     }
 
     private getViewerInspectorShaderSplitIndex(viewer: OpenSeadragon.Viewer): number {

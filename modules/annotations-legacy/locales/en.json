@@ -1,0 +1,10 @@
+{
+  "meta": {
+    "name": "Annotations — legacy API",
+    "description": "Lets plugins written for the former fabric annotation engine (OSDAnnotations) run on the WebGL annotation engine."
+  },
+  "errors": {
+    "noPreset": "Choose an annotation class first."
+  },
+  "modes": {}
+}

@@ -4,6 +4,8 @@
 /modules/*
 !/modules/annotation-measurements
 !/modules/annotations
+!/modules/annotations-gl
+!/modules/annotations-legacy
 !/modules/basic-auth
 !/modules/chat
 !/modules/demo-vector-layers
@@ -32,6 +34,7 @@
 !/modules/user-actions
 !/modules/vega
 !/modules/vega-secure
+!/modules/telemetry
 !/modules/vercel-ai-chat-sdk
 !/modules/webgl
 !/modules/webtiff
@@ -41,6 +44,7 @@
 
 /plugins/*
 !/plugins/annotations
+!/plugins/annotations-gl
 !/plugins/analyze-dev
 !/plugins/chat-anthropic
 !/plugins/chat-openai-compatible
@@ -78,7 +82,8 @@ Thumbs.db
 /openseadragon/
 /openseadragon-new/
 node_modules/
-/build/
+build/
+build/**
 /coverage/
 # Deployment configuration. `/env/*` rather than `/env/`: excluding the
 # directory itself means git never reconsiders anything inside it, so the
@@ -91,6 +96,9 @@ node_modules/
 !/env/parts/
 dist
 tmp
+# Workspace builds by default, some can be explicitly added if the worspace file is not a build
+index.workspace.js
+index.workspace.js.map
 
 # Vendored decoder payloads. The bare `dist` rule above matches at any depth and
 # wins over the module allowlist at the top of this file (last match wins), so

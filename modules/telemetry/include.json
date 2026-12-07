@@ -1,0 +1,29 @@
+{
+    "id": "telemetry",
+    "name": "%meta.name%",
+    "description": "%meta.description%",
+    "longDescription": "%meta.longDescription%",
+    "author": "RationAI",
+    "version": "1.0.0",
+    "stability": "experimental",
+    "categories": ["Monitoring"],
+    "keywords": ["telemetry", "monitoring", "metrics", "usage", "opentelemetry", "otlp"],
+    "icon": "ph-pulse",
+    "includes": [
+        "telemetry-core.js",
+        "telemetry.js"
+    ],
+    "requires": [],
+    "sampleRate": 1,
+    "flushIntervalMs": 60000,
+    "maxSeries": 256,
+    "maxDistinctErrors": 200,
+    "allowUserOptOut": true,
+    "collect": {
+        "tiles": true,
+        "failures": true,
+        "perf": true,
+        "usage": true,
+        "longTasks": false
+    }
+}

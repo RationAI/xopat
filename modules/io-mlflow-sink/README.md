@@ -186,7 +186,8 @@ rather than piling up behind a destination that will not answer. See
 [`src/IO_PIPELINE.md`](../../src/IO_PIPELINE.md) → *Per-sink on/off*.
 
 Two things this does **not** change: the trusted-only keys (`proxy`, `baseURL`,
-`auth`, `experimentAllow`, `artifactPathPrefix`, `sessionTarget`) remain
+`auth`, `experimentAllow`, `artifactPathPrefix`, `sessionTarget`,
+`allowUnsafeTargetPlaceholders`) remain
 ENV/include.json-only either way — a session can refuse the destination, and
 picks an experiment/run only where the operator opted in (§2b-ter), never an
 endpoint; and the module itself still loads or not by
@@ -275,6 +276,41 @@ can still choose one.
   because they are empty on bundle dispatches. The **resolved** name is what
   `experimentAllow` / `runAllow` judge. A name, or any token in it, that
   resolves to nothing refuses with `W_MLFLOW_NO_TARGET`.
+
+> **⚠ Potentially unsafe: `allowUnsafeTargetPlaceholders`.** An operator may widen
+> that token set with trusted config, e.g.
+> `ENV.client.io.sinkOverrides.mlflow.allowUnsafeTargetPlaceholders: ["slideName"]`.
+> Only `slideName`, `resourceName`, `itemId` and `ext` can be added (anything
+> else, or a value that is not an array, is ignored with a warning on the
+> `module.io-mlflow-sink` log channel). `direction` is not offered: it resolves
+> differently on writes (`export`/`create`/`update`) and reads (`import`/`read`),
+> so a target using it would read from a different place than it wrote. The exclusions above exist
+> for a reason, and this key switches them off:
+>
+> - `slideName` lets **anyone who can supply a session** — the embedding app, URL
+>   parameters, an imported peer session, an assistant script via `setTarget()` —
+>   publish the raw slide file name, which may carry a case or patient number,
+>   into experiment, run and artifact names on the tracking server, where every
+>   reader of that experiment sees it. It also collides when two folders hold the
+>   same file name. Enable it only when every such party is trusted with that
+>   data **and** the tracking server is cleared to hold it; prefer `{slideHash}`.
+> - `resourceName` / `itemId` are empty on bundle dispatches; such a dispatch then
+>   refuses with `W_MLFLOW_NO_TARGET` instead of merging records.
+>
+> Values are still sanitized to `[A-Za-z0-9._-]` and the resolved name is still
+> judged by the allowlists. When a target is set (session params or
+> `setTarget()`) only its syntax is checked, against every opt-in name. Whether
+> an opt-in token is honoured is decided per dispatch, against that dispatch's
+> own (per-binding) config. A dispatch whose config lacks the opt-in refuses the
+> target with `W_MLFLOW_NO_TARGET`. So the opt-in can be set at deployment level
+> (`sinkOverrides.mlflow`) or on one binding only.
+>
+> **A binding inherits the deployment's opt-in.** Omitting
+> `allowUnsafeTargetPlaceholders` on a binding, or setting it to `null` (stripped
+> before the merge, like every `null` placeholder), keeps the deployment value.
+> To remove the opt-in for one binding and refuse such targets there, set
+> `allowUnsafeTargetPlaceholders: []` on that binding explicitly. Like
+> `sessionTarget`, the key is never read from a session.
 
 | Layout you want | `params.ioSinks.mlflow.target` |
 |-----------------|--------------------------------|
@@ -379,6 +415,7 @@ user just picked.
 | `artifacts`          | no       | admin override | unset (no artifacts)   |
 | `sessionTarget`      | no       | admin override | unset (session target ignored) |
 | `strictSessionTarget`| no       | admin override | `false` (run / artifact free inside an allowed experiment) |
+| `allowUnsafeTargetPlaceholders` | no | admin override | unset (safe token set only; **unsafe** opt-in, see §2b-ter) |
 
 ¹ At least one of `proxy` / `baseURL` must resolve, or the sink declines. If it
 is the only sink bound, that decline now surfaces as a "nothing stored" refusal

@@ -18,7 +18,7 @@ export const V3_MODES = ["standalone", "preprocessing", "postprocessing"] as con
 export type EadMode = typeof V3_MODES[number];
 
 /** ROI shapes an app may take as input. Same list the reference UI supports. */
-export const EAD_ANNOTATION_TYPES = ["rectangle", "polygon", "circle"] as const;
+export const EAD_ANNOTATION_TYPES = ["rectangle", "polygon", "circle", "point", "line", "arrow"] as const;
 export type EadAnnotationType = typeof EAD_ANNOTATION_TYPES[number];
 
 
@@ -167,8 +167,63 @@ export const ROI_TYPE_TO_FACTORY: Record<EadAnnotationType, string> = {
     rectangle: "rect",
     polygon: "polygon",
     circle: "ellipse",
+    point: "point",
+    line: "line",
+    arrow: "arrow",
 };
 
 export function factoryForRoiType(type: EadAnnotationType): string {
     return ROI_TYPE_TO_FACTORY[type] ?? "rect";
+}
+
+// ── classes ─────────────────────────────────────────────────────────────────
+
+/** The global class the workbench attaches to every `is_roi` annotation. */
+export const GLOBAL_ROI_CLASS = "org.empaia.global.v1.classes.roi";
+
+/** One leaf of the EAD `classes` tree, with its fully qualified value. */
+export interface EadClass { value: string; name: string; description?: string }
+
+/**
+ * Every class the EAD declares, flattened to qualified values
+ * (`<namespace>.classes.<path>`). A node with a `name` is a leaf; anything else
+ * is a group whose children carry the path on.
+ */
+export function eadClasses(ead: EadDocument | undefined): EadClass[] {
+    const out: EadClass[] = [];
+    if (!ead?.namespace || !ead.classes || typeof ead.classes !== "object") return out;
+    const visit = (node: any, path: string, depth: number) => {
+        if (depth > 16) return;
+        for (const [key, child] of Object.entries(node ?? {})) {
+            if (!child || typeof child !== "object") continue;
+            const value = `${path}.${key}`;
+            if (typeof (child as any).name === "string") {
+                out.push({ value, name: (child as any).name, description: (child as any).description });
+            } else {
+                visit(child, value, depth + 1);
+            }
+        }
+    };
+    visit(ead.classes, `${ead.namespace}.classes`, 0);
+    return out;
+}
+
+/**
+ * The name to SHOW for a class value: what the EAD (or `known`, e.g. the
+ * server's class namespaces) calls it, else the last path segment made
+ * readable (`tumorCell` → "Tumor cell"). Never the raw dotted value — that is
+ * an identifier, not a label.
+ */
+export function classLabel(
+    ead: EadDocument | undefined, value: unknown, known?: ReadonlyMap<string, string>,
+): string {
+    const v = String(value ?? "");
+    if (!v) return "";
+    const named = known?.get(v) ?? eadClasses(ead).find(c => c.value === v)?.name;
+    if (named) return named;
+    const words = (v.split(".").pop() ?? v)
+        .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+        .replace(/[_-]+/g, " ")
+        .toLowerCase();
+    return words.replace(/^./, c => c.toUpperCase());
 }

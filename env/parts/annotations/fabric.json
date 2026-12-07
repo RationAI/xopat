@@ -1,0 +1,26 @@
+{
+  "$meta": {
+    "description": "The annotations plugin (fabric engine) loaded at startup, with annotation measurements",
+    "dimension": "annotations"
+  },
+  /**
+   * Which annotation engine a deployment runs is one question, so `fabric` and
+   * `annotations/gl` share the `annotations` dimension: naming both is a
+   * conflict, and naming one directly replaces a preset's choice.
+   *
+   * `annotation-measurements` already rides in on `gui_annotations`
+   * (`include.json` → `modules`); it is spelled out because `enabled` is the
+   * whitelist opt-in — under `flags/whitelist-plugins` an unlisted module is
+   * dropped, dependency or not. Its runtime knobs are user preferences
+   * (`getOption`, AGENTS.md §7) and deliberately not pinned here.
+   *
+   * Extras that stack on this: `annotations/quickdraw-keys`,
+   * `annotations/comments-global`, `pathology/foundation`, `tools/sam-segment`.
+   */
+  "plugins": {
+    "gui_annotations": { "enabled": true, "permaLoad": true }
+  },
+  "modules": {
+    "annotation-measurements": { "enabled": true, "permaLoad": true }
+  }
+}

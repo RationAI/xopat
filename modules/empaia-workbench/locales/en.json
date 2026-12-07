@@ -10,7 +10,8 @@
         "handshakeTimeout": "The EMPAIA Workbench client did not send a scope, token and backend URL in time.",
         "tokenUnrecoverable": "The EMPAIA Workbench stopped issuing access tokens for this app, so this session can no longer reach the workbench. Close the app and open it again from the Workbench to continue.",
         "batchNotReady": "There is no staged run for this slide.",
-        "modeNotRunnable": "This analysis cannot be started from here."
+        "modeNotRunnable": "This analysis cannot be started from here.",
+        "engineMissing": "Annotations are not linked to the workbench: it needs the WebGL annotation engine, which this deployment does not run."
     },
     "io": {
         "notReady": "The EMPAIA workbench session is not ready — changes were not sent.",
@@ -27,7 +28,11 @@
     },
     "roi": {
         "presetName": "Region of interest",
-        "presetNameApp": "{{app}} ROI"
+        "lockedByAnalysis": "Used as the input of an analysis — the workbench keeps it unchanged.",
+        "presetNameApp": "{{app}} ROI",
+        "stateProcessing": "{{app}}: running",
+        "stateProgress": "{{app}}: {{percent}} %",
+        "stateFailed": "{{app}}: failed ({{id}})"
     },
     "presets": {
         "classMetaName": "EMPAIA class",
@@ -68,7 +73,6 @@
             "nonContainerized": "This app performs this step inside its own interface, so it cannot be started from this viewer.",
             "wsiCollection": "This app analyses several slides in one run, which this viewer cannot do.",
             "nestedRoiCollection": "This app groups its regions of interest into nested collections, which this viewer cannot build.",
-            "roiShape": "This app asks for a region shape this viewer cannot draw ({{type}}).",
             "inputType": "This app needs a \"{{type}}\" input ({{key}}) that this viewer cannot supply.",
             "unreadableInput": "The app declares an input ({{key}}) this viewer cannot read.",
             "noWsi": "This app declares no slide input for this step.",
@@ -78,7 +82,11 @@
             "noSourceJobPlatform": "This step is built on the results of the {{mode}} analysis, which the workbench starts by itself when the examination opens. None has run on this slide yet.",
             "noSourceJobRun": "Run the {{mode}} analysis on this slide first — this step is built on its results.",
             "sourceJobPending": "The {{mode}} analysis this step is built on is {{status}}. This step can be started once it has finished.",
-            "sourceJobFailed": "The {{mode}} analysis this step is built on {{status}}, so there are no results to build on. Open the analyses window for its messages."
+            "sourceJobFailed": "The {{mode}} analysis this step is built on {{status}}, so there are no results to build on. Open the analyses window for its messages.",
+            "itemReference": "This app pairs the items of one list with the items of another ({{key}}), which this viewer cannot build.",
+            "reference": "This app declares an input ({{key}}) that refers to something this viewer cannot provide for it.",
+            "cyclicReference": "This app's inputs refer to each other in a circle.",
+            "unknownClasses": "This app restricts the region {{key}} to classes it does not declare."
         },
         "mode": {
             "standalone": "standalone",
@@ -96,6 +104,26 @@
             "TIMEOUT": "timed out",
             "ERROR": "ended in an error",
             "INCOMPLETE": "ended incomplete"
+        }
+    },
+    "jobs": {
+        "pollFailed": "The analyses list stopped updating because the workbench did not answer. Any action starts it again."
+    },
+    "input": {
+        "validation": {
+            "collection": "Not a list.",
+            "emptyCollection": "Add at least one item.",
+            "boolean": "Choose yes or no.",
+            "string": "Enter a text.",
+            "tooLong": "At most {{max}} characters.",
+            "finiteNumber": "Enter a number.",
+            "integer": "Enter a whole number.",
+            "slide": "Choose a slide.",
+            "class": "Choose a class.",
+            "pixelmap": "Choose a map.",
+            "region": "Draw the region.",
+            "regionClass": "Choose the class of the region.",
+            "unsupported": "This input cannot be filled here."
         }
     }
 }

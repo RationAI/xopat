@@ -63,12 +63,12 @@ test("TA10 — differently named keys resolve by type, not by name", () => {
 
 // ── the apps that were silently broken ──────────────────────────────────────
 
-test("TA09 — a slide collection is refused, and refused by name", () => {
+test("TA09 — a multi-slide job is refused, and refused by name", () => {
     const inputs = resolveModeInputs(ead("ta09"), "standalone");
     expect(sources("ta09", "standalone")).toEqual({
-        my_wsis: "unsupported",        // collection of wsi — a multi-slide job
+        my_wsis: "collection",         // a slide list the form could fill…
         my_rectangles: "unsupported",  // collection of collection of rectangle
-        my_thresholds: "unsupported",  // float input nothing here can supply
+        my_thresholds: "unsupported",  // floats paired item-by-item with the regions
     });
 
     // The depth is the whole point: it used to be computed and thrown away, so
@@ -79,9 +79,10 @@ test("TA09 — a slide collection is refused, and refused by name", () => {
     expect(wsiInputKey(ead("ta09"), "standalone")).toBe(undefined);
 
     const keys = blockerKeys("ta09", "standalone");
+    // …but with no single slide next to it, the job would belong to no slide.
     expect(keys).toContain("ead.blocked.wsiCollection");
     expect(keys).toContain("ead.blocked.nestedRoiCollection");
-    expect(keys).toContain("ead.blocked.inputType");
+    expect(keys).toContain("ead.blocked.itemReference");
     // The app DOES name a slide, it just names too many. Adding "declares no
     // slide input" on top would be describing our own refusal back at the user.
     expect(keys).not.toContain("ead.blocked.noWsi");
@@ -155,7 +156,7 @@ test("mixing a single region with a region collection is refused", () => {
         .toContain("ead.blocked.singleAndMulti");
 });
 
-test("two region inputs of the same type at the same depth are refused", () => {
+test("two single regions of one type are told apart by io key — the second is a form field", () => {
     const twice = {
         io: {
             w: { type: "wsi" },
@@ -164,18 +165,36 @@ test("two region inputs of the same type at the same depth are refused", () => {
         },
         modes: { standalone: { inputs: ["w", "a", "b"], outputs: [] } },
     };
-    expect(modeBlockers(twice, "standalone").map(b => b.key))
-        .toContain("ead.blocked.sameInputTypes");
+    expect(Object.fromEntries(resolveModeInputs(twice, "standalone").map(i => [i.key, i.source])))
+        .toEqual({ w: "wsi", a: "roi", b: "region" });
+    expect(modeBlockers(twice, "standalone")).toEqual([]);
 });
 
-test("an annotation type the drawing tool cannot author is named as such", () => {
-    const points = {
-        io: { w: { type: "wsi" }, p: { type: "point", reference: "io.w" } },
-        modes: { standalone: { inputs: ["w", "p"], outputs: [] } },
+test("two region COLLECTIONS of one type stay ambiguous — the batch routes by type", () => {
+    const twice = {
+        io: {
+            w: { type: "wsi" },
+            a: { type: "collection", items: { type: "rectangle", reference: "io.w" } },
+            b: { type: "collection", items: { type: "rectangle", reference: "io.w" } },
+        },
+        modes: { standalone: { inputs: ["w", "a", "b"], outputs: [] } },
     };
-    const blockers = modeBlockers(points, "standalone");
-    expect(blockers.map(b => b.key)).toContain("ead.blocked.roiShape");
-    expect(blockers.find(b => b.key === "ead.blocked.roiShape").args).toMatchObject({ type: "point" });
+    expect(modeBlockers(twice, "standalone").map(b => b.key)).toContain("ead.blocked.sameInputTypes");
+});
+
+test("point, line and arrow regions are drawable now", () => {
+    const shapes = {
+        io: {
+            w: { type: "wsi" },
+            p: { type: "point", reference: "io.w" },
+            l: { type: "line", reference: "io.w" },
+            a: { type: "arrow", reference: "io.w" },
+        },
+        modes: { standalone: { inputs: ["w", "p", "l", "a"], outputs: [] } },
+    };
+    expect(Object.fromEntries(resolveModeInputs(shapes, "standalone").map(i => [i.key, i.source])))
+        .toEqual({ w: "wsi", p: "roi", l: "region", a: "region" });
+    expect(modeBlockers(shapes, "standalone")).toEqual([]);
 });
 
 test("an app declaring no slide at all says so", () => {

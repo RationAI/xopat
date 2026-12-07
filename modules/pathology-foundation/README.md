@@ -308,8 +308,8 @@ agent toward concrete jobs instead of guessing. Select the viewer first (`applic
 Consent is requested **only when the resolved driver is remote** (a snapshot would leave the viewer); the
 built-in tissue jobs run silently.
 
-The namespace exists only when this module is part of the deployment (`npm run up -- <chat fragment>
-demo/annotations-pathology`). Without it an assistant still has the core off-screen look
+The namespace exists only when this module is part of the deployment (`npm run up -- default <chat fragment>
+pathology/foundation`). Without it an assistant still has the core off-screen look
 (`viewer.captureRegion`), but none of the survey, checklist or evidence machinery below.
 
 ```ts

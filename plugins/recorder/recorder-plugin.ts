@@ -29,6 +29,10 @@ class RecorderPlugin extends XOpatPlugin{
     private captureAnnotations=true;
     private smoothPath=false;
     private annotations:AnnModule|null=null;
+    /** The WebGL annotation engine, when it is this deployment's engine (see `_glEngine`). */
+    private gl:any=null;
+    /** WebGL engine: step id → viewer layer → ids of the annotations shown in that step. */
+    private glRefs:Map<string,Map<any,Set<number>>>=new Map();
     /** Active navigation-recording sessions, one per armed viewer (synchronized). */
     private navSessions:Map<UniqueViewerId,NavSession>=new Map();
     private _navRafId=0;
@@ -964,8 +968,69 @@ class RecorderPlugin extends XOpatPlugin{
     private _removeAnnotationRef(annotation:AnnObj,stepId?:string):boolean{if(!annotation.presenterSids) return false; for(const id of (stepId?[stepId]:annotation.presenterSids)) this._arrRemove(this.annotationRefs[id],annotation); return true;}
     private _arrRemove<T>(array:T[]|undefined,item:T):void{if(!array) return; const i=array.indexOf(item); if(i>-1) array.splice(i,1);}
 
+    // ---------------------------------------------------------------- WebGL annotation engine
+    // A step's annotations are those visible when it was captured; each carries the
+    // step ids in its `presenterSids` property (declared with `registerProps`, so it
+    // is persisted with the annotation and read back from files stored before).
+    // Playing a step shows its annotations and hides the previous step's, as the
+    // `recorder` visibility owner — other owners (filters, hidden classes) still apply.
+
+    /** The WebGL engine (`annotations`; `annotations-gl` before the engine rename), when active. */
+    private _glEngine():any{
+        const w=window as any;
+        return ["annotations","annotations-gl"].map(id=>w.singletonModule?.(id))
+            .find(m=>m&&typeof m.layerFor==="function"&&m.active!==false)||null;
+    }
+    private _glSids(layer:any,id:number):string[]{const s=layer.get(id)?.props?.presenterSids; return Array.isArray(s)?s.filter((x:unknown)=>typeof x==="string"):[];}
+    private _glAddRef(layer:any,id:number,stepId:string):void{
+        let byLayer=this.glRefs.get(stepId); if(!byLayer) this.glRefs.set(stepId,byLayer=new Map());
+        let ids=byLayer.get(layer); if(!ids) byLayer.set(layer,ids=new Set()); ids.add(id);
+    }
+    private _glDropRef(layer:any,id:number):void{for(const byLayer of this.glRefs.values()) byLayer.get(layer)?.delete(id);}
+    private _glIndex(layer:any,ids:number[]):void{for(const id of ids) for(const sid of this._glSids(layer,id)) this._glAddRef(layer,id,sid);}
+    private _glBind():void{
+        this.glRefs.clear();
+        for(const layer of this.gl.layers()) this._glIndex(layer,layer.idsWithProp("presenterSids"));
+    }
+    private _glSetSids(layer:any,ids:number[],fn:(sids:string[])=>string[]):void{
+        // Bookkeeping of the recording, not an edit: `setProps` skips undo, guards (a lock
+        // does not stop a step from showing it) and the CRUD mirror to a bound destination.
+        // Only annotations whose step list changes are written, grouped by the new list.
+        const byValue=new Map<string,number[]>();
+        for(const id of ids){
+            const cur=this._glSids(layer,id), next=fn(cur);
+            if(next.length===cur.length&&next.every((s,i)=>s===cur[i])) continue;
+            const key=JSON.stringify(next); let group=byValue.get(key); if(!group) byValue.set(key,group=[]); group.push(id);
+        }
+        for(const [key,group] of byValue){const next=JSON.parse(key); layer.setProps(group,{presenterSids:next.length?next:null});}
+    }
+    private _glShowStep(stepId:string|undefined,visible:boolean):void{
+        if(!stepId) return;
+        for(const [layer,ids] of this.glRefs.get(stepId)??[]) { if(visible) layer.show(Array.from(ids),"recorder"); else layer.hide(Array.from(ids),"recorder"); }
+    }
+    private _initGLAnnotations():boolean{
+        const gl=this._glEngine(); if(!gl) return false;
+        if(this.gl===gl) return true;
+        this.gl=gl;
+        try{gl.registerProps("recorder",{presenterSids:"json"});}catch(error){APPLICATION_CONTEXT.log("plugin.recorder").warn("presenterSids could not be declared.",error);}
+        this._glBind();
+        gl.addHandler("annotation-create",(e:any)=>{if(e.ids) this._glIndex(e.layer,e.ids); else this._glBind();});
+        gl.addHandler("annotation-delete",(e:any)=>{if(e.ids) for(const id of e.ids) this._glDropRef(e.layer,id); else this._glBind();});
+        gl.addHandler("import",()=>this._glBind());
+        gl.addHandler("viewer-detached",()=>this._glBind());
+        return true;
+    }
+
     private _captureAnnotationsForStep(viewerId:UniqueViewerId,stepId:string):void{
         if(!this.captureAnnotations) return;
+        if(this.gl){
+            const layer=this.gl.layerFor(VIEWER_MANAGER.getViewer(viewerId));
+            if(!layer) return;
+            const ids=Array.from(layer.idsOf() as Uint32Array).filter(id=>layer.isShown(id));
+            for(const id of ids) this._glAddRef(layer,id,stepId);
+            this._glSetSids(layer,ids,sids=>sids.includes(stepId)?sids:[...sids,stepId]);
+            return;
+        }
         const viewer=VIEWER_MANAGER.getViewer(viewerId) as OpenSeadragon.Viewer|undefined;
         const canvas=this._getAnnotationsCanvas(viewer);
         if(!canvas) return;
@@ -985,7 +1050,10 @@ class RecorderPlugin extends XOpatPlugin{
 
     private _handleInitAnnotationsModule():void{
         try{
-            const ctor=(window as Window&{OSDAnnotations?:{instance():AnnModule}}).OSDAnnotations; if(!ctor||this.annotations) return;
+            if(this._initGLAnnotations()) return;
+            // The deprecated fabric engine, when it is the deployment's engine.
+            const ctor=(window as Window&{OSDAnnotations?:{engine?:string;instance():AnnModule}}).OSDAnnotations;
+            if(!ctor||ctor.engine!=="fabric"||this.annotations) return;
             this.annotations=ctor.instance(); this.annotations.forceExportsProp="presenterSids";
             if(!this._bindAnnotations()){let retries=6; const retry=()=>{if(this._bindAnnotations()||--retries<=0) return; window.setTimeout(retry,150);}; window.setTimeout(retry,150);}
             const add=(o:AnnObj)=>o.presenterSids?.forEach(id=>this._recordAnnotationRef(o,id));
@@ -1031,6 +1099,7 @@ class RecorderPlugin extends XOpatPlugin{
                 this.measureAbsoluteOffset=currentNode.getBoundingClientRect().left-this.track.getBoundingClientRect().left-7+this.track.scrollLeft;
                 if(this.measureNode) this.measureNode.style.left=`${this.measureAbsoluteOffset}px`;
             }
+            if(this.gl){this._glShowStep(e.prevStep?.id,false); this._glShowStep(e.step.id,true); return;}
             let updates=false; const changed:AnnObj[]=[];
             if(e.prevStep){const prev=this.annotationRefs[e.prevStep.id]; if(prev){prev.forEach(a=>{a.visible=false; a.dirty=true; changed.push(a);}); updates=true;}}
             const cur=this.annotationRefs[e.step.id]; if(cur){cur.forEach(a=>{a.visible=true; a.dirty=true; changed.push(a);}); updates=true;}
@@ -1044,7 +1113,13 @@ class RecorderPlugin extends XOpatPlugin{
             this._addUIStepFrom(e.viewerId,e.step,false,e.index);
             this._highlight(e.step,e.index,e.viewerId);
         });
-        this.recorder.addHandler("remove",(e:{step:RecorderSnapshotStep})=>{const refs=this.annotationRefs[e.step.id]; refs?.forEach(o=>{const i=o.presenterSids?.indexOf(e.step.id)??-1; if(i>=0) o.presenterSids!.splice(i,1);});});
+        this.recorder.addHandler("remove",(e:{step:RecorderSnapshotStep})=>{
+            if(this.gl){
+                for(const [layer,ids] of this.glRefs.get(e.step.id)??[]) this._glSetSids(layer,Array.from(ids),sids=>sids.filter(s=>s!==e.step.id));
+                this.glRefs.delete(e.step.id);
+                return;
+            }
+            const refs=this.annotationRefs[e.step.id]; refs?.forEach(o=>{const i=o.presenterSids?.indexOf(e.step.id)??-1; if(i>=0) o.presenterSids!.splice(i,1);});});
         // A step's chip encodes its timing (width=duration, height=zoom), so any
         // edit — overlay editor, scripting API, undo — has to re-measure it.
         // Without this the chip keeps the size it had when it was captured.
@@ -1080,7 +1155,7 @@ class RecorderPlugin extends XOpatPlugin{
             refreshRecordings();
         });
         VIEWER_MANAGER.addHandler("viewer-reset",refreshRecordings);
-        VIEWER_MANAGER.addHandler("module-loaded",(e:{id:string})=>{if(e.id==="annotations") this._handleInitAnnotationsModule();});
+        VIEWER_MANAGER.addHandler("module-loaded",(e:{id:string})=>{if(e.id==="annotations"||e.id==="annotations-gl") this._handleInitAnnotationsModule();});
         VIEWER_MANAGER.addHandler("key-down",(e:KeyboardEvent&{focusCanvas?:boolean})=>{if(!e.focusCanvas) return; if(e.code==="KeyN") this.recorder.goToIndex(this.recorder.currentStepIndex()+1); else if(e.code==="KeyS") this.recorder.goToIndex(0);});
     }
 }

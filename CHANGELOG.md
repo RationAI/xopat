@@ -1,5 +1,149 @@
 # Changelog
 
+### 3.4.0
+
+WebGL annotations — a new engine for millions of annotations, with its own UI — plus composable
+deployment setup and multi-plane DZI.
+
+**Features**:
+
+* **WebGL annotations** (`annotations-gl` module + `gui_annotations_gl` plugin, experimental) —
+  shows and edits millions of annotations smoothly. Toolbar, classes, annotation list, comments,
+  file import/export and measurements as in the fabric UI; annotation layers, regions of interest
+  (counts, "draw only inside ROIs"), focal-plane ranges on z-stacks and split slides. Opens files
+  and sessions saved by the fabric engine. Integrations get lock policies, guards, custom properties
+  and the `annotationsRead` / `annotationsWrite` scripting namespaces. Enable with the
+  `annotations/gl` env fragment; the fabric engine stays the default.
+* **Either engine** — EMPAIA, pathology tools, SAM segmentation, recorder, questionnaire regions,
+  measurements and DICOM SR work with the WebGL engine as well as the fabric one.
+* **Old annotations API** — `annotations-legacy` serves `OSDAnnotations` over the WebGL engine for
+  external plugins; it is loaded only by the elements that list it in `modules` / `requires`.
+* **Split slides** — `viewer.regionFrames` maps slide pixels to the screen through each region
+  (rotation and flips included), for anything that draws on a split slide; region links, the
+  scripting API and the context menu follow regions.
+* **`npm run up` fragments** — each fragment is one decision and fragments stack (several chat
+  providers at once); presets build on each other with `extends` (`env/README.md`).
+* **Multi-plane DZI** — a focal-plane z-stack can be served as static DeepZoom files
+  (`ZStackDziTileSource`, `src/ZSTACK.md`); `data/synthetic-zstack` needs no module.
+* **UI** — `ToolbarItem` can be a switch (`toggle`, `setPressed`).
+
+**Breaking changes**:
+
+* Env fragments renamed or split: `demo/annotations-gl` → `annotations/gl`,
+  `demo/annotations-pathology` → `annotations/fabric` + `annotations/quickdraw-keys` +
+  `annotations/comments-global` + `pathology/foundation`, `chat/medgemma-vision` → `vision/medgemma`;
+  new `tools/sam-segment`, `voice/chat-provider`. Removed: `chat/off`, `chat/all-providers`,
+  `chat/byok`, `chat/standalone-optional` and the presets `synthetic`, `roles-dev-chat-cerit`,
+  `roles-dev-vision`.
+* The CERIT chat fragment is now `chat/openai-compatible`: rename `CERIT_API_KEY` / `CERIT_BASE_URL`
+  in `env/.env` to `OPENAI_COMPATIBLE_API_KEY` / `OPENAI_COMPATIBLE_BASE_URL`.
+
+**Bugfixes**:
+
+* Storage: an update or delete queued behind a refused create is dropped (`io:dropped`) instead of
+  leaving an item that can be neither saved nor deleted.
+* Split slides: every background item is awaited before the split view opens; split errors reach
+  the user.
+* Measurements work in a rotated or flipped view; region links land on the right spot in a flipped
+  viewport.
+
+
+### 3.3.2
+
+Usage and failure telemetry, and stricter MLflow session targets.
+
+**Features**:
+
+* **Telemetry** (`modules/telemetry`, experimental) — counts what is used and what fails (tiles,
+  errors, failed sources and plugins, IO refusals, boot and slide-open times, shortcut / action /
+  plugin usage), aggregates it in the browser and ships one small batch per interval through the
+  client logging forwarder. A `format: "otlp"` log stream exports it to any OpenTelemetry backend.
+  Off unless the deployment loads it (env fragment `telemetry/otlp`); users can opt out
+  (`setUserOptOut`). Other elements report through `singletonModule("telemetry")?.count(...)` /
+  `observe(...)` — attribute values must be categorical, never file names or patient identifiers.
+* **Logging** — `APPLICATION_CONTEXT.logging.forwardLimits()` reports the current per-record and
+  per-batch forwarding caps. Records queued while a batch is in flight are still sent when the page
+  is hidden.
+* **MLflow** — `allowUnsafeTargetPlaceholders` lets an operator allow `{slideName}`, `{resourceName}`,
+  `{itemId}` or `{ext}` in session-chosen targets, at deployment level or on a single binding.
+  Potentially unsafe; see the module README.
+
+**Fixes**:
+
+* The annotations toolbar "Mode options" panel has a width again.
+* OTLP metric data points no longer carry the principal, client session or pid, which made every
+  page load its own series; negative counter values are not exported as monotonic sums.
+* Metric records sent from the browser are validated against their own schema on the server, so a
+  lowered `logging.redact.maxItems` / `maxDepth` no longer truncates them silently.
+
+**Breaking changes**:
+
+* MLflow: a binding inherits the deployment's `allowUnsafeTargetPlaceholders`; set `[]` on the
+  binding to refuse such targets there. A session target is checked for syntax when set, and each
+  write decides with its own binding's config. `{direction}` cannot be allowed.
+
+
+### 3.3.1
+
+Unsaved-work tracking, storage that copes with large annotation sets, and saved annotation layers.
+
+**Features**:
+
+* **Unsaved changes** — the viewer knows which slides hold work that is not stored yet: Save is
+  highlighted and leaving the page asks first. Plugins mark edits with `this.io.markDirty(viewer)`.
+* **Saving data** — changes of any size reach the storage, sent in groups where the destination
+  supports it (`createMany` / `updateMany` / `deleteMany`); the same slide open in several viewports
+  is handled as one document (`ctx.viewportId`, `IO_PIPELINE.viewerFor(ctx)`).
+* **Annotation layers** — layers are saved and restored with their names and order; click a layer to
+  draw into it, select all with `Ctrl+A`, move a selection to a layer at once. Deployments whose
+  storage cannot keep layers turn them off (`layers: false`).
+* **Annotation classes** — one class picker in the side panel and the toolbar; `1`–`9` pick a class,
+  `Shift+1`–`9` assign it to the selection.
+* **Annotation tools** — magic wand works by strokes (drag to add, right-drag to remove); locked
+  annotations can be drawn over and unlocked from their toolbar; a double-click is one action.
+  Annotation modes provide their options as components (`customControls()`).
+* **Viewport sync** — a synced viewport can be paused, adjusted and resumed with the new alignment;
+  `Alt+L` links, `Alt+P` pauses.
+* **Notifications** — a message can be shown inside the viewport it concerns (`Dialogs.forViewer`).
+* **Auth** — `APPLICATION_CONTEXT.auth` raises `auth-settled` / `auth-changed` events.
+* **Logging** — logs can be exported as OpenTelemetry (`format: "otlp"`).
+
+**Breaking changes**:
+
+* The leave-page prompt is on by default; `bypassCloseConfirmation: true` turns it off.
+* `APPLICATION_CONTEXT.setDirty()` and `APPLICATION_CONTEXT.__cache.dirty` are deprecated (still work through
+  the IO pipeline, warn once).
+* Security: text given to menus, tabs, the status bar and `DropDown` titles is shown as text, and HTML
+  strings given to panels and windows are sanitized — form controls, inline handlers, `style` and `id` are
+  removed, and a `core.ui` warning names the caller once. Pass nodes or UI components instead
+  (`ui/classes/README.md`). Annotation modes: `customHtml()` is removed, use `customControls()`.
+* Removed internals that now warn once and do nothing (one release): the annotations plugin's
+  `updatePresetsMouseButtons` (refreshes the class picker), `getPresetControlHTML`, `getMissingPresetHTML`,
+  `RightSideMenuVisibleControls`; `DropDown.init` / `_toggle`; viewport sync `__ui`. Its `points` /
+  `transforms` are read-only snapshots.
+* Annotation records carry `layer: {id, name, position}` instead of `layerID` (still read on import),
+  and one-by-one annotation storage receives `{layer}` updates.
+* Scripting: zero-size annotations are not created — `createAnnotation()` throws for one,
+  `createAnnotations()` leaves them out of the returned array; `createAnnotations(inputs, {report: true})`
+  says which were skipped.
+* `PolygonUtilities.simplify(points, imagePixelOnScreen, highestQuality)` takes the on-screen pixel size;
+  the old `simplify(points, highestQuality)` still works with the focused viewer and warns once.
+* GitHub / MLflow storage error codes are the bare HTTP status, or `W_IO_HTTP_NETWORK` for no answer.
+* New default shortcuts `1`–`9`, `Shift+1`–`9`, `Ctrl+A`, `Alt+L`, `Alt+P`; all can be remapped.
+
+**Bugfixes**:
+
+* Storage: unanswered items are no longer counted as saved; discarded changes are not replayed after
+  a reload; retries re-send only what failed.
+* Recorder step edits are saved, and Export exports the recordings.
+* EMPAIA: a failed annotation query is reported instead of looking like an empty slide.
+* GitHub / MLflow: a timeout is reported as a network failure, not as "HTTP 500".
+* Annotations no longer turn blocky when large, zoomed in or rotated; class and layer selection fixes.
+* Viewport sync calibration and alignment fixes.
+* Notifications no longer block clicks around the message.
+* File browser slide listing (HTTP 422) and navigation tracker trail fixes.
+* `npm run up` picker crash on an unset variable.
+
 
 ### 3.3.0
 

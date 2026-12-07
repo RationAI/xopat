@@ -102,6 +102,22 @@ export type MlflowSinkConfig = {
      * Templates, mappers and the allowlists themselves are unaffected by this key.
      */
     strictSessionTarget?: boolean | null;
+    /**
+     * POTENTIALLY UNSAFE. Extra placeholders a session target may use, on top of
+     * the safe default set (see TARGET_PLACEHOLDERS). Trusted config only; default
+     * unset. Only names from OPT_IN_TARGET_PLACEHOLDERS are honoured
+     * (`slideName`, `resourceName`, `itemId`, `direction`, `ext`); anything else
+     * is ignored with a warning.
+     *
+     * Enabling `slideName` lets a session bundle or script publish the raw slide
+     * file name -- which may carry a case or patient number -- into experiment,
+     * run and artifact names on the tracking server. Enable it only where every
+     * party able to supply a session (embedding app, URL params, imported peer
+     * session, assistant script) is trusted with that data AND the tracking server
+     * is cleared to hold it. `resourceName` / `itemId` are empty on bundle
+     * dispatches; such a dispatch then refuses rather than merging records.
+     */
+    allowUnsafeTargetPlaceholders?: string[] | null;
 };
 
 /**
@@ -152,11 +168,68 @@ const TARGET_NAME_CHARS = /^[A-Za-z0-9 ._\-/:{}]+$/;
  *    run or artifact names (operator templates may still use it);
  *  - no `{resourceName}` / `{itemId}` — empty on a bundle dispatch, so they
  *    would collapse every record into one name.
+ * An operator may widen it with `allowUnsafeTargetPlaceholders` (trusted, unsafe).
  */
-const TARGET_PLACEHOLDERS = new Set([
+const TARGET_PLACEHOLDERS: ReadonlySet<string> = new Set([
     "slideHash", "backgroundId", "viewerId", "ownerId", "ownerUid",
     "capabilityGroup", "capabilityId", "xoType", "key",
 ]);
+
+/**
+ * The `formatPath` placeholders an operator may add to TARGET_PLACEHOLDERS via
+ * `allowUnsafeTargetPlaceholders`. Closed on purpose: an unknown name would resolve
+ * to nothing anyway, and a typo in config should be loud, not a silent no-op.
+ *
+ * Not `{direction}`: it resolves to "export"/"create"/"update" on a write and to
+ * "import"/"read" on a read, so a target using it writes to one name and reads
+ * from another — `readBundle` would never find what `writeBundle` stored.
+ */
+const OPT_IN_TARGET_PLACEHOLDERS: ReadonlySet<string> = new Set([
+    "slideName", "resourceName", "itemId", "ext",
+]);
+
+/**
+ * Every opt-in name, for SYNTAX-only validation of a session target when it is
+ * set: whether a given dispatch honours an opt-in token is decided per dispatch
+ * against that dispatch's (per-binding) config, so a binding-only opt-in works.
+ */
+export const OPT_IN_TARGET_PLACEHOLDER_NAMES: readonly string[] = Object.freeze([...OPT_IN_TARGET_PLACEHOLDERS]);
+
+/** Module log channel; never `console` (AGENTS.md §4). */
+const log = () => (globalThis as any).APPLICATION_CONTEXT?.log?.("module.io-mlflow-sink");
+const warn = (message: string) => {
+    const channel = log();
+    if (channel) channel.warn(message);
+};
+
+const unknownOptInWarned = new Set<string>();
+/**
+ * The placeholder set a session target may use under this config: the safe
+ * defaults plus every recognised `allowUnsafeTargetPlaceholders` entry. A value
+ * that is set but not an array (`"slideName"`) is ignored, loudly.
+ */
+export function targetPlaceholdersFor(extra?: unknown): ReadonlySet<string> {
+    if (extra !== undefined && extra !== null && !Array.isArray(extra)) {
+        const key = `!array:${typeof extra}`;
+        if (!unknownOptInWarned.has(key)) {
+            unknownOptInWarned.add(key);
+            warn(`allowUnsafeTargetPlaceholders must be an array of placeholder names (got ${typeof extra}); ignored.`);
+        }
+        return TARGET_PLACEHOLDERS;
+    }
+    if (!Array.isArray(extra) || extra.length === 0) return TARGET_PLACEHOLDERS;
+    const set = new Set(TARGET_PLACEHOLDERS);
+    for (const name of extra) {
+        if (typeof name === "string" && OPT_IN_TARGET_PLACEHOLDERS.has(name)) {
+            set.add(name);
+        } else if (!unknownOptInWarned.has(String(name))) {
+            unknownOptInWarned.add(String(name));
+            warn(`allowUnsafeTargetPlaceholders: "${String(name)}" is not an opt-in ` +
+                `placeholder (${[...OPT_IN_TARGET_PLACEHOLDERS].join(", ")}); ignored.`);
+        }
+    }
+    return set;
+}
 
 /** Tokens that address data by slide; without a slide they resolve to the constant `_any`. */
 const SLIDE_TARGET_TOKENS = /\{(?:slideHash|backgroundId)\}/;
@@ -175,10 +248,10 @@ function withinArtifactPrefix(safe: string, prefix: string): boolean {
     return safe === root || safe.startsWith(`${root}/`);
 }
 
-/** Every brace belongs to a whole `{token}` from TARGET_PLACEHOLDERS. */
-function placeholdersAllowed(name: string): boolean {
+/** Every brace belongs to a whole `{token}` from `allowed` (default TARGET_PLACEHOLDERS). */
+function placeholdersAllowed(name: string, allowed: ReadonlySet<string> = TARGET_PLACEHOLDERS): boolean {
     for (const m of name.matchAll(/\{(\w+)\}/g)) {
-        if (!TARGET_PLACEHOLDERS.has(m[1]!)) return false;
+        if (!allowed.has(m[1]!)) return false;
     }
     return !/[{}]/.test(name.replace(/\{\w+\}/g, ""));
 }
@@ -189,8 +262,13 @@ function placeholdersAllowed(name: string): boolean {
  * anything else is rejected rather than coerced. The allowlists, not this
  * function, decide where writes may go — and they judge the name only after its
  * placeholders are resolved, per dispatch, in the sink.
+ *
+ * `extraPlaceholders` is the operator's `allowUnsafeTargetPlaceholders` (trusted
+ * config, never session input); without it only the safe default set passes.
  */
-export function normalizeTarget(raw: unknown): MlflowSessionTarget | undefined {
+export function normalizeTarget(raw: unknown, extraPlaceholders?: unknown)
+    : MlflowSessionTarget | undefined {
+    const allowed = targetPlaceholdersFor(extraPlaceholders);
     if (typeof raw === "string") {
         try { raw = JSON.parse(raw); } catch { return undefined; }
     }
@@ -198,7 +276,7 @@ export function normalizeTarget(raw: unknown): MlflowSessionTarget | undefined {
     const name = (v: unknown): string | undefined => {
         if (typeof v !== "string") return undefined;
         const s = v.replace(TARGET_CTRL_CHARS, "").trim();
-        return s && s.length <= MAX_TARGET_NAME && TARGET_NAME_CHARS.test(s) && placeholdersAllowed(s)
+        return s && s.length <= MAX_TARGET_NAME && TARGET_NAME_CHARS.test(s) && placeholdersAllowed(s, allowed)
             ? s : undefined;
     };
     const r = raw as Record<string, unknown>;
@@ -335,8 +413,8 @@ let unboundedWarned = false;
 function warnUnbounded() {
     if (unboundedWarned) return;
     unboundedWarned = true;
-    console.warn(
-        "[io-mlflow-sink] no `experimentAllow` configured — mappers may target ANY experiment " +
+    warn(
+        "no `experimentAllow` configured — mappers may target ANY experiment " +
         "on the tracking server. Set io.sinkOverrides.mlflow.experimentAllow to bound it.",
     );
 }
@@ -346,8 +424,8 @@ let targetUnboundedWarned = false;
 function warnTargetUnbounded() {
     if (targetUnboundedWarned) return;
     targetUnboundedWarned = true;
-    console.warn(
-        "[io-mlflow-sink] `sessionTarget` is set but `experimentAllow` is not -- session targets are " +
+    warn(
+        "`sessionTarget` is set but `experimentAllow` is not -- session targets are " +
         "IGNORED until an allowlist bounds them. Set io.sinkOverrides.mlflow.experimentAllow.",
     );
 }
@@ -360,8 +438,8 @@ function warnTargetUnbounded() {
  * silently would turn `review-{typo}` into `review-` and pour every slide into
  * one run. Empty = invalid.
  */
-function resolveTargetName(name: string, ctx: IOContext): string | undefined {
-    if (!placeholdersAllowed(name)) return undefined;
+function resolveTargetName(name: string, ctx: IOContext, allowed: ReadonlySet<string>): string | undefined {
+    if (!placeholdersAllowed(name, allowed)) return undefined;
     const pipeline = (globalThis as any).IO_PIPELINE;
     const resolved = (typeof pipeline?.formatPath === "function"
         ? pipeline.formatPath(name, ctx, { mode: "name", empty: "{}" })
@@ -511,9 +589,12 @@ export function makeMlflowSink(opts: MlflowSinkOptions): IOSink {
         const strict = strictTargetRefusal(ctx, o, raw);
         if (strict) return { refusal: strict };
 
-        const experiment = resolveTargetName(raw.experiment, ctx);
-        const run = raw.run !== undefined ? resolveTargetName(raw.run, ctx) : undefined;
-        const artifact = raw.artifact !== undefined ? resolveTargetName(raw.artifact, ctx) : undefined;
+        // Re-checked against THIS dispatch's config: a binding without the opt-in
+        // refuses a target the deployment default would have accepted.
+        const allowed = targetPlaceholdersFor(o.allowUnsafeTargetPlaceholders);
+        const experiment = resolveTargetName(raw.experiment, ctx, allowed);
+        const run = raw.run !== undefined ? resolveTargetName(raw.run, ctx, allowed) : undefined;
+        const artifact = raw.artifact !== undefined ? resolveTargetName(raw.artifact, ctx, allowed) : undefined;
         // A target that resolves to nothing is a broken choice, never "no choice":
         // falling back to the template would write somewhere the user did not pick.
         if (!experiment || (raw.run !== undefined && !run) || (raw.artifact !== undefined && !artifact)) {

@@ -7,7 +7,7 @@
  */
 import { test, expect } from "@xopat/test-harness";
 import * as MlflowUtils from "../../../mlflow/utils.mjs";
-import { makeMlflowSink, normalizeTarget } from "../../mlflow-sink-factory.ts";
+import { makeMlflowSink, normalizeTarget, OPT_IN_TARGET_PLACEHOLDER_NAMES, targetPlaceholdersFor } from "../../mlflow-sink-factory.ts";
 import { BUILT_IN_TEMPLATES } from "../../templates.ts";
 
 // Replaced, not mutated, and handed back afterwards: `globalThis` outlives this
@@ -241,6 +241,32 @@ test("normalizeTarget rejects {slideName} and unknown or malformed placeholders 
     }
 });
 
+test("allowUnsafeTargetPlaceholders opts a deployment into {slideName}, nothing else @unit @security", async () => {
+    // Opt-in admits it; the default still rejects; unknown entries are ignored.
+    expect(normalizeTarget({ experiment: "xopat-A", run: "review-{slideName}" }, ["slideName"]))
+        .toEqual({ experiment: "xopat-A", run: "review-{slideName}" });
+    expect(normalizeTarget({ experiment: "xopat-A", run: "review-{slideName}" })).toBeUndefined();
+    expect(normalizeTarget({ experiment: "xopat-A", run: "review-{typo}" }, ["typo"])).toBeUndefined();
+
+    const calls = installFakeMlflow();
+    globalThis.IO_PIPELINE = { formatPath: (tmpl, ctx, o) =>
+        tmpl.replace(/\{(\w+)\}/g, (_, k) => (k === "slideName" ? "case-42.svs" : String(ctx[k] ?? "")) || (o?.empty ?? "")) };
+    try {
+        const target = { experiment: "xopat-cohort", run: "review-{slideName}" };
+        const base = { sessionTarget: "allowed", experimentAllow: ["xopat-*"] };
+        const optIn = sinkWith({ ...base, allowUnsafeTargetPlaceholders: ["slideName"] }, target);
+        expect((await optIn.create(ctxFor(), score("s1"))).ok).toBe(true);
+        expect(calls.runs[0].identifierTag.value).toBe("review-case-42.svs");
+
+        // A dispatch whose config lacks the opt-in refuses the same target.
+        const plain = sinkWith(base, target);
+        expect((await plain.create(ctxFor(), score("s1"))).code).toBe("W_MLFLOW_NO_TARGET");
+        expect(calls.runs.length).toBe(1);
+    } finally {
+        delete globalThis.IO_PIPELINE;
+    }
+});
+
 test("a target placeholder that resolves to nothing refuses instead of merging runs @unit", async () => {
     const calls = installFakeMlflow();
     // Sentinel-honouring formatPath, as the core one is.
@@ -359,5 +385,41 @@ test("a custom mapper is untouched by strictSessionTarget @unit", async () => {
             JSON.stringify(extra)).toBe(true);
         expect(calls.runs[0].experiment_id).toBe("exp:lab-results");
         expect(calls.runs[0].identifierTag).toEqual({ key: "data_id", value: "nightly" });
+    }
+});
+
+test("a target is set by syntax; a binding-only opt-in decides at dispatch @unit @security", async () => {
+    // Set-time validation accepts every opt-in token (syntax only) …
+    const target = normalizeTarget({ experiment: "xopat-cohort", run: "review-{slideName}" },
+        OPT_IN_TARGET_PLACEHOLDER_NAMES);
+    expect(target).toEqual({ experiment: "xopat-cohort", run: "review-{slideName}" });
+    // … but never {direction}: it differs between write and read, breaking round trips.
+    expect(OPT_IN_TARGET_PLACEHOLDER_NAMES).not.toContain("direction");
+    expect(normalizeTarget({ experiment: "e", artifact: "a/{direction}.json" }, OPT_IN_TARGET_PLACEHOLDER_NAMES))
+        .toBeUndefined();
+    // A non-array opt-in is ignored, not half-applied.
+    expect(targetPlaceholdersFor("slideName").has("slideName")).toBe(false);
+
+    const calls = installFakeMlflow();
+    globalThis.IO_PIPELINE = { formatPath: (tmpl, ctx, o) =>
+        tmpl.replace(/\{(\w+)\}/g, (_, k) => (k === "slideName" ? "case-42.svs" : String(ctx[k] ?? "")) || (o?.empty ?? "")) };
+    try {
+        const base = { sessionTarget: "allowed", experimentAllow: ["xopat-*"] };
+        // The binding that opted in writes; one that set `[]` (or never opted in) refuses.
+        const bindingOptIn = makeMlflowSink({
+            getOptions: (ctx) => ({ proxy: "mlflow", template: "slide-scoring", identifierTag: "data_id", ...base,
+                ...(ctx?.capabilityId === "crud:score" ? { allowUnsafeTargetPlaceholders: ["slideName"] }
+                    : { allowUnsafeTargetPlaceholders: [] }) }),
+            getMapper: (name) => BUILT_IN_TEMPLATES[name],
+            getTarget: () => target,
+            isTargetRejected: () => false,
+        });
+        expect((await bindingOptIn.create(ctxFor(), score("s1"))).ok).toBe(true);
+        expect(calls.runs[0].identifierTag.value).toBe("review-case-42.svs");
+        expect((await bindingOptIn.create(ctxFor({ capabilityId: "crud:other" }), score("s2"))).code)
+            .toBe("W_MLFLOW_NO_TARGET");
+        expect(calls.runs.length).toBe(1);
+    } finally {
+        delete globalThis.IO_PIPELINE;
     }
 });

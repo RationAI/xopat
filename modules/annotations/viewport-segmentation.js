@@ -416,6 +416,12 @@ OSDAnnotations.ViewportSegmentation = class extends OSDAnnotations.AnnotationSta
      * coverage guard reject the whole viewport.
      */
     _visualizationShaderIds(order) {
+        // By role first: an OVERLAID virtual split interleaves bg/viz layers per region.
+        const getIds = UTILITIES && UTILITIES.getBackgroundShaderIds;
+        if (typeof getIds === "function") {
+            const background = new Set(getIds(this.context.viewer) || []);
+            return order.filter(id => !background.has(id));
+        }
         const getSplit = UTILITIES && UTILITIES.getBackgroundShaderSplitIndex;
         if (typeof getSplit !== "function") {
             this.log.warn("UTILITIES.getBackgroundShaderSplitIndex missing; cannot subtract the slide");

@@ -14,7 +14,7 @@
  *
  *   npm run up                              interactive picker
  *   npm run up -- dicom-idc                 a preset
- *   npm run up -- data/dicomweb-idc auth/saml chat/anthropic-server-key
+ *   npm run up -- data/dicomweb-idc auth/saml chat/anthropic
  *   npm run up -- env/env.mine.json logging/chat-transcript
  *   npm run up:check -- --all               lint the whole library
  */
@@ -63,7 +63,7 @@ ${c.bold("npm run up")} — compose a deployment ENV from layers and run it
 
 ${c.bold("selectors")} resolve in order: preset name → env/parts/<id>.json → any file path
   a fragment named directly replaces the preset's fragment of the same dimension:
-  ${c.dim("npm run up -- default chat/byok")}
+  ${c.dim("npm run up -- default data/tiff-webtiff")}
 
 ${c.bold("flags")}
   --deployment <id>=<selector,...>
@@ -395,7 +395,7 @@ function spawnServer(envFilePath, childEnv, opts) {
  * Generate the local fixtures a layer declares (`$meta.fixtures`).
  *
  * Only what the repository can produce by itself, offline, in pure Node — today
- * the synthetic DeepZoom slide. Deliberately not a general "make the deployment
+ * the synthetic DeepZoom slide and the synthetic z-stack. Deliberately not a general "make the deployment
  * work" hook: nothing external is probed, downloaded or started here.
  */
 async function ensureFixtures(result) {
@@ -403,13 +403,23 @@ async function ensureFixtures(result) {
     for (const layer of [...result.layers, ...(result.deploymentLayers ?? [])]) {
         for (const name of layer.meta?.fixtures ?? []) wanted.add(name);
     }
-    if (!wanted.has("synthetic")) return;
-    try {
-        const { ensureSyntheticSlide } = await import(
-            pathToFileURL(fromRoot("test/harness/slides/make-synthetic.mjs")).href);
-        ensureSyntheticSlide();
-    } catch (e) {
-        console.error(c.yellow(`warning: could not generate the synthetic slide (${e.message}) — run \`npm run fixtures:synthetic\``));
+    if (wanted.has("synthetic")) {
+        try {
+            const { ensureSyntheticSlide } = await import(
+                pathToFileURL(fromRoot("test/harness/slides/make-synthetic.mjs")).href);
+            ensureSyntheticSlide();
+        } catch (e) {
+            console.error(c.yellow(`warning: could not generate the synthetic slide (${e.message}) — run \`npm run fixtures:synthetic\``));
+        }
+    }
+    if (wanted.has("synthetic-zstack")) {
+        try {
+            const { ensureSyntheticZStack } = await import(
+                pathToFileURL(fromRoot("test/harness/slides/make-synthetic-zstack.mjs")).href);
+            ensureSyntheticZStack();
+        } catch (e) {
+            console.error(c.yellow(`warning: could not generate the synthetic z-stack (${e.message}) — run \`node test/harness/slides/make-synthetic-zstack.mjs\``));
+        }
     }
 }
 

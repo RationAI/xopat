@@ -316,6 +316,28 @@ OSDAnnotations.AnnotationObjectFactory = class {
     }
 
     /**
+     * Smallest on-screen extent (screen px) a hand-drawn shape must reach to be
+     * kept. Anything smaller is an accidental press, not an annotation.
+     * @return {number}
+     */
+    minCreateExtentPx() {
+        return 4;
+    }
+
+    /**
+     * True when an image-space length spans fewer than `screenPx` screen pixels
+     * at the current zoom of the viewer the shape is being drawn in.
+     * @param {number} imageLength length in image pixels
+     * @param {number} [screenPx=this.minCreateExtentPx()]
+     * @return {boolean}
+     */
+    _isBelowScreenExtent(imageLength, screenPx = this.minCreateExtentPx()) {
+        const scale = this._context?.viewer?.scalebar?.imagePixelSizeOnScreen?.();
+        if (!(scale > 0)) return !(imageLength > 0);
+        return !(imageLength * scale >= screenPx); // negated so NaN counts as too small
+    }
+
+    /**
      * The canvas an object belongs to, for zoom/stroke math that must not be
      * read off whichever viewer happens to be focused (AGENTS.md §6).
      *
@@ -1294,6 +1316,17 @@ OSDAnnotations.AnnotationObjectFactory = class {
     }
 
     /**
+     * Constant-cost check that an object has no extent at all (image space,
+     * zoom-independent) and would therefore be invisible. Types without a
+     * cheap test (anything point-list based) return false.
+     * @param {fabric.Object} theObject
+     * @return {boolean}
+     */
+    isDegenerate(theObject) {
+        return false;
+    }
+
+    /**
      * Whether a measurement label should be offered for this object type at all.
      * Types whose extent carries no meaning for the user (a pointer arrow), or
      * which render their own measurement on canvas (angle), return false and are
@@ -1899,6 +1932,18 @@ OSDAnnotations.PolygonUtilities = {
      * @param {boolean} [highestQuality=true]
      */
     simplify: function (points, imagePixelOnScreen, highestQuality = true) {
+        // Deprecated `simplify(points, highestQuality)`: the boolean used to be the
+        // second argument and the pixel size was read from the focused viewer.
+        // Keep that behaviour (it is wrong for a non-focused viewport) and warn once.
+        if (typeof imagePixelOnScreen === "boolean" || arguments.length < 2) {
+            if (!this._warnedLegacySimplify) {
+                this._warnedLegacySimplify = true;
+                console.warn("OSDAnnotations.PolygonUtilities.simplify(points, highestQuality) is deprecated: "
+                    + "use simplify(points, viewer.scalebar.imagePixelSizeOnScreen(), highestQuality).");
+            }
+            if (typeof imagePixelOnScreen === "boolean") highestQuality = imagePixelOnScreen;
+            imagePixelOnScreen = globalThis.VIEWER_MANAGER?.active?.scalebar?.imagePixelSizeOnScreen?.();
+        }
         if (points.length <= 2) return points;
 
         // desired visual tolerance in screen pixels

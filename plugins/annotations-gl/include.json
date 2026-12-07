@@ -1,0 +1,38 @@
+{
+    "id": "gui_annotations_gl",
+    "name": "%meta.name%",
+    "description": "%meta.description%",
+    "author": "RationAI",
+    "version": "0.1.0",
+    "icon": "ph-pencil-simple",
+    "stability": "experimental",
+    "categories": ["Annotations"],
+    "keywords": ["annotations", "webgl", "draw", "classes", "layers"],
+    // The user interface of the WebGL annotation module: toolbar, classes,
+    // annotation list, comments, file import/export. It takes the place of the
+    // `gui_annotations` plugin (the fabric-based one) and stays unmounted when
+    // that plugin or its module is loaded. See README.md.
+    "modules": ["annotations-gl"],
+    // Shapes offered in the toolbar, in this order (ids of annotations-gl shape tools).
+    "factories": ["polygon", "rect", "ellipse", "polyline", "point", "angle", "line", "arrow", "text"],
+    // May the user create, change and delete annotation classes.
+    "enablePresetModify": true,
+    // One unbound shortcut per shape that switches to it and returns to
+    // selecting after one annotation ("quick-draw").
+    "quickDrawShapes": true,
+    // Composite quick-draw shortcuts: [{id, factory?, preset?: {id?, index?}, side?, combo?}].
+    "quickDraw": [],
+    // Digit1-9 bind the n-th class to the left button, Shift+Digit assigns it to the selection.
+    "classSlots": true,
+    // How the comments window remembers being open: "none" (always open),
+    // "global" (one switch), "individual" (per annotation). Whether comments
+    // exist at all is the module's `commentsEnabled`.
+    "commentsClosedMethod": "global",
+    "commentsDefaultOpened": true,
+    // Selecting an annotation in the list zooms onto it (false: only pans).
+    "focusWithZoom": true,
+    // Format offered first for file export/import ("auto": detect on import).
+    "ioFormat": "auto",
+    // Importing a file replaces what the slide has (false: adds to it).
+    "importReplace": true
+}

@@ -111,7 +111,7 @@ export function createResultsSection(plugin, primitives) {
  */
 export function outputChips(plugin, outputs,
     { annotationCount, visible, onFocus, onFocusInputs, declaredCount, inputsVisible, onLoadAnyway,
-        awaiting, validating, onRetry }) {
+        awaiting, validating, onRetry, group }) {
     const t = (key, args) => plugin.t(key, args);
     const chip = "badge badge-ghost badge-sm gap-1 font-normal";
     const actionChip = `${chip} cursor-pointer hover:badge-primary`;
@@ -215,10 +215,15 @@ export function outputChips(plugin, outputs,
     const promised = outputs.outputs ? (declaredCount ?? 0) : 0;
     const delivered = (outputs.primitives?.length ?? 0)
         + (outputs.pixelmaps?.length ?? 0) + (annotationCount ?? 0);
+    // Which sentence depends on where the run is: a running one has not
+    // produced anything YET, and a failed one is not owed its declared results
+    // — "none of them could be read back" is a claim about a finished success.
     if (!chips.length) {
-        chips.push(promised && !delivered
-            ? span({ class: "text-xs text-warning" }, t("results.outputs.unresolved", { count: promised }))
-            : span({ class: "text-xs opacity-60" }, t("results.outputs.none")));
+        chips.push(group === "running"
+            ? span({ class: "text-xs opacity-60" }, t("results.outputs.running"))
+            : promised && !delivered && (group === undefined || group === "completed")
+                ? span({ class: "text-xs text-warning" }, t("results.outputs.unresolved", { count: promised }))
+                : span({ class: "text-xs opacity-60" }, t("results.outputs.none")));
     }
 
     // The regions the analysis consumed. Shown last, and visually apart from

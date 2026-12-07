@@ -222,6 +222,8 @@ declare global {
         flush(): Promise<void>;
         /** Push queued attachment bytes now (one file per request). */
         flushAttachments(): Promise<void>;
+        /** Current per-record / per-batch forwarding caps (UTF-8 JSON bytes); tighten as the server reports. */
+        forwardLimits(): { enabled: boolean; maxRecordBytes: number; maxBatchBytes: number };
         stats(): Record<string, any>;
     }
 
@@ -298,6 +300,8 @@ declare global {
             id: string;
             /** Scalebar plugin reference */
             scalebar: any;
+            /** Region frames: global slide px <-> canvas CSS px, split or not (src/VIRTUAL_VIEWPORTS_SPLIT.md). */
+            regionFrames: import("../classes/app/viewer-region-frames").RegionFrames;
             /** Gesture settings for mouse */
             gestureSettingsMouse: any;
             /** Toggle demo/error page overlay */
@@ -428,6 +432,16 @@ declare global {
                 direction: "create" | "update" | "delete";
                 itemId?: string; ctx: IOContext; result: IOResult;
             };
+            /** A queued update/delete was dropped unsent: the create of the
+             *  same item before it was refused for good, so the destination
+             *  has no record to apply it to. It settles with
+             *  `W_IO_PREDECESSOR_REFUSED`; `cause` is the create's refusal. */
+            "io:dropped": {
+                ownerUid: string; resourceName: string;
+                direction: "create" | "update" | "delete";
+                itemId?: string; ctx: IOContext; reason: string;
+                result: IOResult; cause: IOResult;
+            };
             /** A sink registered. Resources holding writes for a binding that
              *  named it may resume — a sink is allowed to appear well after
              *  boot (a module that must complete a handshake first). */
@@ -454,6 +468,15 @@ declare global {
             "io:outbox-unavailable": { ownerUid: string; resourceName: string; reason: string };
             /** Persistent outbox: boot replay finished for one resource. */
             "io:outbox-replayed": { ownerUid: string; resourceName: string; count: number };
+            /** Unsaved-changes state flipped for one owner document (`viewerId`/
+             *  `backgroundId`, none = global) or one CRUD resource
+             *  (`resourceName`). `anyDirty` is the app-wide answer, what the
+             *  Save cue and the leave-page prompt read. See "Dirty state" in
+             *  src/IO_PIPELINE.md. */
+            "io:dirty-changed": {
+                ownerUid: string; viewerId?: string; backgroundId?: string;
+                resourceName?: string; dirty: boolean; anyDirty: boolean;
+            };
         }
 
         // ── TiledImage extension ────────────────────────────────────────────
@@ -534,6 +557,18 @@ declare global {
             getPostData(level: number, x: number, y: number, data?: string): string | null;
             /** Legacy: switch the tile transfer format; `"zip"` swaps in the unzipit download path. */
             setFormat(format: string): void;
+        }
+
+        /**
+         * Static multi-plane DeepZoom — an xOpat extension of DZI, not a standard:
+         * a `{"ZStack": {planes, spacingUm?, labels?, Image}}` descriptor, tiles at
+         * `<name>_files/p<plane>/<level>/<col>_<row>.<fmt>`. Implements the z-stack
+         * contract (`src/ZSTACK.md`). `src/classes/tile-sources/zstack-dzi-tile-source.ts`.
+         */
+        class ZStackDziTileSource extends TileSource {
+            zStack?: { count: number; index: number; spacingUm?: number; labels?: string[] };
+            fileId?: string;
+            setZDepth(index: number): void;
         }
 
         class Tools {

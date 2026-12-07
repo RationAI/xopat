@@ -12,6 +12,9 @@
     // The workbench plumbing. Never `requires` an auth module: the module
     // declares an auth *context*, and whichever broker owns it supplies the
     // mechanism (AGENTS.md §7).
+    // `annotations` is the WebGL annotation engine; it is required. The deprecated
+    // fabric engine (`annotations-fabric`) is not supported: with it enabled the
+    // WebGL engine stays dormant and annotations are not linked (the user is told).
     "modules": ["empaia-workbench", "annotations"],
     "includes": [
         "empaia-app-ui.mjs"

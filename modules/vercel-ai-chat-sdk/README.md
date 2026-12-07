@@ -631,7 +631,7 @@ nothing renders as a confident **0%** hit rate.
 
 > **CERIT, verified 2026-09-04** (`llm.ai.e-infra.cz`, `gpt-oss-120b` and `qwen3.8-27b`):
 > `stream_options` accepted and the terminal chunk carries `usage`; without it no chunk carries one.
-> Hence `includeUsage: true` in `env/parts/chat/openai-compatible-cerit.json`. But **no
+> Hence `OPENAI_COMPATIBLE_INCLUDE_USAGE=true` for that endpoint (`env/parts/chat/openai-compatible.json`). But **no
 > `prompt_tokens_details`** — cache detail is not reported there, so *Read from cache* and *Cache hit
 > rate* are the SDK's default rather than a measurement. Both models also return
 > `completion_tokens_details.reasoning_tokens`, which `projectUsage` does not carry.

@@ -86,6 +86,7 @@ export function registerEmpaiaPixelmapTileSource(): void {
             const slideInfo = options.slideInfo;
             const tileSize = Math.max(1, Math.round(pixelmap.tilesize));
             const levels = Array.isArray(slideInfo.levels) ? slideInfo.levels : [];
+            const span = osdLevelSpan(pixelmap, levels.length);
 
             super({
                 width: slideInfo.extent.x,
@@ -96,15 +97,21 @@ export function registerEmpaiaPixelmapTileSource(): void {
                 tileWidth: tileSize,
                 tileHeight: tileSize,
                 tileOverlap: 0,
-                minLevel: 0,
-                maxLevel: Math.max(0, levels.length - 1),
+                // Only the levels the map has. OSD then upscales the finest one
+                // when zoomed past it, instead of painting blank tiles there —
+                // a map with only `slide_level: 2` used to vanish at full zoom.
+                minLevel: span.min,
+                maxLevel: span.max,
             });
+
+            this._slideMaxLevel = span.slideMax;
 
             this._pixelmap = pixelmap;
             this._slideLevels = levels;
             this._scopeRoot = String(options.scopeRoot || "").replace(/\/+$/, "");
             this.__xopatHttpClient = options.client;
-            this._channel = clampChannel(options.channel, pixelmap.channel_count);
+            this._channel = clampChannel(options.channel, pixelmap.channel_count,
+                pixelmap.type === "nominal_pixelmap");
             this._colorMap = options.colorMap || DEFAULT_COLOR_MAP;
             this._inverted = false;
             this._classColors = options.classColors instanceof Map ? options.classColors : new Map();
@@ -122,6 +129,7 @@ export function registerEmpaiaPixelmapTileSource(): void {
             this._tileHealth = { served: 0, failed: 0, blanked: 0, lastError: "" };
 
             this._nominalLut = this._buildNominalLut();
+            this._channelLut = this._buildChannelLut();
             // Bumped whenever the rendering choice changes, so OSD's cache key
             // changes with it and already-drawn tiles are re-decoded.
             this._renderToken = 0;
@@ -139,7 +147,7 @@ export function registerEmpaiaPixelmapTileSource(): void {
          * Same override the WSI-Service slide source uses.
          */
         getLevelScale(level: number): number {
-            const serverLevel = this.maxLevel - level;
+            const serverLevel = this._serverLevel(level);
             const levels = this._slideLevels;
             const factor = (idx: number) => {
                 const value = Number(levels?.[idx]?.downsample_factor);
@@ -150,7 +158,9 @@ export function registerEmpaiaPixelmapTileSource(): void {
 
         /** OSD level → WSI-Service level (0 = finest on the server). */
         _serverLevel(level: number): number {
-            return this.maxLevel - level;
+            // Against the SLIDE pyramid, not `this.maxLevel` — that one is
+            // clamped to the finest level the map has.
+            return (this._slideMaxLevel ?? this.maxLevel) - level;
         }
 
         /** False when the sparse-data hint says no tile can exist here. */
@@ -195,8 +205,13 @@ export function registerEmpaiaPixelmapTileSource(): void {
             this._renderToken++;
         }
 
+        /**
+         * Channel to render. Nominal maps also take `-1`: every channel, later
+         * ones drawn over earlier ones (one channel per class mask).
+         */
         setChannel(channel: number): void {
-            const next = clampChannel(channel, this._pixelmap.channel_count);
+            const next = clampChannel(channel, this._pixelmap.channel_count,
+                this._pixelmap.type === "nominal_pixelmap");
             if (this._channel === next) return;
             this._channel = next;
             this.tileSourceId = `empaia-pixelmap:${this._pixelmap.id}:${next}`;
@@ -348,7 +363,6 @@ export function registerEmpaiaPixelmapTileSource(): void {
             }
 
             const data = viewOf(buffer, p.element_type);
-            const start = pixels * this._channel;
 
             const canvas = document.createElement("canvas");
             canvas.width = size;
@@ -359,22 +373,37 @@ export function registerEmpaiaPixelmapTileSource(): void {
             const out = image.data;
 
             if (p.type === "nominal_pixelmap") {
-                this._paintNominal(data, start, pixels, out);
+                const channels = this._channel < 0
+                    ? Array.from({ length: Math.max(1, p.channel_count) }, (_, c) => c)
+                    : [this._channel];
+                for (const channel of channels) this._paintNominal(data, channel, pixels, out);
             } else {
-                this._paintScalar(data, start, pixels, out);
+                this._paintScalar(data, pixels * this._channel, pixels, out);
             }
 
             ctx.putImageData(image, 0, 0);
             return ctx;
         }
 
-        /** Nominal: value → declared class colour; unmapped values stay transparent. */
-        _paintNominal(data: ArrayLike<number | bigint>, start: number, pixels: number, out: Uint8ClampedArray): void {
+        /**
+         * Nominal: value → declared class colour; unmapped values stay transparent.
+         *
+         * A channel named in `channel_class_mapping` is a MASK for that class:
+         * any non-neutral value paints the class colour. Other channels map each
+         * value through `element_class_mapping`. The neutral value is "nothing
+         * here" in both.
+         */
+        _paintNominal(data: ArrayLike<number | bigint>, channel: number, pixels: number, out: Uint8ClampedArray): void {
             const lut = this._nominalLut;
+            const mask = this._channelLut.get(channel);
+            const neutralRaw = this._pixelmap.neutral_value;
+            const neutral = neutralRaw === null || neutralRaw === undefined ? undefined : Number(neutralRaw);
+            const start = pixels * channel;
             for (let i = 0; i < pixels; i++) {
                 const raw = data[start + i];
                 const value = typeof raw === "bigint" ? Number(raw) : raw;
-                const color = lut.get(value);
+                if (neutral !== undefined && value === neutral) continue;
+                const color = mask ?? lut.get(value);
                 const o = i * 4;
                 if (!color) continue;   // transparent — no class declared for this value
                 out[o] = color[0];
@@ -440,26 +469,77 @@ export function registerEmpaiaPixelmapTileSource(): void {
         setClassColors(classColors: Map<string, string>): void {
             this._classColors = classColors instanceof Map ? classColors : new Map();
             this._nominalLut = this._buildNominalLut();
+            this._channelLut = this._buildChannelLut();
             this._renderToken++;
         }
 
-        /** Legend entries for the UI: one row per declared class. */
-        getLegend(): Array<{ value: number; classValue: string; color: Rgb }> {
-            const mapping = this._pixelmap.element_class_mapping;
-            if (!Array.isArray(mapping)) return [];
-            return mapping
-                .filter(e => e && typeof e.number_value === "number")
-                .map(e => ({
+        /** channel → RGB for channels declared as class masks (`channel_class_mapping`). */
+        _buildChannelLut(): Map<number, Rgb> {
+            const lut = new Map<number, Rgb>();
+            const mapping = this._pixelmap.channel_class_mapping;
+            if (!Array.isArray(mapping)) return lut;
+            const offset = Array.isArray(this._pixelmap.element_class_mapping)
+                ? this._pixelmap.element_class_mapping.length : 0;
+            mapping.forEach((entry, index) => {
+                if (!entry || typeof entry.number_value !== "number") return;
+                const hinted = parseCssColor(this._classColors.get(entry.class_value));
+                lut.set(entry.number_value, hinted ?? categoricalColor(offset + index));
+            });
+            return lut;
+        }
+
+        /**
+         * Legend entries for the UI: one row per declared class — value classes
+         * first, then channel masks (`channel` set). A class named in both is
+         * listed once.
+         */
+        getLegend(): Array<{ value: number; classValue: string; color: Rgb; channel?: number }> {
+            const valid = (m: unknown): any[] => (Array.isArray(m) ? m : [])
+                .filter((e: any) => e && typeof e.number_value === "number");
+            const rows: Array<{ value: number; classValue: string; color: Rgb; channel?: number }> =
+                valid(this._pixelmap.element_class_mapping).map((e: any) => ({
                     value: e.number_value,
                     classValue: e.class_value,
                     color: this._nominalLut.get(e.number_value) ?? [0, 0, 0] as Rgb,
                 }));
+            const named = new Set(rows.map(r => r.classValue));
+            for (const e of valid(this._pixelmap.channel_class_mapping)) {
+                if (named.has(e.class_value)) continue;
+                rows.push({
+                    value: e.number_value, channel: e.number_value, classValue: e.class_value,
+                    color: this._channelLut.get(e.number_value) ?? [0, 0, 0] as Rgb,
+                });
+            }
+            return rows;
         }
     };
 }
 
-function clampChannel(channel: unknown, count: number): number {
+function clampChannel(channel: unknown, count: number, allowAll = false): number {
     const max = Math.max(1, Math.round(count || 1)) - 1;
     const value = Math.round(Number(channel) || 0);
+    if (allowAll && value < 0) return -1;
     return Math.max(0, Math.min(max, value));
+}
+
+/**
+ * The OSD level range a pixel map can serve, against the slide pyramid.
+ *
+ * OSD level `l` is slide level `slideMax - l`. Only levels the map declares
+ * (`levels[].slide_level`) have data; restricting OSD to them makes it upscale
+ * the finest available level rather than ask for tiles that cannot exist. A map
+ * declaring no usable level keeps the whole pyramid (the bounds check blanks it).
+ */
+export function osdLevelSpan(
+    pixelmap: { levels?: Array<{ slide_level?: number } | null | undefined> | null },
+    slideLevelCount: number,
+): { min: number; max: number; slideMax: number } {
+    const slideMax = Math.max(0, slideLevelCount - 1);
+    const osd = (pixelmap.levels ?? [])
+        .map(level => level?.slide_level)
+        .filter((l): l is number => Number.isInteger(l))
+        .map(l => slideMax - l)
+        .filter(l => l >= 0 && l <= slideMax);
+    if (!osd.length) return { min: 0, max: slideMax, slideMax };
+    return { min: Math.min(...osd), max: Math.max(...osd), slideMax };
 }

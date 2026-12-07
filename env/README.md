@@ -23,10 +23,10 @@ directory used to be. So the decisions are layers:
 ```bash
 npm run up                       # interactive: pick a start, then layer until done
 npm run up -- default            # generated slide, no login — runs on a fresh checkout
-npm run up -- default chat/byok  # a preset with one decision changed
+npm run up -- default chat/anthropic  # a preset plus one decision
 npm run up -- --list             # every preset and fragment, grouped by dimension
 npm run up -- dicom-idc          # a named preset from env/presets.json
-npm run up -- base/core data/dicomweb-idc auth/keycloak-saml chat/anthropic-server-key
+npm run up -- base/core data/dicomweb-idc auth/keycloak-saml chat/anthropic
 npm run up -- env/env.mine.json logging/chat-transcript   # layer onto your own ENV
 npm run up:dev -- default        # ...with the asset watcher (npm run dev)
 npm run up:check -- keycloak-oidc   # what it needs, what collides — without running
@@ -45,7 +45,8 @@ nothing downstream knows composition happened.
 **Nothing shipped depends on a service the repository does not provide.**
 `default` — and every preset not named after an external system — uses
 `data/synthetic-dzi`, a slide `npm run up` generates on first start (a fragment
-declares that with `$meta.fixtures`). An image server is a layer you add on
+declares that with `$meta.fixtures`; `data/synthetic-zstack` adds a generated
+5-plane focal z-stack the same way). An image server is a layer you add on
 purpose: `data/wsi-service`, or the `wsi-service` preset. The composer never
 probes, downloads or starts anything external; what it does is tell you which
 variables such a layer reads (below). `env/env.default.json` is the whole-file
@@ -66,17 +67,45 @@ Bare `npm run up` is a starting point plus a loop:
    the loop.
 
 It finishes by printing the command that reproduces the result, e.g.
-`npm run up -- default chat/byok --deployment tiff=data/tiff-webtiff`.
+`npm run up -- default chat/anthropic --deployment tiff=data/tiff-webtiff`.
 
 #### A preset is a starting point
 
 A fragment named **directly** replaces the preset's fragment in the same
-dimension: `default chat/byok` is the default deployment with a different
-assistant, not a conflict between `chat/off` and `chat/byok`. Two fragments you
+dimension: `default data/tiff-webtiff` is the default deployment over other
+slides, not a conflict between `data/synthetic-dzi` and `data/tiff-webtiff`. Two fragments you
 name yourself in one dimension still conflict. The preset's `env` and `override`
 blocks are kept as written — an override aimed at the replaced layer stays in the
 composition, so check the result when swapping the data layer of a preset that
 has one (`image-proxy`).
+
+The same rule holds along `extends`: a preset's own layer replaces what it
+inherited in that dimension, so `annotations-gl-zstack` is `extends:
+"annotations-gl"` plus `data/synthetic-zstack`, not a restated layer list.
+
+#### Fragments are building blocks, presets are scenarios
+
+The library has two levels and keeps them apart:
+
+- **A fragment is one decision** — a data source, a login, *one* chat provider,
+  *one* feature. It states what it turns on and never switches off something it
+  does not own (`chat/anthropic` does not disable OpenAI; `annotations/gl`
+  disables only the fabric annotations UI it replaces). Genuine either/or
+  choices share a `dimension` (`annotations/fabric` vs `annotations/gl`);
+  everything else is dimensionless and stacks (`chat/anthropic chat/openai`,
+  `pathology/foundation`, `vision/medgemma`). An extra that only makes sense
+  with one choice declares `conflictsWith` the other.
+- **A fragment names no vendor the environment could supply.** An endpoint is
+  `<% VAR %>`s: CERIT is `chat/openai-compatible` with
+  `OPENAI_COMPATIBLE_BASE_URL` / `_API_KEY` / `_LABEL` / `_INCLUDE_USAGE` set in
+  `env/.env`, not a `chat/<vendor>` fragment.
+- **Scenario state lives in the preset** — its `cacheKey`, its published
+  example sessions, process-env values such as `XOPAT_SSRF_ALLOWED_HOSTS`.
+  A fragment carrying them could not be reused in another scenario.
+- **A preset is worth a name** when it is a scenario someone repeatedly runs and
+  `test/MANUAL_TESTING.md` says what to verify on it — not one per provider ×
+  data source. That matrix is what composing fragments is for:
+  `npm run up -- roles-dev chat/openai-compatible`.
 
 #### Named deployments from the command line
 
@@ -96,7 +125,7 @@ every `<% VAR %>` the composition reads and **who decided its value**:
 
 ```
 environment used by this composition
-  CERIT_API_KEY    UNSET, no default — required  [chat/openai-compatible-cerit]  API key for the CERIT …
+  OPENAI_COMPATIBLE_BASE_URL  UNSET, no default — required  [chat/openai-compatible]  Base URL of the endpoint …
   WSI_PORT         not set — default "8080" ($meta.defaults)  [data/wsi-service]  Host port of wsi-service …
   XOPAT_NODE_PORT  set  [base/core]  Port the viewer listens on
   data/wsi-service: Needs a wsi-service you start yourself: docker compose -f …
@@ -203,7 +232,7 @@ A file may also declare `"$base": [...]` — selectors merged in before it, as
 share one copy of their role rules instead of two copies a comment asks you to
 keep identical, and how `test/env/synthetic.json` is nothing but a layer list
 over `data/synthetic-dzi`: the deployment a developer runs
-(`npm run up:dev -- synthetic`) and the deployment the `synthetic` Playwright
+(`npm run up:dev -- default`) and the deployment the `synthetic` Playwright
 project tests are then the same one, not two that drift.
 
 #### What `up:check` refuses in a tracked fragment

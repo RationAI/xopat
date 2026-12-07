@@ -31,8 +31,29 @@ export function modeOf(job) {
 /** Day buckets, newest first. */
 export const DAY_GROUPS = ["today", "yesterday", "earlier"];
 
-/** Filter bucket a status belongs to — the id of the chip that matches it. */
-export function statusGroup(status) {
+/**
+ * The status to SHOW for a job: `status` corrected by validation.
+ *
+ * `COMPLETED` only says the container exited. A failed input/output validation
+ * makes the result unusable ("ERROR"); an output validation still running means
+ * the result is not readable yet ("RUNNING"). Mirrors the module's
+ * `displayStatus` (`modules/empaia-workbench/types.ts`) so a row, its filter
+ * chip, the notification and the default result all agree.
+ */
+export function displayStatus(job) {
+    const v = status => String(status ?? "").toUpperCase();
+    if ([job?.input_validation_status, job?.output_validation_status]
+        .some(stage => v(stage) === "ERROR" || v(stage) === "FAILED")) return "ERROR";
+    if (job?.status === "COMPLETED" && v(job?.output_validation_status) === "RUNNING") return "RUNNING";
+    return job?.status;
+}
+
+/**
+ * Filter bucket a status belongs to — the id of the chip that matches it.
+ * Takes a job (preferred: validation counts) or a bare status string.
+ */
+export function statusGroup(value) {
+    const status = value && typeof value === "object" ? displayStatus(value) : value;
     if (status === "COMPLETED") return "completed";
     if (FAILED_STATUSES.has(status)) return "failed";
     if (RUNNING_STATUSES.has(status)) return "running";
@@ -74,9 +95,13 @@ export function normalizeTime(timestamp) {
 export function dayGroupOf(timestamp, now = Date.now()) {
     const at = normalizeTime(timestamp);
     if (!at) return "earlier";
-    const startOfToday = new Date(now).setHours(0, 0, 0, 0);
+    const day = new Date(now);
+    const startOfToday = day.setHours(0, 0, 0, 0);
     if (at >= startOfToday) return "today";
-    if (at >= startOfToday - 86_400_000) return "yesterday";
+    // Calendar arithmetic, not "minus 24 hours": a daylight-saving day is 23 or
+    // 25 hours long, and the first hour of yesterday fell into "earlier".
+    day.setDate(day.getDate() - 1);
+    if (at >= day.setHours(0, 0, 0, 0)) return "yesterday";
     return "earlier";
 }
 
@@ -118,14 +143,14 @@ export function selectJobs(jobs, query = {}) {
 
     return (jobs ?? [])
         .filter(job => {
-            if (filter !== "all" && statusGroup(job?.status) !== filter) return false;
+            if (filter !== "all" && statusGroup(job) !== filter) return false;
             if (mode !== "all" && modeOf(job) !== mode) return false;
             if (!needle) return true;
             return [
                 job?.id,
                 job?.app_id,
                 appName,
-                statusLabel(job?.status),
+                statusLabel(displayStatus(job)),
                 modeOf(job),
                 job?.error_message,
                 job?.input_validation_error_message,
@@ -148,6 +173,6 @@ export function selectJobs(jobs, query = {}) {
  */
 export function latestCompletedJob(jobs) {
     return (jobs ?? [])
-        .filter(job => job?.status === "COMPLETED")
+        .filter(job => statusGroup(job) === "completed")
         .reduce((best, job) => (!best || jobTime(job) >= jobTime(best) ? job : best), undefined);
 }

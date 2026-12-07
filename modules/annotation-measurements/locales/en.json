@@ -136,6 +136,8 @@
     "renderStalled": "Rendering the region stalled — some tiles never arrived. Nothing was measured.",
     "badArgs": "Invalid sampling request.",
     "emptyBbox": "{{count}} annotation(s) have an empty bounding box.",
+    "rotatedRegion": "{{count}} annotation(s) lie in a rotated or mirrored region of a split slide, which cannot be sampled yet.",
+    "notOnRegion": "{{count}} annotation(s) are not on any region shown in this viewer.",
     "degenerateBounds": "{{count}} annotation(s) resolve to a degenerate region.",
     "unsupportedShape": "{{count}} annotation(s) have a shape this tool can't rasterize (only polygons / rects / ellipses are supported).",
     "aborted": "Measurement cancelled.",

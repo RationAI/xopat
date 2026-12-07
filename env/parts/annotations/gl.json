@@ -1,0 +1,26 @@
+{
+  "$meta": {
+    "description": "Experimental annotations-gl (WebGL annotations) and its UI instead of the fabric annotations plugin",
+    "dimension": "annotations"
+  },
+  /**
+   *   npm run up:dev -- annotations-gl
+   *
+   * The UI is the `gui_annotations_gl` plugin (plugins/annotations-gl/README.md);
+   * the module's developer panel is under Tools → Annotations GL.
+   *
+   * Only the fabric annotations UI is switched off — `gui_annotations_gl`
+   * stands down whenever `gui_annotations` is loaded. The fabric `annotations`
+   * MODULE stays available, so elements that still require it (e.g.
+   * `pathology/foundation`) compose over this and write into annotations-gl.
+   * Tuning knobs (chunkCapacity, gpuBudgetMB, …) keep their include.json
+   * defaults.
+   */
+  "modules": {
+    "annotations-gl": { "enabled": true, "permaLoad": true }
+  },
+  "plugins": {
+    "gui_annotations_gl": { "enabled": true, "permaLoad": true },
+    "gui_annotations": { "enabled": false }
+  }
+}

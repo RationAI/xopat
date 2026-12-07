@@ -143,7 +143,7 @@ is to run it twice.
 The two fixtures used to carry the role block and the `chat-openai` block copied
 verbatim, with a comment asking readers to keep them byte-identical — a
 divergence *was* the regression. They now compose the same fragments
-(`env/parts/roles/guest-pathologist-researcher.json`, `chat/openai-server-key`,
+(`env/parts/roles/guest-pathologist-researcher.json`, `chat/openai`,
 `storage/tiered-sessions`) through an array `$base`, so identity is structural
 rather than aspirational, and each file is down to the one layer that differs:
 `auth/keycloak-oidc` versus `auth/keycloak-saml`.
@@ -263,7 +263,17 @@ Fixtures:
 
 Helpers: `ensureSyntheticSlide()`, `requireSlides()`, `requireEnvVar()`,
 `requireKeycloak()`, `requireKeycloakOidc()`, `installBrowserGlobals()`,
-`loadBrowserScript()`, `fromRoot()`.
+`loadBrowserScript()`, `fromRoot()`, `installVan()`, `stubDocument()`.
+
+**Unit-testing code that builds UI with van.js.** `await installVan()` makes
+`globalThis.van` the real `ui/vanjs.mjs` over a small stub document and returns
+`{van, document, restore}` — call `restore()` in `test.afterAll`. Elements keep
+their children, attributes, properties, `classList` and listeners, and
+`element.dispatchEvent({type: "keydown", key: "Escape"})` runs the handlers a
+component attached (`click()` likewise). It has no layout, no event bubbling
+and no selector engine — `querySelector` never finds anything; a test that
+needs those is an `e2e` test. Do not stub `van.tags` with a private `Proxy` —
+that only proves the import did not throw.
 
 Worker options a project sets in `use`: `xopatEnv`, `xopatDevMode`,
 `xopatServerLogLevel`, `xopatServerEnv` (extra process environment for the
@@ -316,7 +326,7 @@ The synthetic pyramid is what lets a clean checkout run browser tests at all —
 no image server, no download, no credentials, and its tile pattern is diagnostic
 rather than decorative. `ensureSyntheticSlide()` is importable from the harness;
 `test/env/synthetic.json` is now nothing but a layer list over
-`env/parts/data/synthetic-dzi.json`, so `npm run up:dev -- synthetic` and the
+`env/parts/data/synthetic-dzi.json`, so `npm run up:dev -- default` and the
 `synthetic` project run the same deployment rather than two that drift.
 
 The fetched slides are **checksum-verified**: a mismatch deletes the download

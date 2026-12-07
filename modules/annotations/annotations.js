@@ -60,6 +60,12 @@ const LOCK_READONLY = lockState(true, true, false, false, 'readOnly.refused', 'W
 const LOCK_BOTH = lockState(true, false, false, false, 'readOnly.refused', 'W_ANNOTATION_READONLY');
 
 window.OSDAnnotations = class extends XOpatModuleSingleton {
+    /**
+     * Which annotation engine provides `OSDAnnotations`. The WebGL engine's
+     * legacy-API layer defines the same global with `engine = "gl"`; code that
+     * must know whether THIS (fabric) engine runs asks this, never `typeof`.
+     */
+    static engine = "fabric";
 
     constructor() {
         super();
@@ -275,7 +281,13 @@ window.OSDAnnotations = class extends XOpatModuleSingleton {
             coalesce: true,
             // Shallow patch merge for the `create + update` rule. Most
             // annotation patches are a small set of property overrides.
-            merge: (prev, next) => ({ ...(prev || {}), ...(next || {}) }),
+            // `prev` may be the live fabric object a `create` was issued with —
+            // spreading it would copy its canvas refs and lose the prototype-held
+            // `type`, so serialize both sides first.
+            merge: (prev, next) => ({
+                ...(prev ? this.serializeAnnotation(prev) : {}),
+                ...(next ? this.serializeAnnotation(next) : {}),
+            }),
             // Persist pending ops to IndexedDB so server sync survives a
             // page reload. Per-resource cap + age guard the storage size.
             persistOutbox: true,
@@ -367,6 +379,63 @@ window.OSDAnnotations = class extends XOpatModuleSingleton {
 
         this._registerLockGuard();
         this._mirrorPipelineFailures();
+        this._trackUnsavedChanges();
+    }
+
+    /**
+     * Tell the IO pipeline which slides hold unsaved annotation work, so Save
+     * can be offered and leaving the page warns. The pipeline clears a slide's
+     * mark once its bundle reaches a persisting sink (or the file Export), and
+     * ignores marks raised while it hydrates us. See "Dirty state" in
+     * src/IO_PIPELINE.md.
+     *
+     * A bound `crud:*` sink stores each edit as it happens; its outbox reports
+     * what is still at risk, so marking the bundle too would leave a mark that
+     * only an explicit Save could clear.
+     * @private
+     */
+    _trackUnsavedChanges() {
+        const pipeline = globalThis.IO_PIPELINE;
+        if (!pipeline?.markDirty) return;
+        const markFor = (capabilityId) => (e) => {
+            if (pipeline.isEnabled(this.uid, capabilityId)) return;
+            const viewer = e?.eventSource?.viewer;
+            if (viewer) this.io.markDirty(viewer);
+        };
+        const annotationEdit = markFor("crud:annotation");
+        for (const name of [
+            'annotation-create', 'annotation-delete', 'annotation-replace', 'annotation-edit-end',
+            'annotation-preset-change', 'annotation-add-comment', 'annotation-delete-comment',
+            'annotation-readonly-change', 'annotation-lock-change', 'annotation-set-private',
+            'layer-added', 'layer-removed',
+        ]) this.addFabricHandler(name, annotationEdit);
+        // A user file import or a bulk add (scripting, job results) and their
+        // undo/redo; restore/hydration loads raise `load-objects` and are
+        // suppressed by the pipeline anyway.
+        const userLoads = new Set(['import', 'import-undo', 'bulk-add', 'bulk-add-undo', 'bulk-add-redo']);
+        this.addFabricHandler('annotation-loaded', (e) => {
+            if (userLoads.has(e?.reason)) annotationEdit(e);
+        });
+        // Layer edits (rename, reorder, moving annotations between layers or
+        // within one). Visibility is view state, and a load is not an edit.
+        this.addFabricHandler('layer-objects-changed', (e) => {
+            if (e?.kind !== 'visibility' && e?.kind !== 'load') annotationEdit(e);
+        });
+        // The palette is shared by every open slide, and each slide's bundle
+        // carries it. `preset-create` is left out: presets are also created
+        // implicitly (defaults, auto-select), and a new preset is only work
+        // once it is edited or used.
+        const presetEdit = (e) => {
+            // A merge import (slide hydration, possibly for ANOTHER viewer whose
+            // restore guard does not cover this one) is loaded data, not user work.
+            if (e?.imported) return;
+            if (pipeline.isEnabled(this.uid, "crud:preset")) return;
+            for (const viewer of VIEWER_MANAGER.viewers || []) {
+                if (viewer?.world?.getItemCount?.()) this.io.markDirty(viewer);
+            }
+        };
+        this.addHandler('preset-update', presetEdit);
+        this.addHandler('preset-delete', presetEdit);
     }
 
     /**
@@ -901,7 +970,12 @@ window.OSDAnnotations = class extends XOpatModuleSingleton {
 					if (instance.canvas === item.canvas) { owner = instance; break; }
 				}
 			}
-			return this.externalizeLayer(item.toObject(this._importSerializationProps()), owner);
+			const plain = this.externalizeLayer(item.toObject(this._importSerializationProps()), owner);
+			// DEPRECATED dual-write on the CRUD wire, one release: a storage backend
+			// written against the old record still finds a bare `layerID`. Files and
+			// convertors (externalizeLayer alone) do not get it; inbound, `layer` wins.
+			if (plain?.layer?.id !== undefined) plain.layerID = plain.layer.id;
+			return plain;
 		}
 		return OpenSeadragon.extend(true, Array.isArray(item) ? [] : {}, item);
 	}
@@ -923,7 +997,7 @@ window.OSDAnnotations = class extends XOpatModuleSingleton {
 		if (!plain || typeof plain !== "object") return plain;
 		const id = plain.layerID;
 		delete plain.layerID;
-		if (id === undefined || id === null || String(id) === "") {
+		if (!this.layersEnabled || id === undefined || id === null || String(id) === "") {
 			delete plain.layer;
 		} else {
 			plain.layer = wrapper?.describeLayer(id) || { id: String(id) };
@@ -2351,6 +2425,14 @@ window.OSDAnnotations = class extends XOpatModuleSingleton {
         this._annotationFilters = [];
 		this._exportPrivateAnnotations = this.getStaticMeta("exportPrivate", true) !== false;
 		this._provideDefaultPresets = this.getStaticMeta("provideDefaultPresets", true);
+		/**
+		 * Whether annotation layers exist in this deployment (static meta `layers`).
+		 * Off: no layer is created, no record carries `layer`, no `layer-change`
+		 * patch is sent — for a destination with nowhere to keep layers.
+		 * @member {boolean}
+		 * @readonly
+		 */
+		this.layersEnabled = this.getStaticMeta("layers", true) !== false;
         this.cursor = {
 			mouseTime: Infinity, //OSD handler click timer
 			isDown: false,  //FABRIC handler click down recognition
@@ -2363,6 +2445,13 @@ window.OSDAnnotations = class extends XOpatModuleSingleton {
 		 * @member {OSDAnnotations.PresetManager}
 		 */
 		this.presets = new OSDAnnotations.PresetManager("presets", this);
+		// Annotations read color/label from their preset at render time; a preset
+		// edit must bump the visuals version, or objects keep the old look until
+		// something (e.g. selection) re-renders them one by one.
+		const refreshPresetVisuals = () => this.reapplyVisuals();
+		this.addHandler('preset-update', refreshPresetVisuals);
+		this.addHandler('preset-meta-add', refreshPresetVisuals);
+		this.addHandler('preset-meta-remove', refreshPresetVisuals);
 
 		/**
 		 * FreeFormTool reference
@@ -2999,10 +3088,20 @@ OSDAnnotations.AnnotationState = class {
 	}
 
 	/**
-	 * @private
-	 * Some modes have custom controls,
-	 * note that behaviour of this is still not very well designed, e.g. if used in one
-	 * plugin it should not be used in others
+	 * Controls shown in the host's mode-options panel while this mode is active.
+	 * Build them as DOM (van.js / UI components) with real listeners that close
+	 * over this mode — never as an HTML string with inline `on*` handlers.
+	 * Called each time the mode becomes active, so return fresh nodes reflecting
+	 * the current state.
+	 * @return {Node|UI.BaseComponent|null} controls, or null for none
+	 */
+	customControls() {
+		return null;
+	}
+
+	/**
+	 * @deprecated Override {@link customControls} instead. A string returned here
+	 *   is sanitized by the host before display, which strips inline handlers.
 	 * @return {string} HTML for custom controls
 	 */
 	customHtml() {
@@ -3085,6 +3184,8 @@ OSDAnnotations.AnnotationState = class {
 		const api = base.bindInvocationContext({
 			scriptingContext: {
 				id: `__annotations_${this._id}_${uid}__`,
+				// Pin the instance: `uniqueId` repeats when this slide is open twice.
+				getActiveViewer: () => viewer,
 				getActiveViewerContextId: () => uid,
 				activeViewerContextId: uid,
 				isConsentDialogBypassed: () => false,
@@ -3252,10 +3353,6 @@ OSDAnnotations.StateAuto = class extends OSDAnnotations.AnnotationState {
 	//
 	// 	return true; //considered as handled
 	// }
-
-	customHtml() {
-		return "";
-	}
 
 	get defaultKeyCombo() {
 		return "KeyQ";

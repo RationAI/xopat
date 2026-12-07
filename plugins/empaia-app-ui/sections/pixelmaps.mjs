@@ -23,11 +23,21 @@ export function createPixelmapsSection(plugin, pixelmaps) {
     return div({ class: "flex flex-col gap-1" },
         h3({ class: "font-semibold text-xs" }, t("pixelmaps.title")),
         p({ class: "text-xs opacity-60" }, t("pixelmaps.hint")),
-        ...pixelmaps.map(pixelmap => pixelmapCard(plugin, pixelmap)),
+        ...pixelmaps.map(pixelmap => pixelmapCard(plugin, pixelmap, pixelmaps)),
     );
 }
 
-function pixelmapCard(plugin, pixelmap) {
+/** EAD / server name of a class value, never the raw dotted id. */
+function classLabel(plugin, value) {
+    return plugin.workbench.getClassLabel?.(value) || String(value ?? "");
+}
+
+/** Map name, with its time when another map in the list shares the name (module owns the rule). */
+export function pixelmapName(plugin, map, maps) {
+    return plugin.workbench.getPixelmapName?.(map, maps) || map?.name || String(map?.id ?? "");
+}
+
+function pixelmapCard(plugin, pixelmap, siblings = []) {
     const t = (key, args) => plugin.t(key, args);
     const id = String(pixelmap.id);
     const nominal = pixelmap.type === "nominal_pixelmap";
@@ -35,7 +45,7 @@ function pixelmapCard(plugin, pixelmap) {
     return div({ class: "rounded bg-base-200 p-2 flex flex-col gap-1" },
         div({ class: "flex items-center gap-2" },
             i({ class: "ph-light ph-grid-nine" }),
-            span({ class: "flex-1 truncate", title: pixelmap.description || id }, pixelmap.name || id),
+            span({ class: "flex-1 truncate", title: pixelmap.description || id }, pixelmapName(plugin, pixelmap, siblings)),
             span({ class: "badge badge-ghost badge-xs" }, t(`pixelmaps.type.${pixelmap.type}`)),
         ),
 
@@ -51,11 +61,29 @@ function pixelmapCard(plugin, pixelmap) {
     );
 
     function channelOptions(map) {
-        const names = new Map((map.channel_class_mapping ?? [])
-            .map(entry => [entry.number_value, entry.class_value]));
-        return Array.from({ length: map.channel_count }, (_, index) =>
-            option({ value: String(index) }, names.get(index) ?? t("pixelmaps.channelN", { index })));
+        return pixelmapChannelOptions(plugin, map, plugin.workbench.getPixelmapSource?.(id));
     }
+}
+
+/**
+ * Channel choices for a multi-channel map.
+ *
+ * The current selection is marked: the card is rebuilt on every refresh, and a
+ * select without `selected` snapped back to channel 0 while the layer kept
+ * drawing the one the user picked. Nominal maps also offer "All channels"
+ * (`-1`), which draws every class mask at once.
+ */
+export function pixelmapChannelOptions(plugin, map, source) {
+    const t = (key, args) => plugin.t(key, args);
+    const names = new Map((map.channel_class_mapping ?? [])
+        .map(entry => [entry.number_value, entry.class_value]));
+    const selected = source?.getChannel?.() ?? 0;
+    const all = map.type === "nominal_pixelmap"
+        ? [option({ value: "-1", selected: selected < 0 }, t("pixelmaps.allChannels"))]
+        : [];
+    return [...all, ...Array.from({ length: map.channel_count }, (_, index) =>
+        option({ value: String(index), selected: selected === index },
+            names.has(index) ? classLabel(plugin, names.get(index)) : t("pixelmaps.channelN", { index })))];
 }
 
 /**
@@ -137,7 +165,7 @@ function legend(plugin, pixelmapId) {
                     // content; the value comes from our own LUT, never from input.
                     style: `background: rgb(${entry.color[0]}, ${entry.color[1]}, ${entry.color[2]})`,
                 }),
-                span({ class: "text-xs truncate", title: entry.classValue }, entry.classValue),
+                span({ class: "text-xs truncate", title: entry.classValue }, classLabel(plugin, entry.classValue)),
             )));
     };
 }

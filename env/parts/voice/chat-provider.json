@@ -1,0 +1,15 @@
+{
+  "$meta": {
+    "description": "Voice dictation transcribed by whichever chat provider can transcribe",
+    "dimension": "voice"
+  },
+  /* Speech to text through the chat broker (`modules/speech-to-text`, driver
+     "vercel"): no extra key — it uses a composed `chat/*` provider that offers
+     transcription. Compose at least one. */
+  "modules": {
+    "speech-to-text": {
+      "enabled": true,
+      "driver": "vercel"
+    }
+  }
+}
