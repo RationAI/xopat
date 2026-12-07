@@ -137,6 +137,9 @@ addPlugin('analyze-dev', class extends XOpatPlugin {
                 this._jobHistory.revision.val;
                 this._refreshRecentApps();
             });
+            // Job History stores the app name from when the job ran; load the current names
+            // so a renamed app is not listed under its old name.
+            this._loadAppNames();
         }
 
         if (tab && !tab.__analyzeDocCloserAttached) {
@@ -450,6 +453,7 @@ addPlugin('analyze-dev', class extends XOpatPlugin {
                 if (desc.includes('NO-OP') || desc.includes('NO_OP')) return false;
                 return !hiddenApps.has(String(app?.id || app?.app_id));
             });
+            this._rememberAppNames(all);
         } catch (e) {
             console.warn('[analyze] failed to fetch apps, showing empty list', e);
         }
@@ -675,6 +679,23 @@ addPlugin('analyze-dev', class extends XOpatPlugin {
         });
     }
 
+    async _loadAppNames() {
+        try {
+            const resp = await window.EmpaiaStandaloneJobs?.getApps?.();
+            this._rememberAppNames(Array.isArray(resp?.items) ? resp.items : []);
+        } catch (e) {
+            console.warn('[analyze] failed to fetch app names for Recent Apps', e);
+        }
+    }
+
+    /** Keep the current app names (app id -> name) and relabel Recent Apps with them. */
+    _rememberAppNames(apps) {
+        this._appNames = new Map(apps
+            .map(app => [String(app?.id || app?.app_id), app?.name_short || app?.name])
+            .filter(([, name]) => name));
+        this._refreshRecentApps();
+    }
+
     /** Rebuild the Recent Apps submenu from the job history. */
     _refreshRecentApps() {
         const tab = this._analyzeTab;
@@ -685,7 +706,7 @@ addPlugin('analyze-dev', class extends XOpatPlugin {
         });
         item.children = recent.map(({ appId, appName, entry }) => ({
             id: `recent-app-${appId}`,
-            label: appName,
+            label: this._appNames?.get(String(appId)) || appName,
             onClick: () => {
                 this._collapseDropdown(tab);
                 this._runRecentApp(entry);
