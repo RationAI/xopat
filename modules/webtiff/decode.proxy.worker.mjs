@@ -114,7 +114,10 @@ async function handle(message) {
             // wait for it rather than find `initialized` still null.
             initialized = (async () => {
                 const { default: createModule } = await import(/* @vite-ignore */ message.wasmUrl);
-                decoder = new Decoder(await createModule());
+                // This worker's share of the pool-wide block-cache budget. One heap
+                // serves every file open here, so this is the bound that matters;
+                // the per-file `cacheBytes` still applies inside it.
+                decoder = new Decoder(await createModule(), { cacheBudget: message.cacheBudget || 0 });
             })();
             await initialized;
             return { result: { buildInfo: decoder.buildInfo } };
@@ -167,7 +170,13 @@ async function handle(message) {
             const ready_ = await ready("close");
             ready_.close(message.file);
             files.delete(message.file);
-            return { result: null };
+            // The pool decides from this whether the worker is worth recycling:
+            // closing frees space inside the heap, never the heap itself.
+            return { result: ready_.stats() };
+        }
+        case "stats": {
+            const ready_ = await ready("stats");
+            return { result: ready_.stats() };
         }
         case "abort":
             reads.get(message.target)?.abort();

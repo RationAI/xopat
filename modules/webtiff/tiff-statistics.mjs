@@ -16,8 +16,9 @@
  * is safe: it seeds a shader's window controls, stays adjustable, and never
  * touches the pixels handed to the renderer.
  *
- * Cost is one read of the smallest pyramid level, through the same worker and the
- * same range-request stack as any tile.
+ * Cost is one read of the smallest pyramid level, decoded down to at most
+ * `MEASURE_EDGE` on its longest side, through the same worker and the same
+ * range-request stack as any tile.
  *
  * @module webtiff/tiff-statistics
  */
@@ -43,6 +44,18 @@ const MAX_SAMPLES = 65536;
  * requests, to seed a control the user can drag. Refuse instead, and say so.
  */
 const MAX_MEASURED_PIXELS = 32 * 1024 * 1024;
+
+/**
+ * Longest edge of the window the measurement is decoded at.
+ *
+ * The overview is read downsampled, never at its own size. At full size a
+ * 5000² level of a 7-channel 16-bit slide is ~350 MB, held three times over at
+ * the peak (wasm heap, the worker's copy, the transferred one) — for a
+ * percentile computed from 65 536 samples. 512² already yields 262 144 per
+ * band, so the downsample costs the estimate nothing.
+ */
+const MEASURE_EDGE = 512;
+
 
 /**
  * Percentile of an unsorted typed array, ignoring non-finite samples.
@@ -95,6 +108,7 @@ export async function measureChannelRanges(file, descriptor) {
         return undefined;
     }
 
+    const scale = Math.min(1, MEASURE_EDGE / Math.max(level.width, level.height));
     let bands;
     try {
         ({ bands } = await file.readRegion({
@@ -109,6 +123,12 @@ export async function measureChannelRanges(file, descriptor) {
             y0: 0,
             x1: level.width,
             y1: level.height,
+            outWidth: Math.max(1, Math.round(level.width * scale)),
+            outHeight: Math.max(1, Math.round(level.height * scale)),
+            // Nearest: the bands must stay real sample values. A box or bilinear
+            // filter would average them and pull the high percentile down on
+            // exactly the sparse, bright structures the window exists to show.
+            resample: "nearest",
             output: "tiffRaster",
         }));
     } catch (e) {

@@ -61,12 +61,6 @@ export class WebTiffTextureSet {
  */
 
 /**
- * `readRegion` takes the resampler as the decoder's own enum, not by name.
- * 3 = box, the right filter for a downscale.
- */
-const RESAMPLE_BOX = 3;
-
-/**
  * Above this, the coarsest level is not an overview but the slide itself (a file
  * with no pyramid), and rendering a thumbnail from it means decoding everything.
  */
@@ -290,6 +284,30 @@ function readOverridesFrom(decoderOptions) {
 }
 
 /**
+ * Lanes for an `rgba8` read of a single-channel *data* file.
+ *
+ * Since web-tiff 0.2 `rgba8` fills lanes positionally, so a 16-bit grey, float or
+ * 12-in-16 plane comes out red. The documented answer is
+ * `format.image.rgbaChannels: [0, 0, 0]`, but the vendored build merges that
+ * option and never writes it into the read request (see UPSTREAM.md,
+ * *web-tiff — `rgbaChannels` never reaches the decoder*). Naming the channel
+ * three times through `channels` gives the same picture today. 8-bit grey is
+ * not affected: it resolves to `image` and keeps the grayscale path.
+ *
+ * Only when the slide made no channel selection of its own.
+ *
+ * @param {object|undefined} descriptor the file's `descriptor`
+ * @param {object|undefined} overrides the slide's per-read overrides
+ * @return {{channels: number[]}|undefined}
+ */
+function greyLanesFor(descriptor, overrides) {
+    if (overrides?.channels) return undefined;
+    if (descriptor?.samplesPerPixel !== 1) return undefined;
+    if (descriptor?.interpretationResolved !== "data") return undefined;
+    return { channels: [0, 0, 0] };
+}
+
+/**
  * Build the xOpat tile-source class.
  *
  * @param {object} OpenSeadragon
@@ -486,7 +504,8 @@ export function installWebTiffTileSource(OpenSeadragon, defaults = {}) {
                 outWidth: Math.max(1, Math.round(level.width * scale)),
                 outHeight: Math.max(1, Math.round(level.height * scale)),
                 output: "rgba8",
-                resample: RESAMPLE_BOX,
+                ...greyLanesFor(this._file.descriptor, this._readOverrides),
+                resample: "box",    // the right filter for a downscale
             });
 
             // Through the shared flattener rather than wrapping `packs[0]`: the
@@ -556,6 +575,11 @@ export function installWebTiffTileSource(OpenSeadragon, defaults = {}) {
                 return;
             }
 
+            // A tile request is use: a preview card rendering on a detached tiled
+            // image is in no world, and this is what tells the owning cache it
+            // is still wanted (`source-cache.mjs`, `isEvictableSource`).
+            this._lastActivity = Date.now();
+
             const controller = new AbortController();
             context.userData.abortController = controller;
 
@@ -568,6 +592,7 @@ export function installWebTiffTileSource(OpenSeadragon, defaults = {}) {
                 // either; the decoder falls back to the file's own options for
                 // whatever is absent (see `setSourceOptions`).
                 ...this._readOverrides,
+                ...(output === "rgba8" ? greyLanesFor(this._file.descriptor, this._readOverrides) : undefined),
                 output,
                 signal: controller.signal,
             }).then(async ({ header, packs }) => {

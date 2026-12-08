@@ -30,7 +30,7 @@ import { registerRawTiffConverters } from "./raw-tiff.mjs";
 import { describeTileSource, descriptorsDiffer } from "./tiff-metadata.mjs";
 import { buildAutoShaders, shadersAreAutoOwned, stripAutoDerived } from "./auto-config.mjs";
 import { measureChannelRanges } from "./tiff-statistics.mjs";
-import { isEvictableSource } from "./source-cache.mjs";
+import { isEvictableSource, IDLE_GRACE_MS } from "./source-cache.mjs";
 import { onDiagnostic } from "./dist/web-tiff.mjs";
 
 const MODULE_ID = "webtiff";
@@ -72,6 +72,8 @@ const adapter = window.HttpClient?.createAdapter?.();
 if (!adapter) {
     console.error("[webtiff] HttpClient is unavailable; slides cannot be fetched.");
 }
+// A server that ignores `Range` is refused by the decoder's own byte source
+// (`WebTiffHttpError`, status 200) before the body is read — web-tiff 0.2.
 const httpFetch = adapter
     ? (url, init) => adapter.fetch(url, init)
     : () => Promise.reject(new Error("webtiff: HttpClient is unavailable; refusing to fetch without it."));
@@ -141,7 +143,11 @@ const pool = new ProxyDecoderPool({
     build: meta("threads", false) ? "mt" : "st",
     blockSize: Number(meta("blockSize", 0)) || undefined,
     cacheBytes: Number(meta("workerCacheBytes", 0)) || undefined,
-    byteCacheBlocks: Number(meta("byteCacheBlocks", 96)),
+    cacheBudget: Number(meta("cacheBudget", 0)) || 0,
+    workersPerFile: Number(meta("workersPerFile", 2)) || undefined,
+    recycleHeapBytes: Number(meta("recycleHeapBytes", 64 * 1024 * 1024)),
+    byteCacheBytes: Number(meta("byteCacheBytes", 16 * 1024 * 1024)),
+    debug,
     fetch: httpFetch,
     onWarning: reportDecoderWarning,
 });
@@ -415,8 +421,15 @@ function sourceInUse(source) {
  *
  * "Idle" is decided by `isEvictableSource` (`source-cache.mjs`), which is where
  * the reasoning lives — the short version is that a source still opening is in
- * no viewer's world and must not be mistaken for one nobody wants.
+ * no viewer's world and must not be mistaken for one nobody wants, while a
+ * ready one nobody mounted (a slide-list card) becomes idle after a quiet period.
+ *
+ * Runs on every insert and on every viewer close. When the map is still over its
+ * bound because some sources are only *waiting* out that quiet period, it runs
+ * once more after it — otherwise a slide list scrolled once and then left alone
+ * would keep every card's slide open until the next insert.
  */
+let trimTimer = null;
 function trimSources() {
     if (sources.size <= maxOpenSlides) return;
     for (const [key, source] of sources) {
@@ -430,7 +443,17 @@ function trimSources() {
             console.warn("[webtiff] closing an idle slide failed:", e?.message || e);
         }
     }
+    if (sources.size > maxOpenSlides && !trimTimer) {
+        trimTimer = setTimeout(() => {
+            trimTimer = null;
+            trimSources();
+        }, IDLE_GRACE_MS + 1000);
+    }
 }
+
+// A closed viewer leaves its slides in no world: give the bound a chance to act
+// now rather than at the next open.
+window.VIEWER_MANAGER?.broadcastHandler?.("close", () => trimSources());
 
 /**
  * Point a source at the client that owns its URL.
@@ -494,10 +517,12 @@ function sourceFor(url, client, decoderOptions) {
         sources.delete(key);
         sources.set(key, cached);       // refresh recency
         stampClient(cached, client);
+        cached._lastActivity = Date.now();
         return cached;
     }
     if (cached && !cached.__xopatOpenFailure) {
         stampClient(cached, client);
+        cached._lastActivity = Date.now();
         return cached;                  // still opening
     }
 
@@ -518,6 +543,13 @@ function sourceFor(url, client, decoderOptions) {
         source.__xopatOpenFailure = (typeof e?.message === "string" ? e.message : e?.message?.message)
             || "[webtiff] the slide failed to open";
     });
+    // The quiet period that makes a never-mounted source idle starts when it is
+    // ready, not when it was requested — a slow header must not arrive already
+    // expired and be closed before its open can mount it.
+    source._lastActivity = Date.now();
+    source.promises?.ready?.promise?.then(
+        () => { source._lastActivity = Date.now(); },
+        () => {});
     sources.set(key, source);
     trimSources();
     return source;

@@ -49,21 +49,31 @@
 
   // --- decode transport -----------------------------------------------------
 
-  // Decode workers. 0 = auto (half the cores, at most 4). Each worker holds its
-  // own decoder block cache, and a slide is opened on a worker only when a tile
-  // read finds the others busy.
+  // Decode workers. 0 = auto (half the cores, at most 4). Each worker has its
+  // own WebAssembly heap holding the block caches of the slides open on it.
   "decodeWorkers": 0,
+  // Most workers one slide is opened on. A slide opens on the worker with the
+  // fewest slides and spreads to another only when a tile read finds its
+  // workers busy. Per open slide the decoder caches cost about
+  // workersPerFile × workerCacheBytes.
+  "workersPerFile": 2,
   // Decoder block cache per worker per slide, bytes. 0 = the decoder's default
-  // (32 MB). Lower it on memory-constrained deployments that open many slides.
+  // (8 MB). Directory structure is pinned on top of it.
   "workerCacheBytes": 0,
+  // Decoder block cache of the whole pool, bytes, split evenly between workers.
+  // 0 = no pool-wide bound (only workerCacheBytes per slide).
+  "cacheBudget": 0,
+  // WebAssembly memory never shrinks. A worker left with no slide open and a heap
+  // at least this large is replaced by a fresh one. 0 = never.
+  "recycleHeapBytes": 67108864,
   // Range-request granularity, bytes. 0 = the decoder's default (64 KB).
   "blockSize": 0,
-  // How many recently fetched blocks the main thread keeps, so a second worker
-  // opening the same slide re-reads its header from memory rather than the
-  // network. Blocks are `blockSize` each — 96 blocks ≈ 6 MB at the default.
-  "byteCacheBlocks": 96,
-  // Slides whose decoder handles stay open. The least recently used slide that no
-  // viewer is showing is closed once this is exceeded.
+  // Main-thread cache of fetched byte ranges, per open slide, bytes. It spares a
+  // second worker opening the same slide the header round trips.
+  "byteCacheBytes": 16777216,
+  // Idle slides whose decoder handles stay open. A slide on screen or still
+  // opening is never closed; one shown and closed is idle at once; one opened
+  // but never mounted (a slide-list card) is idle after 30 s untouched.
   "maxOpenSlides": 4,
   // Pack tiles as 8-bit when the file needs no more than 8 bits (halves the
   // upload for ordinary colour slides). Files that need more still get RGBA16F.

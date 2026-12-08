@@ -50,12 +50,29 @@ thread through `HttpClient`, decode in workers** — using `openTiff`'s document
 
 Two consequences worth knowing:
 
-- **Byte answers are cached on the main thread** (`byteCacheBlocks`), so the
-  second worker that opens the same slide re-reads its header from memory instead
-  of the network.
-- **A slide is opened on more than one worker, lazily** — only when a tile read
-  finds the previous worker busy. The bundle's pool pins a file to one worker,
-  which serializes an entire viewport's decode behind a single core.
+- **Byte answers are cached on the main thread** (`byteCacheBytes` per slide), so
+  the second worker that opens the same slide re-reads its header from memory
+  instead of the network.
+- **A slide is opened on at most `workersPerFile` workers** (default 2). It opens
+  on the worker holding the fewest slides and spreads to a second one only when a
+  tile read finds its worker busy. The bundle's pool pins a file to one worker,
+  which serializes a viewport's decode behind a single core; letting every worker
+  open every slide (as this pool used to) multiplied each slide's block cache by
+  the pool size.
+
+### Memory
+
+What one open slide costs, roughly: `workersPerFile × workerCacheBytes` of decoder
+block cache (8 MB each by default, directory structure pinned on top) plus up to
+`byteCacheBytes` on the main thread. `cacheBudget` bounds all decoder caches
+together, split evenly between workers. Decoded tiles are a separate cost: they
+live in OpenSeadragon's tile cache, which is bounded by tile count, not bytes.
+
+WebAssembly memory only grows. Closing a slide frees space inside a worker's heap,
+not the heap, so a worker left with no slide open and a heap of at least
+`recycleHeapBytes` is replaced by a fresh one. A worker that crashes is replaced
+too, and its slides reopen on the next read. `pool.stats()` (`decode-pool.mjs`)
+reports each worker's files, cache and heap.
 
 The fetch itself is `HttpClient.createAdapter()`: it routes each URL to the
 client owning it and falls back to plain `fetch` for a URL no protocol claims, so
@@ -63,18 +80,17 @@ this module never has to know which deployment it runs in.
 
 ### Upstream
 
-The clean fix is a `kind: "proxy"` source in web-tiff's own worker protocol, so
-the library can serve bytes from the host without a xOpat-side pool at all
-(§8, *library fixes belong in the library*). Until then `decode-pool.mjs` +
-`decode.proxy.worker.mjs` are the adapter — both built on public API, neither
-patching the bundle.
+The clean fix is a host-served byte source in web-tiff's own worker protocol, so
+the library's pool — with its file affinity, `cacheBudget`, `workerStats()` and
+`recycleIdleWorkers()` — could be used as shipped (§8, *library fixes belong in
+the library*). Until then `decode-pool.mjs` + `decode.proxy.worker.mjs` are the
+adapter: both built on public API (`Decoder`, `toSource`), neither patching the
+bundle, and the pool ports those memory controls itself.
 
 Requests against the vendored bundle that are still open are written down in
-[`UPSTREAM.md`](../../UPSTREAM.md) at the repo root, not here. Two that were —
-JPEG/YCbCr decoding to subsampled planes, and the tile source indexing its own
-level array absolutely — landed in web-tiff 0.1.0, which is what `dist/` now
-carries; the bundle exports `VERSION`, so which copy is loaded is checkable at
-runtime rather than by diffing the `.wasm`.
+[`UPSTREAM.md`](../../UPSTREAM.md) at the repo root, not here. `dist/` carries
+web-tiff `0.2.0-beta.0` (`VERSION`); its `MIGRATING.md` lists what changed.
+Probe capabilities rather than versions — `Array.isArray(file.levels[0]?.planes)`.
 
 ## What a tile arrives as
 
@@ -275,6 +291,15 @@ describes a source this module already owns — none of it confers ownership:
    `webtiff.d.ts`, a plain data contract also implemented by the WSI-Service tile
    sources when they negotiated `image_format=tiff`.
 
+What the decoder stacks (web-tiff 0.2): same-size directories are read as one
+channel stack, except pages that are pictures in their own right (palette,
+bilevel, colour) unless OME-XML declares several channels
+(`layout_pages_not_stacked`, info). An OME stack that includes Z slices or time
+points is read in full and reports `layout_stack_includes_zt`; each
+`encoding.channels[i]` then carries `omePlane: {c, z, t}`. Both arrive through the
+module's decoder-warning reporter. The descriptor is frozen and shared: copy it
+before changing anything.
+
 For a `tiff`-protocol slide the chain is walked in an awaited `before-open`
 handler, which reads the header first (the source is memoized, so the open that
 follows reuses it). The layout is therefore known *before* the shader
@@ -340,8 +365,18 @@ the header and re-fetching every block, so sources are cached by URL and reused;
 deliberately a no-op.
 
 Because that memory is real, the cache is bounded by `maxOpenSlides`: the least
-recently used slide **that no viewer is showing** is closed for good. A slide
-still on screen is never evicted.
+recently used **idle** slide is closed for good. Idle means (`source-cache.mjs`):
+
+- a slide still on screen is never evicted, nor one whose header is still being read;
+- a slide that was on screen and no longer is, is idle at once;
+- a slide that was opened but never mounted — a slide-list card, which renders on a
+  detached tiled image — is idle once nothing has touched it (no open, no tile
+  request) for 30 s. Before this, such slides were never closed, so scrolling a
+  slide list kept every slide in it open for the rest of the session.
+
+The bound is checked on every new slide, on every viewer close, and once more
+after the quiet period when only waiting sources kept it over. It limits *idle*
+slides: a session that shows six slides at once keeps six open.
 
 ## Replacing `geotiff`
 
@@ -476,8 +511,11 @@ request, so a cross-origin store must both answer correctly and let the browser
 - `Access-Control-Expose-Headers: Content-Range, Accept-Ranges` — **without this
   the open fails with "answered a range request without a usable Content-Range"
   even though the server did everything right**
-- a server that answers `200` to a `Range` request makes the decoder download the
-  whole file
+- a server that answers `200` to a `Range` request is refused by the decoder
+  before the body is read (`WebTiffHttpError`, status 200, "ignored the Range
+  header"); accepting it would mean holding the whole file in memory for as long
+  as the slide is open. xOpat's own `staticRoots` handler answers this way — serve
+  slides from a `core.server.media` root instead
 
 `tmp/slide-fileserver.mjs` already sends all of it.
 
@@ -503,10 +541,13 @@ request, so a cross-origin store must both answer correctly and let the browser
 | `protocolBaseUrl` | `""` | prefix for data ids of that protocol, so sessions can use `"subdir/slide.tif"`; absolute ids are used as-is |
 | `autoWindow` | `"rescue"` | how a measured channel range may seed the shader window — see above |
 | `decodeWorkers` | `0` (auto) | decode workers; auto is half the cores, at most 4 |
-| `workerCacheBytes` | `0` (32 MB) | decoder block cache per worker per slide |
+| `workersPerFile` | `2` | most workers one slide is opened on |
+| `workerCacheBytes` | `0` (8 MB) | decoder block cache per worker per slide |
+| `cacheBudget` | `0` (off) | decoder block cache of the whole pool, split between workers |
+| `recycleHeapBytes` | `67108864` | replace an idle worker whose heap reached this; `0` = never |
 | `blockSize` | `0` (64 KB) | range-request granularity |
-| `byteCacheBlocks` | `96` | blocks the main thread keeps, shared by all workers |
-| `maxOpenSlides` | `4` | slides whose decoder handles stay open |
+| `byteCacheBytes` | `16777216` | main-thread byte-range cache per open slide |
+| `maxOpenSlides` | `4` | *idle* slides whose decoder handles stay open — see *Slide handles are reused, and bounded* |
 | `preferRGBA8` | `true` | pack as 8-bit when the file needs no more |
 | `forceRGBA16F` | `false` | diagnostic: always pack half-float |
 | `decodeRawTiffTiles` | `true` | provide the `rawTiff` converter edges for WSI-Service tiles |

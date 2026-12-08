@@ -16,8 +16,18 @@
  * This is a xOpat-side adapter around a library gap, not a patch of the library:
  * everything here is the documented `{ pool }` extension point of `openTiff`,
  * plus a worker of our own that speaks the same decoder API. The clean fix is a
- * `kind: "proxy"` source in web-tiff's own worker protocol — see README,
- * *Upstream*.
+ * host-served source in web-tiff's own worker protocol — see UPSTREAM.md,
+ * *web-tiff — no host-served byte source for its worker pool*. Until then this
+ * pool ports what the library's own pool does about memory:
+ *
+ *  - **a file lives on at most `workersPerFile` workers** (default 2), chosen by
+ *    fewest open files. Each worker holding a file holds its block cache, so
+ *    "every worker opens every slide" multiplied the cache by the pool size;
+ *  - **a pool-wide `cacheBudget`**, split evenly between workers, bounds every
+ *    block cache together (`Decoder`'s own option);
+ *  - **idle workers are recycled**: WebAssembly memory only grows, so a worker
+ *    with no file open and a heap past `recycleHeapBytes` is replaced;
+ *  - **a crashed worker is replaced**, not left in the pool to fail every tile.
  *
  * @module webtiff/decode-pool
  */
@@ -35,17 +45,9 @@ const defaultPoolSize = () => {
     return Math.min(4, Math.max(1, Math.ceil(cores / 2)));
 };
 
-/**
- * A byte source shared by every worker that opened the same file.
- *
- * Two workers decoding one slide plan overlapping reads — the header region
- * above all, which each of them parses on open. Without a cache that is one
- * duplicated range request per worker per block; with it, the second worker's
- * open is free.
- *
- * Bounded by block count rather than bytes because the decoder only ever asks
- * for block-aligned ranges (64 KB by default), so the two are the same number.
- */
+const DEFAULT_WORKERS_PER_FILE = 2;
+const DEFAULT_BYTE_CACHE_BYTES = 16 * 1024 * 1024;
+const DEFAULT_RECYCLE_HEAP_BYTES = 64 * 1024 * 1024;
 
 /**
  * A human name for a source, for diagnostics that would otherwise carry only a
@@ -65,20 +67,38 @@ function deriveLabel(src) {
     }
 }
 
-class CachedByteSource {
+/**
+ * A byte source shared by the workers that opened the same file.
+ *
+ * Two workers decoding one slide plan overlapping reads — the header region
+ * above all, which each of them parses on open. Without a cache that is one
+ * duplicated range request per worker per block; with it, the second worker's
+ * open is free.
+ *
+ * Bounded by **bytes**, not by entry count: the decoder coalesces adjacent
+ * blocks into one range, so one entry can be many blocks and a count bound
+ * said nothing about memory. A pending read counts once it lands.
+ */
+export class CachedByteSource {
     /**
      * @param {{getSize: function(): Promise<number>, read: function(number, number, AbortSignal=): Promise<Uint8Array>}} source
-     * @param {number} blocks how many recent reads to keep
+     * @param {number} maxBytes how many bytes of recent reads to keep; 0 disables
      */
-    constructor(source, blocks) {
+    constructor(source, maxBytes) {
         this._source = source;
-        this._blocks = Math.max(0, blocks | 0);
-        /** @type {Map<string, Promise<Uint8Array>|Uint8Array>} insertion order = LRU order */
+        this._maxBytes = Math.max(0, Number(maxBytes) || 0);
+        /** @type {Map<string, {promise: Promise<Uint8Array>, bytes: number}>} insertion order = LRU order */
         this._cache = new Map();
+        this._bytes = 0;
     }
 
     getSize() {
         return this._source.getSize();
+    }
+
+    /** @return {number} bytes currently held */
+    get byteLength() {
+        return this._bytes;
     }
 
     /**
@@ -86,8 +106,8 @@ class CachedByteSource {
      * @param {number} length
      * @return {Promise<Uint8Array>}
      */
-    async read(offset, length) {
-        if (!this._blocks) return this._source.read(offset, length);
+    read(offset, length) {
+        if (!this._maxBytes) return this._source.read(offset, length);
 
         const key = `${offset}:${length}`;
         const hit = this._cache.get(key);
@@ -96,21 +116,41 @@ class CachedByteSource {
             // collapses two workers asking for the same block at the same time.
             this._cache.delete(key);
             this._cache.set(key, hit);
-            return hit;
+            return hit.promise;
         }
 
-        const pending = Promise.resolve(this._source.read(offset, length))
-            .catch((e) => {
-                // A failed read must not be remembered: the retry would replay the
-                // failure forever instead of asking the server again.
-                this._cache.delete(key);
-                throw e;
-            });
-        this._cache.set(key, pending);
-        while (this._cache.size > this._blocks) {
-            this._cache.delete(this._cache.keys().next().value);
+        const entry = { promise: null, bytes: 0 };
+        entry.promise = Promise.resolve(this._source.read(offset, length)).then((bytes) => {
+            // Evicted while in flight: nothing to account for.
+            if (this._cache.get(key) === entry) {
+                entry.bytes = bytes?.byteLength || 0;
+                this._bytes += entry.bytes;
+                this._trim(key);
+            }
+            return bytes;
+        }, (e) => {
+            // A failed read must not be remembered: the retry would replay the
+            // failure forever instead of asking the server again.
+            if (this._cache.get(key) === entry) this._cache.delete(key);
+            throw e;
+        });
+        this._cache.set(key, entry);
+        return entry.promise;
+    }
+
+    /** Drop the oldest landed entries until within budget; never the one just added. */
+    _trim(keep) {
+        for (const [key, entry] of this._cache) {
+            if (this._bytes <= this._maxBytes) return;
+            if (key === keep) continue;
+            this._cache.delete(key);
+            this._bytes -= entry.bytes;
         }
-        return pending;
+    }
+
+    clear() {
+        this._cache.clear();
+        this._bytes = 0;
     }
 }
 
@@ -119,7 +159,10 @@ class CachedByteSource {
  *
  * Byte pulls travel the other way — worker asks, main thread answers — so they
  * are not requests and do not count toward `inFlight`; only decode work does,
- * because that is what the least-busy choice is trying to balance.
+ * because that is what the least-busy choice is trying to balance. `reserved`
+ * counts reads that chose this worker and are still waiting for it to open the
+ * file: without it every tile requested in one tick sees the same counts and
+ * lands on the same worker.
  */
 class WorkerClient {
     /**
@@ -127,14 +170,22 @@ class WorkerClient {
      * @param {object} handlers
      * @param {function(object, WorkerClient): void} handlers.onPull
      * @param {function(object): void} [handlers.onWarning]
+     * @param {function(WorkerClient, Error): void} [handlers.onCrash]
      */
-    constructor(worker, { onPull, onWarning }) {
+    constructor(worker, { onPull, onWarning, onCrash }) {
         this._worker = worker;
         this._pending = new Map();
         this._nextId = 1;
         this.inFlight = 0;
-        /** Files this worker has open, keyed by our source id. */
+        this.reserved = 0;
+        /** Last heap size the worker reported (on close / stats). */
+        this.heapBytes = 0;
+        /** Set once the worker is replaced; nothing may be sent to it any more. */
+        this.retired = false;
+        /** Files this worker has open, keyed by our source id → Promise<remote id>. */
         this.files = new Map();
+        /** Resolves once `init` has answered; see {@link ProxyDecoderPool#_spawn}. */
+        this.started = null;
 
         this.ready = new Promise((resolve) => {
             const onReady = (event) => {
@@ -167,12 +218,25 @@ class WorkerClient {
 
         worker.addEventListener("error", (event) => {
             // A worker that died takes every request on it with it; failing them
-            // is the only way the tiles above ever resolve.
+            // is the only way the tiles above ever resolve. Then it is replaced:
+            // left in the pool with `inFlight = 0` it became everyone's first
+            // choice, and every later tile failed on a broken wasm instance.
             const error = new Error(event.message || "[webtiff] decode worker failed");
-            for (const [, entry] of this._pending) entry.reject(error);
-            this._pending.clear();
-            this.inFlight = 0;
+            this.failAll(error);
+            onCrash?.(this, error);
         });
+    }
+
+    /** @return {number} how much work this worker is committed to */
+    get load() {
+        return this.inFlight + this.reserved;
+    }
+
+    /** Reject everything pending on this worker. */
+    failAll(error) {
+        for (const [, entry] of this._pending) entry.reject(error);
+        this._pending.clear();
+        this.inFlight = 0;
     }
 
     /**
@@ -181,6 +245,9 @@ class WorkerClient {
      * @return {Promise<any>} and the message id, via {@link lastMessageId}
      */
     send(message, transfer = []) {
+        if (this.retired) {
+            return Promise.reject(new Error("[webtiff] decode worker was replaced"));
+        }
         const id = this._nextId++;
         this.lastMessageId = id;
         this.inFlight++;
@@ -192,10 +259,11 @@ class WorkerClient {
 
     /** Fire-and-forget, for the byte answers and aborts that carry no reply. */
     post(message, transfer = []) {
-        this._worker.postMessage(message, transfer);
+        if (!this.retired) this._worker.postMessage(message, transfer);
     }
 
     terminate() {
+        this.retired = true;
         this._worker.terminate();
     }
 }
@@ -210,6 +278,7 @@ function rebuildError(payload) {
     const error = payload?.name === "AbortError"
         ? new DOMException(payload.message || "aborted", "AbortError")
         : new Error(payload?.message || "[webtiff] decode failed");
+    if (payload?.name && payload.name !== "AbortError") error.name = payload.name;
     if (payload?.status != null) error.status = payload.status;
     if (payload?.url) error.url = payload.url;
     if (payload?.code != null) error.code = payload.code;
@@ -219,10 +288,10 @@ function rebuildError(payload) {
 /**
  * A decoder pool that satisfies the `{ pool }` contract of `openTiff`.
  *
- * `openTiff` calls `open(src, options)` once and `read(id, req)` per tile; that
- * is the whole interface. Workers are created on the first open, and a file is
- * opened on a second worker only when a read finds the first one busy — a
- * single-slide session with a warm cache never pays for four block caches.
+ * `openTiff` calls `open(src, options)` once, `read(id, req)` per tile and
+ * `close(id)`; that is the whole interface. Workers are created on the first
+ * open. A file opens on the worker holding the fewest files, and spreads to a
+ * second one (up to `workersPerFile`) only when a read finds its workers busy.
  */
 export class ProxyDecoderPool {
     /**
@@ -230,20 +299,37 @@ export class ProxyDecoderPool {
      * @param {number} [options.size] worker count; defaults to half the cores, max 4
      * @param {string} [options.build] `"st"` (default) or `"mt"`
      * @param {number} [options.blockSize] decoder block size, bytes
-     * @param {number} [options.cacheBytes] decoder block cache per worker, bytes
-     * @param {number} [options.byteCacheBlocks] main-side range cache, in blocks
+     * @param {number} [options.cacheBytes] decoder block cache per file per worker,
+     *      bytes; unset = the library default (8 MB)
+     * @param {number} [options.cacheBudget] decoder block cache of the whole pool,
+     *      bytes, split evenly between workers; 0 = per-file `cacheBytes` only
+     * @param {number} [options.workersPerFile] most workers one file opens on
+     * @param {number} [options.byteCacheBytes] main-thread range cache per file, bytes
+     * @param {number} [options.recycleHeapBytes] replace an idle worker whose heap
+     *      reached this; 0 = never
      * @param {function(object): void} [options.onWarning]
+     * @param {function(...any): void} [options.debug]
      * @param {function(string, init?: object): Promise<Response>} [options.fetch]
      *      the transport every byte travels through; `HttpClient`'s adapter in
      *      xOpat. Not per-open, because `openTiff` does not forward it here.
+     * @param {function(): Worker} [options.createWorker] test seam
      */
     constructor(options = {}) {
         this._options = options;
         this._size = Math.max(1, options.size || defaultPoolSize());
         this._wasmUrl = wasmUrlFor(options.build === "mt" ? "mt" : "st");
+        this._workersPerFile = Math.max(1, Math.min(this._size,
+            Number(options.workersPerFile) || DEFAULT_WORKERS_PER_FILE));
+        this._cacheBudget = Number(options.cacheBudget) > 0
+            ? Math.floor(Number(options.cacheBudget) / this._size) : 0;
+        this._byteCacheBytes = options.byteCacheBytes ?? DEFAULT_BYTE_CACHE_BYTES;
+        this._recycleHeapBytes = options.recycleHeapBytes ?? DEFAULT_RECYCLE_HEAP_BYTES;
+        this._createWorker = options.createWorker
+            ?? (() => new Worker(WORKER_URL, { type: "module" }));
+        this._debug = options.debug || (() => {});
         this._workers = null;
         this._starting = null;
-        this._sources = new Map();      // srcId -> {byteSource, size, openOptions}
+        this._sources = new Map();      // srcId -> {byteSource, size, openOptions, meta}
         this._files = new Map();        // fileId -> {srcId, meta}
         this._nextSrc = 1;
         this._nextFile = 1;
@@ -255,34 +341,48 @@ export class ProxyDecoderPool {
     }
 
     /**
+     * Start one worker: create it, wait for its `ready`, load the wasm.
+     * `started` is set before anything awaits, so a caller holding the client
+     * can always wait for it.
+     * @return {WorkerClient}
+     */
+    _spawn() {
+        const client = new WorkerClient(this._createWorker(), {
+            onPull: (message, worker) => this._servePull(message, worker),
+            onWarning: this._options.onWarning,
+            onCrash: (worker, error) => {
+                console.warn("[webtiff] a decode worker crashed; replacing it:", error?.message || error);
+                this._replace(worker);
+            },
+        });
+        client.started = client.ready
+            .then(() => client.send({ op: "init", wasmUrl: this._wasmUrl, cacheBudget: this._cacheBudget }));
+        return client;
+    }
+
+    /**
      * Create the workers and load the wasm into them — once, for all callers.
      *
-     * The obvious shape (`if (this._workers) return this._workers;` and then fill
-     * the array) is a race, and a loud one: a slide open converts tiles
-     * independently, several at a time, so the second caller sees the array the
-     * first one just assigned, returns immediately, and posts a decode into a
-     * worker whose wasm module has not loaded yet — `Cannot read properties of
-     * null (reading 'open')`, once per tile of the first burst. Everything is
-     * published only after every `init` has answered, and everyone waits on the
-     * same promise.
+     * Everything is published only after every `init` has answered, and everyone
+     * waits on the same promise: a slide open converts tiles several at a time,
+     * and a caller that saw a half-filled array would post a decode into a worker
+     * whose wasm module has not loaded yet.
      *
      * @return {Promise<WorkerClient[]>}
      */
     _ensureWorkers() {
         if (!this._starting) {
             this._starting = (async () => {
-                if (typeof Worker === "undefined") {
+                if (!this._options.createWorker && typeof Worker === "undefined") {
                     throw new Error("[webtiff] Web Workers are unavailable; TIFF decoding needs them.");
                 }
-                const workers = [];
-                for (let i = 0; i < this._size; i++) {
-                    workers.push(new WorkerClient(new Worker(WORKER_URL, { type: "module" }), {
-                        onPull: (message, worker) => this._servePull(message, worker),
-                        onWarning: this._options.onWarning,
-                    }));
+                const workers = Array.from({ length: this._size }, () => this._spawn());
+                try {
+                    await Promise.all(workers.map(w => w.started));
+                } catch (e) {
+                    for (const worker of workers) worker.terminate();
+                    throw e;
                 }
-                await Promise.all(workers.map(w => w.ready));
-                await Promise.all(workers.map(w => w.send({ op: "init", wasmUrl: this._wasmUrl })));
                 this._workers = workers;
                 return workers;
             })().catch(e => {
@@ -293,6 +393,26 @@ export class ProxyDecoderPool {
             });
         }
         return this._starting;
+    }
+
+    /**
+     * Swap a worker for a fresh one in the same slot. Its files are forgotten
+     * here; the next read of each reopens it on whichever worker it picks.
+     * @param {WorkerClient} worker
+     */
+    _replace(worker) {
+        if (worker.retired) return;
+        worker.terminate();
+        worker.files.clear();
+        const slot = this._workers?.indexOf(worker) ?? -1;
+        if (slot < 0) return;
+        const fresh = this._spawn();
+        this._workers[slot] = fresh;
+        fresh.started.catch((e) => {
+            console.warn("[webtiff] a replacement decode worker failed to start:", e?.message || e);
+            // Leave the slot to a later replacement rather than to a dead worker.
+            if (this._workers?.[slot] === fresh) this._workers.splice(slot, 1);
+        });
     }
 
     /**
@@ -321,13 +441,46 @@ export class ProxyDecoderPool {
         }
     }
 
-    /** The worker with the fewest decodes in flight; ties keep warm caches warm. */
-    _leastBusy() {
-        let best = this._workers[0];
-        for (const worker of this._workers) {
-            if (worker.inFlight < best.inFlight) best = worker;
+    /** Least committed worker among `candidates`; ties keep the earlier one. */
+    _leastLoaded(candidates) {
+        let best = null;
+        for (const worker of candidates) {
+            if (!best || worker.load < best.load) best = worker;
         }
         return best;
+    }
+
+    /** The worker a new file should open on: fewest files, then least load. */
+    _forNewFile() {
+        let best = null;
+        for (const worker of this._workers) {
+            if (!best
+                || worker.files.size < best.files.size
+                || (worker.files.size === best.files.size && worker.load < best.load)) {
+                best = worker;
+            }
+        }
+        return best;
+    }
+
+    /**
+     * The worker a read of this file should go to.
+     *
+     * The least loaded of the workers already holding it. Only when that one is
+     * busy, the file is on fewer than `workersPerFile` workers, and another
+     * worker is less loaded, the file spreads there — so a viewport burst on one
+     * slide still decodes in parallel, without every worker paying for its cache.
+     *
+     * @param {number} srcId
+     * @return {WorkerClient}
+     */
+    _forRead(srcId) {
+        const holders = this._workers.filter(w => w.files.has(srcId));
+        const best = this._leastLoaded(holders);
+        if (!best) return this._forNewFile();      // e.g. its worker was replaced
+        if (best.load === 0 || holders.length >= this._workersPerFile) return best;
+        const other = this._leastLoaded(this._workers.filter(w => !w.files.has(srcId)));
+        return other && other.load < best.load ? other : best;
     }
 
     /**
@@ -341,17 +494,18 @@ export class ProxyDecoderPool {
         if (known) return known;
 
         const record = this._sources.get(srcId);
-        const pending = worker.send({
+        if (!record) return Promise.reject(new Error(`[webtiff] unknown source ${srcId}`));
+        const pending = worker.started.then(() => worker.send({
             op: "open",
             srcId,
             size: record.size,
             options: record.openOptions,
-        }).then(result => {
+        })).then(result => {
             record.meta = record.meta || result.meta;
             return result.remoteId;
         }).catch(e => {
             // Leave nothing cached: a retry must be allowed to open again.
-            worker.files.delete(srcId);
+            if (worker.files.get(srcId) === pending) worker.files.delete(srcId);
             throw e;
         });
         worker.files.set(srcId, pending);
@@ -367,8 +521,11 @@ export class ProxyDecoderPool {
      * every URL: the adapter picks the client per URL, so a per-protocol client
      * is honoured without the pool knowing protocols exist.
      *
+     * A server that ignores `Range` is refused by `toSource`'s byte source
+     * (`WebTiffHttpError`, status 200) before the body is read.
+     *
      * @param {string|URL|Blob|Uint8Array|ArrayBuffer} src
-     * @param {object} [options] `blockSize`, `cacheBytes`
+     * @param {object} [options] `blockSize`, `cacheBytes`, `label`
      * @return {Promise<{id: number, meta: object}>}
      */
     async open(src, options = {}) {
@@ -380,7 +537,7 @@ export class ProxyDecoderPool {
             credentials: options.credentials ?? this._options.credentials,
             captureErrorBody: true,
         });
-        const byteSource = new CachedByteSource(source, this._options.byteCacheBlocks ?? 96);
+        const byteSource = new CachedByteSource(source, this._byteCacheBytes);
         const size = await byteSource.getSize();
 
         const srcId = this._nextSrc++;
@@ -398,23 +555,27 @@ export class ProxyDecoderPool {
             },
         });
 
-        const worker = this._leastBusy();
-        const remoteId = await this._openOn(worker, srcId);
-        const meta = this._sources.get(srcId).meta;
-        if (!meta) {
-            // `_openOn` stores the meta the worker parsed; no meta means the open
-            // resolved without one, which is a bug rather than a file problem.
-            throw new Error("[webtiff] the decoder opened the file but reported no metadata");
+        try {
+            await this._openOn(this._forNewFile(), srcId);
+            const meta = this._sources.get(srcId).meta;
+            if (!meta) {
+                // `_openOn` stores the meta the worker parsed; no meta means the
+                // open resolved without one, which is a bug rather than a file problem.
+                throw new Error("[webtiff] the decoder opened the file but reported no metadata");
+            }
+            const fileId = this._nextFile++;
+            this._files.set(fileId, { srcId, meta });
+            return { id: fileId, meta };
+        } catch (e) {
+            // No file id exists yet, so `close()` could never reach this source:
+            // release it here, or every failed open leaks its byte cache.
+            this._release(srcId);
+            throw e;
         }
-
-        const fileId = this._nextFile++;
-        this._files.set(fileId, { srcId, remoteId, meta });
-        return { id: fileId, meta };
     }
 
     /**
-     * Decode one window. Routed to whichever worker is least busy right now, so
-     * a viewport's worth of tiles decodes in parallel rather than one at a time.
+     * Decode one window, on the worker {@link _forRead} picks.
      *
      * @param {number} fileId
      * @param {object} req the decoder's region request
@@ -425,8 +586,15 @@ export class ProxyDecoderPool {
         const file = this._files.get(fileId);
         if (!file) throw new Error(`[webtiff] unknown file ${fileId}`);
 
-        const worker = this._leastBusy();
-        const remoteId = await this._openOn(worker, file.srcId);
+        const worker = this._forRead(file.srcId);
+        // Reserved before the await, so the next tile of this tick sees it.
+        worker.reserved++;
+        let remoteId;
+        try {
+            remoteId = await this._openOn(worker, file.srcId);
+        } finally {
+            worker.reserved--;
+        }
         if (signal?.aborted) throw new DOMException("aborted", "AbortError");
 
         const pending = worker.send({ op: "read", file: remoteId, req });
@@ -455,7 +623,8 @@ export class ProxyDecoderPool {
      */
     async decodeBuffer(bytes, { output = "gpuTextureSet", packFlags = 1, padAlpha = 1 } = {}) {
         await this._ensureWorkers();
-        const worker = this._leastBusy();
+        const worker = this._leastLoaded(this._workers);
+        await worker.started;
         return worker.send({ op: "decodeBuffer", bytes, output, packFlags, padAlpha },
             [bytes.buffer]);
     }
@@ -468,12 +637,28 @@ export class ProxyDecoderPool {
         const file = this._files.get(fileId);
         if (!file) return;
         this._files.delete(fileId);
+        this._release(file.srcId);
+    }
+
+    /**
+     * Close a source on every worker holding it, forget it, and recycle any
+     * worker that is left idle with a large heap.
+     * @param {number} srcId
+     */
+    _release(srcId) {
+        const record = this._sources.get(srcId);
+        this._sources.delete(srcId);
+        record?.byteSource?.clear?.();
         for (const worker of this._workers || []) {
-            const remote = worker.files.get(file.srcId);
+            const remote = worker.files.get(srcId);
             if (!remote) continue;
-            worker.files.delete(file.srcId);
+            worker.files.delete(srcId);
             Promise.resolve(remote)
                 .then(remoteId => worker.send({ op: "close", file: remoteId }))
+                .then((stats) => {
+                    if (stats?.heapBytes) worker.heapBytes = stats.heapBytes;
+                    this._recycleIfIdle(worker);
+                })
                 .catch((e) => {
                     // A file that never opened needs no closing, so this is not
                     // fatal — but a worker that crashed reports here too, and
@@ -481,7 +666,43 @@ export class ProxyDecoderPool {
                     console.debug("[webtiff] worker close failed", e);
                 });
         }
-        this._sources.delete(file.srcId);
+    }
+
+    /**
+     * WebAssembly memory grows to its high-water mark and stays there: closing a
+     * file frees space inside the heap, never the heap. The only way to give it
+     * back is to end the worker — safe exactly when it holds no file and has
+     * nothing in flight.
+     * @param {WorkerClient} worker
+     */
+    _recycleIfIdle(worker) {
+        if (!this._recycleHeapBytes || worker.retired) return;
+        if (worker.files.size || worker.load) return;
+        if (worker.heapBytes < this._recycleHeapBytes) return;
+        this._debug(`recycling an idle decode worker (heap ${(worker.heapBytes / 1048576).toFixed(0)} MB)`);
+        this._replace(worker);
+    }
+
+    /**
+     * Per-worker memory, for diagnostics: what each decoder reports plus the
+     * main-thread byte caches.
+     * @return {Promise<{workers: object[], byteCacheBytes: number}>}
+     */
+    async stats() {
+        const workers = await Promise.all((this._workers || []).map(async (worker) => {
+            try {
+                await worker.started;
+                const stats = await worker.send({ op: "stats" });
+                worker.heapBytes = stats?.heapBytes ?? worker.heapBytes;
+                return { files: stats?.files?.length ?? 0, cacheBytes: stats?.cacheBytes ?? 0,
+                    heapBytes: worker.heapBytes, load: worker.load };
+            } catch (e) {
+                return { error: e?.message || String(e) };
+            }
+        }));
+        let byteCacheBytes = 0;
+        for (const record of this._sources.values()) byteCacheBytes += record.byteSource.byteLength || 0;
+        return { workers, byteCacheBytes };
     }
 
     terminate() {
