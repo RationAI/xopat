@@ -524,27 +524,43 @@ export async function createReconnectingChannel(
     const delay = hooks.delay || defaultDelay;
     const aborted = () => !!hooks.signal?.aborted;
 
+    // The consumer's close() must end a channel that is between sockets now,
+    // not after the network returns and a redial authenticates for nothing.
+    let closedByUs = false;
+    let wakeOnClose: () => void = () => {};
+    const closing = new Promise<void>((resolve) => { wakeOnClose = resolve; });
+    const unlessClosed = (wait: Promise<void>) => Promise.race([wait, closing]);
+    const stopped = () => new SocketError("socket closed while reconnecting",
+        { statusCode: 499, retriable: false, code: "SOCKET_ABORTED" });
+
     const connectWithRetry = async (): Promise<SocketChannel> => {
         let attempt = 0;
         while (true) {
+            if (closedByUs) throw stopped();
             try {
-                if (hooks.waitUntilOnline) await hooks.waitUntilOnline();
+                if (hooks.waitUntilOnline) await unlessClosed(hooks.waitUntilOnline());
+                if (closedByUs) throw stopped();
                 return await connectOnce();
             } catch (error) {
                 const retriable = SocketError.isInstance(error) ? error.retriable : true;
-                if (!retriable || aborted() || attempt >= policy.maxRetries) throw error;
+                if (!retriable || aborted() || closedByUs || attempt >= policy.maxRetries) throw error;
                 attempt += 1;
-                await delay(backoffDelay(attempt, policy.backoffMs));
+                await unlessClosed(delay(backoffDelay(attempt, policy.backoffMs)));
             }
         }
     };
 
     let inner = await connectWithRetry();
-    let closedByUs = false;
 
     const raw: RawSocket = {
         send: (data) => inner.send(data),
-        close: (code, reason) => { closedByUs = true; inner.close(code, reason); },
+        close: (code, reason) => {
+            closedByUs = true;
+            wakeOnClose();
+            // Between sockets there is no peer to finish a closing handshake with.
+            if (inner.state === "closed") control.end(code ?? SOCKET_CLOSE.NORMAL, reason ?? "");
+            else inner.close(code, reason);
+        },
         bufferedAmount: () => inner.bufferedAmount,
     };
     const { channel, control } = createSocketChannel(raw, { ...options, id: options.id || inner.id });

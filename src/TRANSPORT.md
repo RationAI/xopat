@@ -85,7 +85,7 @@ A refusal that would have been an HTTP status closes with **`4000 + status`**, a
 | 4408 | 408 | Idle timeout, or no hello within the handshake deadline |
 | 4413 / 1009 | 413 | Message too large, or unread queue overflow |
 | 4429 | 429 | Route or alias at capacity |
-| 4503 / 1012 / 1013 | 503 | Unavailable / restarting (a hot-reloaded route closes `1012`) |
+| 4503 / 1012 / 1013 | 503 | Unavailable / restarting (a hot-reloaded route and a shutting-down server close `1012`, so `reconnect: true` reaches another worker) |
 | 1006 | 502 | Died without a close frame (network) |
 | 1011 / other | 500 | Handler threw |
 
@@ -148,11 +148,15 @@ A browser cannot put a header on a WebSocket, so the credentials travel in the
 
 1. **Upgrade.** The session cookie rides along as on any same-site request. The
    server checks the `Origin` here and refuses with a plain HTTP status before a
-   socket exists.
+   socket exists. One exception: a missing session (outside cookieless mode) is
+   accepted and closed `4401 RPC_NO_SESSION`, because a browser cannot read the
+   status of a failed upgrade and this is the verdict it must act on.
 2. **Hello.** The client sends
    `{type:"xopat.hello", csrf, session?, deployment?, contextId?, auth?:{headers}}`
    — the CSRF token, the cookieless session id when the frame has no cookie jar,
    and whatever the auth handlers produced (e.g. `Authorization: Bearer …`).
+   Hello headers only **fill** names the upgrade request did not carry; they never
+   replace one, so whatever a fronting proxy set on the upgrade wins, as on HTTP.
 3. **Ready.** The server answers `{type:"xopat.ready", id}`; only then does
    `connect()` resolve. A refusal closes with `4000 + status` instead, and
    `connect()` rejects with the matching `SocketError`.

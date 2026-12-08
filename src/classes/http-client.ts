@@ -958,7 +958,9 @@ export function createHttpClientAdapter(): HttpAdapter {
             if (client) return client.fetchRaw(url, init);
             const fallback: HttpClient | undefined = (globalThis as any).APPLICATION_CONTEXT?.httpClient;
             if (!fallback) return Promise.reject(new Error("HttpClient adapter: no client available for this request."));
-            return fallback.fetchRaw(url, init);
+            // Tile/range traffic: the app client's retry budget would hold a
+            // connection for seconds of backoff per dead byte range.
+            return fallback.fetchRaw(url, { maxRetries: 0, ...(init || {}) });
         }
     };
 }

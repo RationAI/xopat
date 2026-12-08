@@ -11,6 +11,7 @@
 import { test, expect } from "@xopat/test-harness";
 import { createRequire } from "node:module";
 import http from "node:http";
+import net from "node:net";
 import os from "node:os";
 import fs from "node:fs";
 import path from "node:path";
@@ -23,7 +24,7 @@ const { transportCore } = require(`${NODE}/transport/core.js`);
 const { ServerSocketClient, guardedWebSocketConstructor } = require(`${NODE}/transport/socket-client.js`);
 const { ServerHttpClient } = require(`${NODE}/transport/http-client.js`);
 const { createSocketServer } = require(`${NODE}/transport/socket-server.js`);
-const { XopatServerRuntime } = require(`${NODE}/server-runtime.js`);
+const { XopatServerRuntime, upgradeHeadersWithHello } = require(`${NODE}/server-runtime.js`);
 const { SsrfBlockedError } = require(`${NODE}/ssrf-guard.js`);
 
 const core = transportCore();
@@ -147,7 +148,11 @@ test("an upgrade is refused with an HTTP status before any socket exists @unit @
         expect(await refusal(viewer, viewer.url("r"), viewer.headers({ Origin: "https://evil.example" }))).toEqual([403, "SOCKET_BAD_ORIGIN"]);
         // No Origin at all is not "probably fine".
         expect(await refusal(viewer, viewer.url("r"), { Cookie: `xopat_session=${SESSION_ID}` })).toEqual([403, "SOCKET_BAD_ORIGIN"]);
-        expect(await refusal(viewer, viewer.url("r"), { Origin: viewer.origin })).toEqual([401, "RPC_NO_SESSION"]);
+        // No session: accepted only to be closed 4401 — the one refusal a browser
+        // must be able to read (it drives session recovery, not a retry).
+        const sessionless = await rawUpgrade(viewer.url("r"), { Origin: viewer.origin });
+        expect(sessionless.status).toBe(101);
+        expect(await closeOf(sessionless.ws)).toEqual({ code: 4401, reason: "RPC_NO_SESSION" });
         expect(await refusal(viewer, viewer.url("nope"), viewer.headers())).toEqual([404, "SOCKET_UNKNOWN_ROUTE"]);
         expect(await refusal(viewer, `ws://127.0.0.1:${viewer.port}/somewhere/else`, viewer.headers())).toEqual([400, "SOCKET_UNKNOWN_PATH"]);
         expect(await refusal(unbound, unbound.url("r"), unbound.headers())).toEqual([403, "DEPLOYMENT_NOT_BOUND"]);
@@ -221,6 +226,48 @@ test("capacity, frame size and handler errors map to close codes @unit", async (
     } finally { await viewer.close(); }
 });
 
+/** Send a hand-written upgrade request and resolve once the server has hung up. */
+function rawHttpUpgrade(port, lines) {
+    return new Promise((resolve) => {
+        const socket = net.connect(port, "127.0.0.1", () => socket.write(lines.join("\r\n") + "\r\n\r\n"));
+        socket.on("error", () => {});
+        socket.on("close", () => resolve());
+        socket.resume();
+    });
+}
+
+test("an upgrade ws refuses without calling back releases its handshake and capacity slots @unit @security", async () => {
+    const viewer = await startViewer();
+    try {
+        viewer.runtime.registerSocketRoute("one", async (_ctx, channel) => { await channel.closed; },
+            { runtime: { maxConcurrency: 1 } }, viewer.owner);
+        const head = (method, extra = []) => [
+            `${method} /__socket/module/demo/one HTTP/1.1`, `Host: 127.0.0.1:${viewer.port}`,
+            "Upgrade: websocket", "Connection: Upgrade", `Origin: ${viewer.origin}`,
+            `Cookie: xopat_session=${SESSION_ID}`, ...extra,
+        ];
+        // Each passes Origin, session and capacity, then `ws` rejects it itself.
+        await rawHttpUpgrade(viewer.port, head("POST", ["Sec-WebSocket-Version: 13", "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ=="]));
+        await rawHttpUpgrade(viewer.port, head("GET", ["Sec-WebSocket-Version: 13"]));
+        await rawHttpUpgrade(viewer.port, head("GET", ["Sec-WebSocket-Version: 8", "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ=="]));
+
+        await expect.poll(() => viewer.sockets.stats().pendingHandshakes).toBe(0);
+        // The single route slot came back: a real client gets in.
+        const channel = await connectWithHello(viewer, "one");
+        expect(channel.state).toBe("open");
+        channel.close();
+    } finally { await viewer.close(); }
+});
+
+test("hello credentials fill headers the upgrade lacks, never replace what a fronting proxy set @unit @security", () => {
+    const merged = upgradeHeadersWithHello(
+        { host: "viewer", "x-auth-request-user": "alice" },
+        { auth: { headers: { "x-auth-request-user": "admin", authorization: "Bearer t" } } },
+    );
+    expect(merged).toEqual({ host: "viewer", "x-auth-request-user": "alice", authorization: "Bearer t" });
+    expect(upgradeHeadersWithHello({ host: "viewer" }, {})).toEqual({ host: "viewer" });
+});
+
 test("capabilities gate a route like an RPC method: fail closed without a verified identity @unit @security", async () => {
     const viewer = await startViewer();
     try {
@@ -286,6 +333,15 @@ test("the outbound client refuses the internal network: literal, loopback name a
         expect(() => new Guarded(`ws://127.0.0.1:${port}/`)).toThrow(SsrfBlockedError);
         expect(() => new Guarded("ws://169.254.169.254/latest")).toThrow(SsrfBlockedError);
 
+        // `new WebSocket(url, options)` — the second-argument call style SDKs use —
+        // must keep the validating lookup, and cannot route around it with an agent.
+        const Rebinding = guardedWebSocketConstructor({ lookup: async () => [{ address: "127.0.0.1", family: 4 }] });
+        for (const options of [{ headers: { "X-Sdk": "1" } }, { headers: {}, agent: new http.Agent() }]) {
+            const ws = new Rebinding(`ws://rebind.example:${port}/`, options);
+            const error = await new Promise((resolve) => { ws.once("error", resolve); ws.once("open", () => resolve(null)); });
+            expect(error).toBeInstanceOf(SsrfBlockedError);
+        }
+
         expect(connections).toBe(0);
     } finally { await new Promise((resolve) => upstream.close(resolve)); }
 });
@@ -308,7 +364,50 @@ test("the outbound client maps an upgrade refusal to SocketError and never follo
     } finally { await closeServer(server); }
 });
 
+test("the outbound client keeps a greeting the upstream sends together with the 101 @unit", async () => {
+    const upstream = new WebSocketServer({ port: 0, host: "127.0.0.1" });
+    await new Promise((resolve) => upstream.once("listening", resolve));
+    upstream.on("connection", (ws) => ws.send(JSON.stringify({ type: "session.created" })));
+    try {
+        for (let i = 0; i < 5; i += 1) {
+            const channel = await loopbackClient({ baseURL: `ws://127.0.0.1:${upstream.address().port}`, maxRetries: 0 }).connect("/");
+            const first = await Promise.race([channel.json().next(),
+                new Promise((resolve) => setTimeout(() => resolve({ value: "lost" }), 1000))]);
+            expect(first.value).toEqual({ type: "session.created" });
+            channel.close();
+        }
+    } finally { await new Promise((resolve) => { for (const c of upstream.clients) c.terminate(); upstream.close(resolve); }); }
+});
+
 // ───────────────────────────── proxy forwarding ─────────────────────────────
+
+test("a browser that leaves while the upstream is still answering does not orphan the upstream socket @unit @security", async () => {
+    const opened = [];
+    const upstream = new WebSocketServer({
+        port: 0, host: "127.0.0.1",
+        // A slow upstream: answer the upgrade only after the browser has gone.
+        verifyClient: (_info, done) => setTimeout(() => done(true), 300),
+    });
+    await new Promise((resolve) => upstream.once("listening", resolve));
+    upstream.on("connection", (ws) => {
+        const entry = { closed: false };
+        opened.push(entry);
+        ws.on("close", () => { entry.closed = true; });
+    });
+    const viewer = await startViewer({ secure: { proxies: {
+        slow: { baseUrl: `http://127.0.0.1:${upstream.address().port}`, websocket: true },
+    } } });
+    try {
+        const { ws } = await rawUpgrade(`ws://127.0.0.1:${viewer.port}/proxy/slow/live`, viewer.headers());
+        ws.send(JSON.stringify({ type: core.SOCKET_HELLO, csrf: CSRF }));
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        ws.terminate();
+
+        await expect.poll(() => opened.length, { timeout: 3000 }).toBe(1);
+        await expect.poll(() => opened[0].closed, { timeout: 3000 }).toBe(true);
+        expect(viewer.sockets.stats().proxySockets).toBe(0);
+    } finally { await viewer.close(); await new Promise((resolve) => { for (const c of upstream.clients) c.terminate(); upstream.close(resolve); }); }
+});
 
 test("a proxy alias forwards sockets only when it opted in, and attaches operator credentials @unit @security", async () => {
     const upstream = new WebSocketServer({ port: 0, host: "127.0.0.1" });

@@ -239,6 +239,40 @@ test("reconnect resumes the same iteration, and waits while the browser is offli
     } finally { await server.close(); }
 });
 
+test("closing a channel that is reconnecting ends it now, without a redial @unit", async () => {
+    const server = await startServer((ws, _hello, n) => ready(ws, `conn-${n}`));
+    try {
+        const { SocketClient, auth, status } = await page(server);
+        const client = new SocketClient({ baseURL: `${server.origin}/`, auth });
+        const channel = await client.connect("/__socket/module/demo/echo", { reconnect: { maxRetries: 3, backoffMs: 1 } });
+
+        status.set(false);
+        server.sockets[0].terminate();
+        await expect.poll(() => channel.state).toBe("reconnecting");
+        channel.close();
+        // Still offline: `closed` must not wait for the network to come back.
+        const settled = await Promise.race([channel.closed.then(() => "closed"),
+            new Promise((resolve) => setTimeout(() => resolve("hung"), 500))]);
+        expect(settled).toBe("closed");
+
+        status.set(true);
+        await new Promise((resolve) => setTimeout(resolve, 80));
+        expect(server.upgrades).toHaveLength(1);
+    } finally { await server.close(); }
+});
+
+test("a ws(s):// baseURL to the viewer still sends the hello with credentials @unit @security", async () => {
+    const server = await startServer((ws) => ready(ws));
+    try {
+        const { SocketClient, auth } = await page(server);
+        const client = new SocketClient({ baseURL: `ws://127.0.0.1:${server.port}/`, auth });
+        const channel = await client.connect("/__socket/module/demo/echo");
+        expect(server.hellos[0]).toMatchObject({ type: "xopat.hello", csrf: "csrf-1",
+            auth: { headers: { Authorization: "Bearer token-1" } } });
+        channel.close();
+    } finally { await server.close(); }
+});
+
 test("an abort signal owns the channel; a relative path cannot escape baseURL @unit", async () => {
     const server = await startServer((ws) => ready(ws));
     try {

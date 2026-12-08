@@ -185,6 +185,24 @@ function perProcessBudget(total) {
 }
 
 /**
+ * The upgrade request's headers with a socket hello's credential headers added.
+ *
+ * A hello header only FILLS a name the upgrade did not carry; it never replaces
+ * one. Whatever a fronting proxy put on the upgrade (an identity header it
+ * injected, or overwrote over the browser's) is the proxy's statement and must
+ * win — on HTTP the proxy has the last word, and a frame it never sees must not
+ * take that from it. Names the server derives facts from are already refused by
+ * `parseSocketHello`.
+ */
+function upgradeHeadersWithHello(upgradeHeaders, hello) {
+    const headers = { ...upgradeHeaders };
+    for (const [name, value] of Object.entries(hello?.auth?.headers || {})) {
+        if (!Object.prototype.hasOwnProperty.call(headers, name)) headers[name] = value;
+    }
+    return headers;
+}
+
+/**
  * Extra time a handler gets to unwind AFTER its abort fires, before the runtime
  * stops waiting for it.
  *
@@ -552,7 +570,7 @@ class XopatServerRuntime {
      */
     authorizeSocket(upgradeReq, hello, core, session, entry, policy) {
         return runInDeployment(core?.DEPLOYMENT?.id, async () => {
-            const headers = { ...upgradeReq.headers, ...(hello.auth?.headers || {}) };
+            const headers = upgradeHeadersWithHello(upgradeReq.headers, hello);
             if (typeof hello.csrf === "string") headers["x-xopat-csrf"] = hello.csrf;
             const req = { headers, method: "GET", url: upgradeReq.url, socket: upgradeReq.socket, user: null };
             const res = captureResponse();
@@ -2558,6 +2576,7 @@ module.exports = {
     // quietly becoming per-process again, and an abort that stops being
     // enforced — so they are worth pinning directly.
     perProcessBudget,
+    upgradeHeadersWithHello,
     settleWithinAbortGrace,
     DEPLOYMENT_PROCESS_COUNT,
     RPC_ABORT_GRACE_MS,

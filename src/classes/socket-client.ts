@@ -89,6 +89,9 @@ export class SocketClient extends XOpatRemoteEndpoint {
 
     constructor(opts: SocketClientOptions = {}) {
         const { timeoutMs = DEFAULT_CONNECT_TIMEOUT_MS, maxRetries = 3, maxMessageBytes, ...endpointOpts } = opts;
+        // The endpoint reasons in http(s) (origin checks, credential scoping); a
+        // `ws(s)://` base would compare as a foreign origin and go out bare.
+        if (typeof endpointOpts.baseURL === "string") endpointOpts.baseURL = toHttpUrl(endpointOpts.baseURL);
         super(endpointOpts);
         this.timeoutMs = timeoutMs;
         this.maxRetries = Math.max(0, maxRetries);

@@ -34,7 +34,7 @@ const http = require("node:http");
 const { WebSocketServer } = require("ws");
 const { transportCore } = require("./core");
 const { ServerSocketClient, rawSocketFromWs } = require("./socket-client");
-const { perProcessBudget } = require("../server-runtime");
+const { perProcessBudget, upgradeHeadersWithHello } = require("../server-runtime");
 const { runInDeployment } = require("../deployment-scope");
 const {
     csrfTokenMatches, proxyAliasAllowedForSession, checkProxyCredentialGate, verifyProxyAuth,
@@ -121,6 +121,14 @@ function createSocketServer({ runtime, logger, hooks }) {
         let lastActivity = Date.now();
         ws.on("pong", () => { alive = true; });
 
+        // A paused socket (backpressure: the handler is behind) reads nothing,
+        // pongs included, and its queued frames are traffic. Neither verdict
+        // may run against it, or a healthy peer is cut for our own slowness.
+        let paused = false;
+        const pause = raw.pause, resume = raw.resume;
+        raw.pause = () => { paused = true; pause(); };
+        raw.resume = () => { paused = false; alive = true; lastActivity = Date.now(); resume(); };
+
         const inbound = raw.onmessage;
         raw.onmessage = (data, binary) => {
             lastActivity = Date.now();
@@ -135,6 +143,7 @@ function createSocketServer({ runtime, logger, hooks }) {
         raw.send = (data) => { lastActivity = Date.now(); outbound(data); };
 
         const heartbeat = setInterval(() => {
+            if (paused) return;
             if (!alive) { ws.terminate(); return; }
             alive = false;
             try { ws.ping(); } catch (_) { /* closing */ }
@@ -165,10 +174,19 @@ function createSocketServer({ runtime, logger, hooks }) {
      * Until `supervise` takes over (i.e. until the peer is authorized) the socket
      * may deliver exactly ONE frame no larger than a hello. Anything else is not
      * a client of this protocol, and is cut before it can be buffered.
+     *
+     * Resolves `null` when no socket came of it: `ws` answers a malformed upgrade
+     * (non-GET, bad key/version/subprotocol) or a peer that already hung up by
+     * destroying the TCP socket WITHOUT calling back. Waiting on the callback alone
+     * would leak the handshake and capacity slots forever.
      */
     function accept(req, socket, head) {
         return new Promise((resolve) => {
+            if (socket.destroyed) { resolve(null); return; }
+            const onClose = () => resolve(null);
+            socket.once("close", onClose);
             wss.handleUpgrade(req, socket, head, (ws) => {
+                socket.removeListener("close", onClose);
                 const raw = rawSocketFromWs(ws);
                 const { channel, control } = core.createSocketChannel(raw, {
                     maxMessageBytes: ABSOLUTE_MAX_MESSAGE_BYTES,
@@ -216,7 +234,11 @@ function createSocketServer({ runtime, logger, hooks }) {
         // An opaque-origin frame has no cookie jar of its own; a cookie on its
         // upgrade is not evidence of anything, so it is not read at all.
         let session = origin === "opaque" ? null : await hooks.readSession(req);
-        if (!session && !hooks.cookielessSessions()) return refuseUpgrade(socket, 401, "RPC_NO_SESSION");
+        // No session and no way to name one in the hello. Refused AFTER accepting,
+        // as `4401 RPC_NO_SESSION`: a browser cannot read an HTTP status off a
+        // failed upgrade, and this verdict is the one the client must act on
+        // (session recovery), not retry as an unreachable upstream.
+        const noSession = !session && !hooks.cookielessSessions();
 
         let state = null;
         if (session) {
@@ -236,7 +258,9 @@ function createSocketServer({ runtime, logger, hooks }) {
         let accepted = null;
         try {
             accepted = await accept(req, socket, head);
+            if (!accepted) return;
             const { channel, control } = accepted;
+            if (noSession) { closeRefused(channel, new Refusal(401, "RPC_NO_SESSION")); return; }
             let hello;
             try {
                 hello = core.parseSocketHello(await control.takeFirst(handshakeMs(state)));
@@ -281,7 +305,9 @@ function createSocketServer({ runtime, logger, hooks }) {
                 const coreView = hooks.buildCore(req, bound.requested, true);
                 if (!coreView) throw new Refusal(500, "SOCKET_INTERNAL_ERROR");
                 if (runtime.socketRouteDisabledIn(coreView, entry)) throw new Refusal(404, "RPC_ITEM_DISABLED");
-                const policy = runtime.socketPolicyOf(entry);
+                // Policies may be getters over deployment-scoped config (budgets);
+                // an 'upgrade' event carries no deployment, so name it.
+                const policy = runInDeployment(coreView.DEPLOYMENT?.id, () => runtime.socketPolicyOf(entry));
                 if (!runtime.acquireSocketSlot(entry, policy)) throw new Refusal(429, "SOCKET_OVER_CAPACITY");
                 return { coreView, policy, requested: bound.requested };
             },
@@ -293,6 +319,8 @@ function createSocketServer({ runtime, logger, hooks }) {
                 }
                 const auth = await runtime.authorizeSocket(req, hello, state.coreView, session, entry, state.policy);
                 if (!auth.ok) return closeRefused(channel, auth);
+                // The client may have left during verification: not a failure.
+                if (channel.state !== "open") return;
                 supervise(accepted, state.policy);
                 channel.sendJson({ type: core.SOCKET_READY, id: channel.id });
                 await runtime.runSocketRoute({ entry, channel, core: state.coreView, session, auth, req, hello });
@@ -363,7 +391,7 @@ function createSocketServer({ runtime, logger, hooks }) {
                 // laid over it, and may add upstream headers — as on the HTTP proxy.
                 const upstreamState = { headers: {}, targetPath };
                 const verifierReq = {
-                    headers: { ...req.headers, ...(hello.auth?.headers || {}) },
+                    headers: upgradeHeadersWithHello(req.headers, hello),
                     method: "GET", url: req.url, socket: req.socket,
                 };
                 const verdict = { statusCode: 0 };
@@ -396,31 +424,40 @@ function createSocketServer({ runtime, logger, hooks }) {
                     return closeRefused(channel, new Refusal(status, "PROXY_UPSTREAM_UNAVAILABLE"));
                 }
 
-                supervise(accepted, limits);
-                proxyChannels.add(channel);
-                channel.sendJson({ type: core.SOCKET_READY, id: channel.id });
-
-                const pipe = async (from, to) => {
-                    try {
-                        for await (const message of from.messages()) {
-                            to.send(message.data);
-                            // Backpressure: stop pulling (which pauses the source
-                            // socket) while the destination is behind.
-                            while (to.state === "open" && to.bufferedAmount > PIPE_HIGH_WATER_BYTES) {
-                                await new Promise((resolve) => setTimeout(resolve, 10));
-                            }
-                        }
-                    } catch (_) { /* the close below carries the verdict */ }
-                    const info = await from.closed;
-                    to.close(forwardableCloseCode(info.code), info.reason);
-                };
+                // From here the upstream holds the operator's credentials and has
+                // no heartbeat or idle timer of its own: every exit closes it.
                 try {
-                    await Promise.all([pipe(channel, upstream), pipe(upstream, channel)]);
+                    // The browser may have left while the upstream was answering.
+                    if (channel.state !== "open") return;
+                    supervise(accepted, limits);
+                    proxyChannels.add(channel);
+                    channel.sendJson({ type: core.SOCKET_READY, id: channel.id });
+                    await forward(channel, upstream);
                 } finally {
                     proxyChannels.delete(channel);
+                    if (upstream.state === "open") upstream.close(core.SOCKET_CLOSE.GOING_AWAY, "downstream closed");
                 }
             },
         });
+    }
+
+    /** Pump both directions until either side closes, carrying its close over. */
+    async function forward(channel, upstream) {
+        const pipe = async (from, to) => {
+            try {
+                for await (const message of from.messages()) {
+                    to.send(message.data);
+                    // Backpressure: stop pulling (which pauses the source
+                    // socket) while the destination is behind.
+                    while (to.state === "open" && to.bufferedAmount > PIPE_HIGH_WATER_BYTES) {
+                        await new Promise((resolve) => setTimeout(resolve, 10));
+                    }
+                }
+            } catch (_) { /* the close below carries the verdict */ }
+            const info = await from.closed;
+            to.close(forwardableCloseCode(info.code), info.reason);
+        };
+        await Promise.all([pipe(channel, upstream), pipe(upstream, channel)]);
     }
 
     return {
@@ -449,9 +486,11 @@ function createSocketServer({ runtime, logger, hooks }) {
 
         /** Close every open socket (shutdown). Returns how many were open. */
         closeAll(reason = "SERVER_SHUTDOWN") {
-            let closed = runtime.closeSocketRoutes(core.SOCKET_CLOSE.GOING_AWAY, reason);
+            // 1012, not 1001: 1001 reads as a clean end, so a `reconnect: true`
+            // client would stop — while in a cluster another worker is still up.
+            let closed = runtime.closeSocketRoutes(core.SOCKET_CLOSE.SERVICE_RESTART, reason);
             for (const channel of [...proxyChannels]) {
-                try { channel.close(core.SOCKET_CLOSE.GOING_AWAY, reason); closed += 1; } catch (_) { /* gone */ }
+                try { channel.close(core.SOCKET_CLOSE.SERVICE_RESTART, reason); closed += 1; } catch (_) { /* gone */ }
             }
             // Whatever is left has not finished its handshake: nothing to say to it.
             for (const ws of wss.clients) {

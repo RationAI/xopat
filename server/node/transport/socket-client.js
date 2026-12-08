@@ -182,6 +182,10 @@ class ServerSocketClient {
             lookup: this._deps.lookup,
             unguarded: this._deps.unguarded === true,
         }));
+        // Listen BEFORE awaiting 'open': `ws` reads the bytes that came with the
+        // 101 on the next tick, ahead of our continuation, and a frame emitted
+        // with no listener is gone (an upstream greeting such as `session.created`).
+        const channel = core.createSocketChannel(rawSocketFromWs(ws), { maxMessageBytes: this.maxMessageBytes }).channel;
 
         await new Promise((resolve, reject) => {
             let settled = false;
@@ -219,7 +223,7 @@ class ServerSocketClient {
         });
 
         this._log?.debug?.({ url: shownUrl, durationMs: Date.now() - startedAt }, "upstream socket open");
-        return core.createSocketChannel(rawSocketFromWs(ws), { maxMessageBytes: this.maxMessageBytes }).channel;
+        return channel;
     }
 }
 
@@ -237,13 +241,24 @@ function guardedWebSocketConstructor(opts = {}) {
         constructor(url, protocols, options) {
             // Throws SsrfBlockedError synchronously, like any invalid-URL `new WebSocket`.
             assertUpstreamLiteralAllowed(String(url), { allowHosts: opts.allowHosts });
+            // `ws` also accepts `new WebSocket(url, options)`. Normalize it here:
+            // passed through as `protocols`, ws would take that object as its
+            // options and drop the guarded third argument — validating lookup included.
+            if (protocols && typeof protocols === "object" && !Array.isArray(protocols)) {
+                options = protocols;
+                protocols = undefined;
+            }
             // SDKs pass `undefined` for headers they did not set; Node refuses those.
             const callerHeaders = {};
             for (const [name, value] of Object.entries((options && typeof options === "object" && options.headers) || {})) {
                 if (value !== undefined && value !== null) callerHeaders[name] = String(value);
             }
+            // Options that choose where the bytes actually go bypass the guarded
+            // lookup altogether; this constructor exists to own that decision.
+            const { agent: _a, createConnection: _c, socketPath: _s, ...callerOptions } =
+                options && typeof options === "object" ? options : {};
             super(url, protocols || [], {
-                ...(options && typeof options === "object" ? options : {}),
+                ...callerOptions,
                 ...guardedWsOptions({
                     headers: { ...(opts.headers || {}), ...callerHeaders },
                     timeoutMs: opts.timeoutMs,
