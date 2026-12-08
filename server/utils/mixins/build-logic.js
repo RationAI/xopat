@@ -415,37 +415,41 @@ async function buildAllServerEntries(items, logger) {
         };
     }
 
-    // The shared role resolver: `server/node/roles.js` requires this artifact
-    // rather than transforming the TypeScript at runtime, which is what made
-    // role capabilities unresolvable in every packaged build.
-    const rolesOut = path.join(__dirname, "..", "..", "..", "src", "dist", "user-roles-core.cjs");
-    const rolesSrc = path.join(__dirname, "..", "..", "..", "src", "classes", "user-roles-core.ts");
-    try {
-        if (serverLoader.isArtifactFresh(rolesSrc, rolesOut, buildKey)) {
-            fresh++;
-        } else {
-            fs.mkdirSync(path.dirname(rolesOut), { recursive: true });
-            const rolesSnapshot = serverLoader.beginArtifactBuild(rolesSrc, rolesOut);
-            // `bundle: false` on purpose: the source is deliberately
+    // Sources shared verbatim by browser and server. `server/node/roles.js` and
+    // `server/node/transport/core.js` require these artifacts rather than
+    // transforming the TypeScript at runtime, which is what made role
+    // capabilities unresolvable in every packaged build.
+    const repoRootDir = path.resolve(__dirname, "..", "..", "..");
+    for (const name of ["user-roles-core", "transport-core"]) {
+        const artifactOut = path.join(repoRootDir, "src", "dist", `${name}.cjs`);
+        const artifactSrc = path.join(repoRootDir, "src", "classes", `${name}.ts`);
+        try {
+            if (serverLoader.isArtifactFresh(artifactSrc, artifactOut, buildKey)) {
+                fresh++;
+                continue;
+            }
+            fs.mkdirSync(path.dirname(artifactOut), { recursive: true });
+            const snapshot = serverLoader.beginArtifactBuild(artifactSrc, artifactOut);
+            // `bundle: false` on purpose: these sources are deliberately
             // dependency-free, and bundling would hide a future stray import
             // instead of surfacing it.
-            const rolesResult = await esbuild.build({
-                entryPoints: [rolesSrc], outfile: rolesOut, bundle: false,
+            const result = await esbuild.build({
+                entryPoints: [artifactSrc], outfile: artifactOut, bundle: false,
                 platform: "node", format: "cjs", target: "node22",
-                metafile: true, absWorkingDir: path.resolve(__dirname, "..", "..", ".."),
+                metafile: true, absWorkingDir: repoRootDir,
                 logLevel: "warning",
             });
-            serverLoader.writeArtifactMeta(rolesOut, {
-                entryFile: rolesSrc,
+            serverLoader.writeArtifactMeta(artifactOut, {
+                entryFile: artifactSrc,
                 buildKey,
-                inputs: serverLoader.collectBuildInputs(rolesResult.metafile, rolesOut),
-                snapshot: rolesSnapshot,
+                inputs: serverLoader.collectBuildInputs(result.metafile, artifactOut),
+                snapshot,
             });
             built++;
-            logger.log(`[server-build] core: built src/dist/user-roles-core.cjs`);
+            logger.log(`[server-build] core: built src/dist/${name}.cjs`);
+        } catch (e) {
+            failures.push(`core/${name}: ${e.message}`);
         }
-    } catch (e) {
-        failures.push(`core/user-roles-core: ${e.message}`);
     }
 
     if (failures.length) {

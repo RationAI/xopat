@@ -12,7 +12,7 @@ These rules override defaults from your training. **Read them before you write a
 
 1. **Reuse before you build.** Before designing UI, search `ui/classes/components/` and `ui/services/` for an existing component or singleton that fits. Only if none fits, extend `BaseComponent` (`ui/classes/baseComponent.mjs`) with Van.js. **Never write raw DOM for app-state UI.** *Why:* xOpat's UI is a Van.js + DaisyUI ecosystem; ad-hoc components diverge visually, leak z-index, and bypass `AppBar.Chrome` hide-UI enrolment.
 2. **Treat all input as hostile.** No `innerHTML`/`outerHTML` with concatenated strings. No native `fetch`/`XMLHttpRequest`. No `eval`/`Function(...)` on user-supplied strings. No template-string SQL or shell construction. Gate anything risky behind `APPLICATION_CONTEXT.secureMode`. *Why:* xOpat handles potentially sensitive medical/pathology data; an XSS or SSRF here is a breach, not a bug.
-3. **All upstream HTTP goes through `window.HttpClient`.** It injects JWT/CSRF and resolves proxied paths. *Why:* native `fetch` bypasses auth, proxy aliases, and secureMode policy.
+3. **All upstream HTTP goes through `window.HttpClient`.** It injects JWT/CSRF and resolves proxied paths. In a plugin or module: declare `upstreams` in `include.json` and call `this.httpClient()` / `this.socketClient()`. `npm run net-audit` fails the build on a native call. *Why:* native `fetch` bypasses auth, proxy aliases, and secureMode policy.
 4. **Never use `window.VIEWER` for plugin domain logic.** Derive the viewer from the event source (`e.eventSource`) or a `VIEWER_MANAGER` lookup. *Why:* xOpat runs multi-viewport grids; `window.VIEWER` is whichever is focused right now, often the wrong one.
 5. **No direct ES6 imports across `plugins/` ↔ `modules/` ↔ `src/`.** Use globals (`USER_INTERFACE`, `VIEWER_MANAGER`, `UTILITIES`) and `plugin('id')` / `singletonModule('id')` / `viewerSingletonModule(...)`. *Why:* the loader composes plugins/modules dynamically; cross-boundary imports break dynamic loading and create hidden coupling.
 6. **Don't edit `src/libs/*` or minified/untracked files.** If a vendored library needs changes, ask the user to re-vendor. *Why:* these get overwritten on next library bump.
@@ -180,10 +180,49 @@ const client = new HttpClient({
 const response = await client.request("data", { method: "POST", body: { object: 'goes here' } });
 ```
 
+**In a plugin or module, do not build the client by hand.** Declare the upstream
+in `include.json` → `"upstreams": {"default": {"proxy": "cerit", "baseURL": "/api/v1"}}`
+(beside `authMode` / `authContext`; a deployment overrides it in `ENV.plugins.<id>`)
+and call `this.httpClient()` — or `this.socketClient()` for a WebSocket to the
+same entry. It binds the client to the element's auth context, declares that
+context to the auth broker and caches the instance. The map is static meta
+(never `getOption`), and it cannot carry `auth.types` or handlers. Outside an
+element use `HttpClient.forContext(contextId, opts)` / `SocketClient.forContext`.
+See `src/HTTP_CLIENT.md` §0.
+
+**`npm run net-audit` is fatal.** A native `fetch` / `XMLHttpRequest` /
+`new WebSocket` / `EventSource` / `sendBeacon` in browser code, or a bare
+`fetch(` / `new WebSocket(` in server code, fails it. There is no bare-fetch
+fallback anywhere: a tile source asks `this.resolveHttpClient()` (its own
+client, else `APPLICATION_CONTEXT.httpClient`) and fails the request when that
+returns nothing.
+Do not add an allowlist entry to make it pass — a library with its own
+networking goes through the checklist in `src/HTTP_CLIENT.md` §11 (*Vetting a
+library's networking*) first, and a worker gets its bytes from the main thread.
+
 A feature that must not send a request before login is in place does **not** poll
 `isAuthenticated`: it awaits `APPLICATION_CONTEXT.auth.whenContextSettled(contextId)`
 (bounded, memoized, never interactive). Core awaits `whenAllSettled()` for `autoLogin`
 contexts before the first slide opens. See `src/AUTH.md` → "Waiting for a context to settle".
+
+### WebSockets and the transport family
+
+HTTP and WebSocket, browser and server, are four clients with one vocabulary
+(`baseURL`, `proxy`, `timeoutMs`, `maxRetries`, errors carrying `statusCode` +
+`retriable`): `HttpClient` and `SocketClient` in the browser,
+`XOPAT_SERVER.http()` and `XOPAT_SERVER.socket()` in `*.server.*` code. **Never
+call `new WebSocket(...)` yourself**, on either side — in the browser it bypasses
+session, CSRF and credential handling exactly as a native `fetch` does; on the
+server Node's global `WebSocket` cannot be SSRF-guarded at all (an SDK that wants
+a constructor gets `XOPAT_SERVER.socket.webSocketConstructor()`). Every socket is
+the same `SocketChannel` (`for await (const m of channel.messages())`; leaving the
+loop closes it). A browser cannot set headers on a socket, so credentials travel
+in the first frame — never put a token in a socket URL or subprotocol. An element
+serves a socket with `serverApi.registerSocketRoute(name, handler, policy)` from
+its `register.server.ts` (session + CSRF + verifiers + `capabilities`, like an
+RPC method) and opens it with `this.openServerSocket(name)`. New server code
+doing outbound HTTP should use `XOPAT_SERVER.http()`; existing `safeFetch` /
+`safeRequest` callers stay as they are until touched. See `src/TRANSPORT.md`.
 
 ### Server-side (`*.server.ts`) outbound HTTP — NOT `window.HttpClient`
 
@@ -383,7 +422,7 @@ Security is paramount. xOpat is meant to work with sensitive medical/pathology d
 ### Never do
 
 - **No `innerHTML` / `outerHTML` / `insertAdjacentHTML` with concatenated strings.** Use `textContent`, or Van.js / `BaseComponent` rendering (which escapes by default). If you genuinely need HTML insertion, sanitize with a vetted sanitizer and document why.
-- **No native `fetch` or `XMLHttpRequest` to external endpoints.** Bypasses auth, proxy aliases, and secureMode.
+- **No native `fetch` or `XMLHttpRequest` to external endpoints.** Bypasses auth, proxy aliases, and secureMode. Enforced by `npm run net-audit` (browser and server rule sets, justified allowlist).
 - **No `eval` / `new Function(...)` on user-supplied strings.** Route through `src/classes/scripting` which applies safety checks.
 - **No template-string SQL or shell-command construction** in server code (`server/`, `index.js`). Parameterize, always.
 - **No trust in URL origins.** Validate origins before navigating, fetching, posting messages, or rendering linked content.
@@ -577,6 +616,7 @@ For a specific and more detailed understanding of each subsystem, read the follo
 - **Core APIs & Communication**:
     - [`src/EVENTS.md`](src/EVENTS.md) (Lifecycle events and system broadcasts)
     - [`src/HTTP_CLIENT.md`](src/HTTP_CLIENT.md) (HttpClient, Token Verifiers, and Upstream Proxy integrations)
+    - [`src/TRANSPORT.md`](src/TRANSPORT.md) (The transport family: `SocketClient`, `XOPAT_SERVER.http()` / `socket()`, `SocketChannel`, socket routes, close codes, proxy WebSocket forwarding)
     - [`src/IO_PIPELINE.md`](src/IO_PIPELINE.md) (Generic IO/persistence pipeline: capabilities, sinks, bindings, guard phases)
     - [`src/IO_SINK_AUTHORING.md`](src/IO_SINK_AUTHORING.md) (Writing a sink so xOpat persists to your platform: the contract, readiness, option layering, retry, what a sink must NOT do)
     - [`server/STORAGE.md`](server/STORAGE.md) (Server-side bounded caches + pluggable kv/log/blob storage: drivers, bindings, retention, the secret gate)

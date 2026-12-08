@@ -422,6 +422,23 @@ tileSourcePrototype.getThumbnail = function (): Promise<ImageLike | undefined> {
 tileSourcePrototype.getTilePrecision = function (): TileSamplePrecision | undefined { return undefined; };
 
 /**
+ * Extension of OpenSeadragon: the HttpClient this source's requests go through.
+ *
+ * The per-source client stamped by the slide-protocol registry when there is
+ * one; otherwise the application's client (same-origin requests carry the
+ * viewer's credential, cross-origin ones are sent bare). `undefined` only when
+ * no client exists at all — the caller must then FAIL the request: there is no
+ * native-fetch path (AGENTS.md §4, `npm run net-audit`).
+ * @memberOf OpenSeadragon.TileSource
+ * @function resolveHttpClient
+ */
+tileSourcePrototype.resolveHttpClient = function (this: OpenSeadragonTileSourceWithExtensions) {
+    const stamped = this.__xopatHttpClient;
+    if (stamped && typeof stamped.fetchRaw === "function") return stamped;
+    return (globalThis as any).APPLICATION_CONTEXT?.httpClient;
+};
+
+/**
  * Extension of OpenSeadragon: Retrieve slide label.
  * @memberOf OpenSeadragon.TileSource
  * @function getLabel
@@ -491,50 +508,36 @@ tileSourcePrototype.probeVirtualization = async function (this: OpenSeadragonTil
 
 // Override tile fetching to route through xOpat's HttpClient when the
 // TileSource was resolved from a slide protocol that declares one — gaining
-// proxy routing, CSRF + JWT injection, and CORS sameness. Falls back to the
-// bare-fetch path (with ad-hoc auth headers) when no per-source client is
-// stamped, preserving today's behavior for TileSources opened directly
-// (e.g. third-party / test paths).
+// proxy routing, CSRF + JWT injection, and CORS sameness. A TileSource opened
+// directly (no per-source client stamped) goes through the application's own
+// client instead: same-origin tiles carry the viewer's credential, cross-origin
+// ones are sent bare. There is no native-fetch path — with no client at all the
+// tile fails (AGENTS.md §4, `npm run net-audit`).
 tileSourcePrototype.downloadTileStart = function (this: OpenSeadragonTileSourceWithExtensions, context: OpenSeadragon.ImageJob) {
     const controller = new AbortController();
     context.userData.abortController = controller;
 
     const url = context.src;
     const method = context.postData ? "POST" : "GET";
-    const client = this.__xopatHttpClient;
+    const client = this.resolveHttpClient();
 
     (async () => {
         if (controller.signal.aborted) return;
 
         try {
-            let response: Response;
-            if (client && typeof client.fetchRaw === "function") {
-                // The HttpClient owns auth + CSRF; we only forward OSD's
-                // per-request headers (e.g. Content-Type for POST) and the
-                // abort signal + body.
-                response = await client.fetchRaw(url, {
-                    method,
-                    headers: context.ajaxHeaders || {},
-                    signal: controller.signal,
-                    body: context.postData || undefined,
-                });
-            } else {
-                const authHeaders = await APPLICATION_CONTEXT.httpClient._authHeaders(url, method);
-                const headers = {
-                    ...authHeaders,
-                    ...(context.ajaxHeaders || {})
-                };
-                response = await fetch(url, {
-                    method,
-                    headers,
-                    signal: controller.signal,
-                    body: context.postData || undefined,
-                });
-                if (!response.ok) {
-                    context.fail(`HTTP ${method} ${url} failed: ${response.status}`, null);
-                    return;
-                }
+            if (!client) {
+                context.fail("[downloadTileStart] No HttpClient available; refusing to fetch a tile without one.", null);
+                return;
             }
+            // The HttpClient owns auth + CSRF; we only forward OSD's
+            // per-request headers (e.g. Content-Type for POST) and the
+            // abort signal + body. A non-2xx throws and fails the tile below.
+            const response: Response = await client.fetchRaw(url, {
+                method,
+                headers: context.ajaxHeaders || {},
+                signal: controller.signal,
+                body: context.postData || undefined,
+            });
 
             const blob = await response.blob();
             if (controller.signal.aborted) return;

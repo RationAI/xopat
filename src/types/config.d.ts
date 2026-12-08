@@ -490,6 +490,17 @@ type XOpatServerProxy = {
     baseUrl: string;
     headers?: Record<string, string>;
     auth?: XOpatServerProxyAuth;
+    /**
+     * Forward WebSocket upgrades on `/proxy/<alias>/…`. Off unless set: `true`
+     * for the defaults, or an object to bound it. See `src/TRANSPORT.md`.
+     */
+    websocket?: boolean | {
+        /** Open sockets through this alias, deployment-wide. */
+        maxConnections?: number;
+        idleTimeoutMs?: number;
+        maxMessageBytes?: number;
+        maxLifetimeMs?: number;
+    };
 };
 
 type XOpatServerConfig = {

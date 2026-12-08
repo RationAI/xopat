@@ -966,6 +966,52 @@ Typical behavior:
 
 This prevents one method or integration from monopolizing the process.
 
+### Socket routes
+
+An RPC method answers once; a socket route is a handler that lives as long as
+its WebSocket. Register it at boot from the element's `register.server.ts`:
+
+```ts
+export function register(serverApi) {
+    serverApi.registerSocketRoute("live", async (ctx, channel) => {
+        for await (const message of channel.json()) channel.sendJson({ echo: message });
+    }, { auth: { requireSession: true }, runtime: { maxConcurrency: 32 } });
+}
+```
+
+Served at `/__socket/<plugin|module>/<id>/live`; the browser opens it with
+`this.openServerSocket("live")` or `xserver.module[id].$socket.live()`. The
+`channel` and the wire protocol are specified in
+[`src/TRANSPORT.md`](../../src/TRANSPORT.md). What is specific to the server:
+
+- **Authorization is the RPC path's.** The upgrade is refused with an HTTP status
+  for a foreign `Origin`, a missing session, a deployment the session is not
+  bound to, a disabled element or a full route. The hello frame is then judged
+  by the same code as an RPC request — CSRF, the auth context's verifiers,
+  `capabilities` (fail-closed without a verified identity). The handler never
+  runs before both passed, and receives the same `ctx.principal` / `ctx.user`.
+- **Policy.** `auth`, `capabilities`, `capabilitiesMode` as on a method, and
+  `runtime`: `maxConcurrency` (64), `idleTimeoutMs` (120000; no traffic either
+  way closes `4408`), `maxMessageBytes` (1 MiB; larger closes `4413`),
+  `maxLifetimeMs` (none), `handshakeMs` (5000). The policy may use getters — it
+  is read per connection, inside that connection's deployment.
+- **Lifetime.** Returning closes `1000`. Throwing closes `1011`, or
+  `4000 + status` when the error carries a 4xx `status`; the message is logged,
+  never sent. `ctx.signal` aborts when the socket closes — pass it to whatever
+  the handler opened upstream.
+- **Session writes are not persisted.** A socket handler sees the session as it
+  was at the upgrade and has no response to carry a write-back. Mutate session
+  state from an RPC method.
+- **Multi-process.** `maxConcurrency` is deployment-wide and divided by the
+  worker count, like RPC budgets. A socket lives in ONE worker: state shared
+  between sockets of different users (a room, a presence list) must go through
+  `XOPAT_SERVER.storage`, not a variable in the handler's module.
+- **Reload and shutdown.** Re-registering a route (hot reload) closes the old
+  handler's sockets `1012`; a graceful shutdown closes every socket `1001`
+  before the HTTP server stops accepting. Clients with `reconnect` come back.
+- The server needs a restart to pick up a NEW `register.server.ts` (it is a
+  boot-time hook); edits to an existing one follow the element's reload rules.
+
 ### Circuit breakers
 
 Circuit breakers help when upstream dependencies are failing.

@@ -264,13 +264,11 @@ function generatedContentType(callerHeaders: Record<string, string> | undefined,
  * - smart response parsing                                               (← here)
  * - throws `HTTPError` for HTTP failures                                 (← here)
  *
- * NOTE FOR FUTURE MAINTAINERS: a sibling `WebSocketClient` is planned to
- * extend `XOpatRemoteEndpoint` directly and reuse the auth/proxy/secret
- * plumbing factored out below. Anything specifically tied to `fetch` /
- * `Response` / CSRF / 429-retry belongs here in `HttpClient`; transport-
- * agnostic auth/proxy work belongs in `XOpatRemoteEndpoint`. See the plan
- * note in `~/.claude/plans/my-dicom-plugin-snoopy-turing.md` (WebSocket-
- * readiness for the slide-protocol transport) for the design intent.
+ * NOTE FOR MAINTAINERS: `SocketClient` (`socket-client.ts`) is the sibling
+ * that extends `XOpatRemoteEndpoint` directly. Anything specifically tied to
+ * `fetch` / `Response` / CSRF headers / 429-retry belongs here in `HttpClient`;
+ * transport-agnostic auth/proxy work belongs in `XOpatRemoteEndpoint`, so both
+ * transports keep sharing it. See `src/TRANSPORT.md`.
  */
 export class HttpClient extends XOpatRemoteEndpoint {
     public timeoutMs: number;
@@ -948,15 +946,19 @@ export interface HttpAdapter {
 
 /**
  * Build an HttpAdapter that routes each request to the HttpClient owning the
- * URL (via SLIDE_PROTOCOLS prefix matching). Falls back to native fetch when
- * no protocol claims the URL — matches the libraries' adapter-absent behavior.
+ * URL (via SLIDE_PROTOCOLS prefix matching). A URL no protocol claims goes
+ * through the application's own client: same-origin requests carry the viewer's
+ * credential, cross-origin ones are sent bare. Never the native `fetch`.
  */
 export function createHttpClientAdapter(): HttpAdapter {
     return {
         fetch(url: string, init?: RequestInit): Promise<Response> {
             const protocols = (window as any).SLIDE_PROTOCOLS;
             const client: HttpClient | undefined = protocols?.getActiveClientForUrl?.(url);
-            return client ? client.fetchRaw(url, init) : window.fetch(url, init);
+            if (client) return client.fetchRaw(url, init);
+            const fallback: HttpClient | undefined = (globalThis as any).APPLICATION_CONTEXT?.httpClient;
+            if (!fallback) return Promise.reject(new Error("HttpClient adapter: no client available for this request."));
+            return fallback.fetchRaw(url, init);
         }
     };
 }

@@ -30,6 +30,7 @@ import { stripShaderIdNamespace } from "./classes/visualization/shader-id-namesp
 import { serializeScene, mergeViewerLiveIntoConfig, snapshotViewport } from "./classes/app/canonical-scene";
 import type { IOPipeline } from "./classes/io";
 import { IOResourceImpl } from "./classes/io";
+import { elementUpstreamClient } from "./classes/app/element-upstreams";
 
 
 /** Token symbol for per-element synchronous cache. */
@@ -1670,6 +1671,45 @@ export function initXOpatLoader(ENV: XOpatCoreConfig, PLUGINS: Record<string, XO
         }
 
         /**
+         * The `HttpClient` for one of this element's declared upstreams.
+         *
+         * Declare the upstream in `include.json` (overridable per deployment in
+         * `ENV.plugins.<id>` / `ENV.modules.<id>`), next to `authMode` /
+         * `authContext`:
+         *
+         * ```json
+         * "upstreams": { "default": { "proxy": "my-alias", "baseURL": "/api/v1" } }
+         * ```
+         *
+         * and call `this.httpClient().request("items")`. The client is bound to
+         * the element's auth context, the context is declared to the auth broker
+         * for you, and the instance is cached per name. Passing `overrides`
+         * (`baseURL`, `proxy`, `timeoutMs`, `maxRetries`, `maxMessageBytes`)
+         * builds a new, uncached client; auth is the declaration's alone.
+         * See src/HTTP_CLIENT.md → "From a plugin or module".
+         *
+         * @throws when no such entry is declared
+         */
+        httpClient(name: string = "default", overrides?: ElementUpstreamOverrides): any {
+            return elementUpstreamClient(this as any, "http", name, overrides);
+        }
+
+        /**
+         * The `SocketClient` for one of this element's declared upstreams — same
+         * entry, same auth binding as {@link httpClient}, so one declaration
+         * serves both transports.
+         *
+         * This is for a THIRD-PARTY socket; the element's own server routes are
+         * `this.openServerSocket(route)`. A socket through a proxy alias works
+         * only when the operator set `proxies.<alias>.websocket` — and a browser
+         * cannot tell why an upgrade was refused, so a missing opt-in surfaces as
+         * a generic `SocketError` (502). See src/TRANSPORT.md.
+         */
+        socketClient(name: string = "default", overrides?: ElementUpstreamOverrides): any {
+            return elementUpstreamClient(this as any, "socket", name, overrides);
+        }
+
+        /**
          * Roles & capabilities — sugar over `XOpatUser.instance().can(...)`.
          * Returns `true` when the current user is granted the capability.
          * Unknown capability ids default to allow.
@@ -2203,6 +2243,20 @@ export function initXOpatLoader(ENV: XOpatCoreConfig, PLUGINS: Record<string, XO
         }
 
         /**
+         * Open a socket route of this element (one registered server-side with
+         * `registerSocketRoute`). Resolves with a `SocketChannel` once the server
+         * accepted the handshake — see src/TRANSPORT.md.
+         */
+        openServerSocket(route: string, options: XOpatServerSocketOptions = {}): Promise<XOpatSocketChannel> {
+            const fn = this._serverScope()?.$socket?.[route];
+            if (typeof fn !== "function") {
+                return Promise.reject(new Error(
+                    `Server socket route '${this.xoContext}.${this.id}.${route}' is not available.`));
+            }
+            return fn({ ...options, socketClient: options.socketClient || APPLICATION_CONTEXT.socketClient });
+        }
+
+        /**
          * Ergonomic proxy so callers can do:
          *   await this.server().getChatMessages({...})
          * or
@@ -2228,6 +2282,19 @@ export function initXOpatLoader(ENV: XOpatCoreConfig, PLUGINS: Record<string, XO
                         });
                     }
 
+                    // Socket sub-scope mirror: this.server().$socket.route(options)
+                    if (prop === "$socket") {
+                        return new Proxy({}, {
+                            get: (_s, route) => {
+                                if (typeof route !== "string") return undefined;
+                                return (options: XOpatServerSocketOptions = {}) => this.openServerSocket(route, {
+                                    contextId: defaultOptions.contextId,
+                                    ...options,
+                                });
+                            }
+                        });
+                    }
+
                     return async (payload?: any, callOptions: XOpatServerCallOptions = {}) => {
                         return await this.callServer(prop, payload, {
                             ...defaultOptions,
@@ -2238,6 +2305,7 @@ export function initXOpatLoader(ENV: XOpatCoreConfig, PLUGINS: Record<string, XO
                 }
             }) as Record<string, (payload?: any, callOptions?: XOpatServerCallOptions) => Promise<any>> & {
                 $stream: Record<string, (payload?: any, callOptions?: XOpatServerCallOptions) => XOpatServerStreamHandle>;
+                $socket: Record<string, (options?: XOpatServerSocketOptions) => Promise<XOpatSocketChannel>>;
             };
         }
     }
