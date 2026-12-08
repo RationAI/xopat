@@ -86,16 +86,15 @@ OpenSeadragon.RationaiStandaloneV3TileSource = class extends OpenSeadragon.TileS
     /**
      * Issue a GET (or whatever `init` says) routed through this source's
      * per-protocol HttpClient when one was stamped by the slide-protocol
-     * registry. Falls back to a bare `fetch` for protocols that don't declare
-     * an `httpClient` block in env.json — preserves old direct-fetch behaviour
-     * for unauthenticated public image servers.
+     * registry. A protocol that declares no `httpClient` block in env.json goes
+     * through the application's client instead: a public cross-origin image
+     * server is still reached without credentials, a same-origin one with the
+     * viewer's. Never the native `fetch`; a non-2xx rejects with `HTTPError`.
      */
     _fetch(url, init = undefined) {
-        const client = this.__xopatHttpClient;
-        if (client && typeof client.fetchRaw === "function") {
-            return client.fetchRaw(url, init);
-        }
-        return fetch(url, init);
+        const client = this.resolveHttpClient();
+        if (!client) return Promise.reject(new Error("No HttpClient available; refusing to fetch without one."));
+        return client.fetchRaw(url, init);
     }
 
     /**

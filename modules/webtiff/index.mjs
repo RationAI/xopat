@@ -63,17 +63,18 @@ const logLatency = (_label, ms) => {
  * The fetch every byte of every slide travels through.
  *
  * `HttpClient.createAdapter()` routes each URL to the client owning it (proxy
- * alias, JWT, CSRF) and falls back to the plain `fetch` for a URL no protocol
- * claims — which is exactly the policy this module wants, without knowing
- * anything about which deployment it is running in.
+ * alias, JWT, CSRF) and sends a URL no protocol claims through the application's
+ * client — which is exactly the policy this module wants, without knowing
+ * anything about which deployment it is running in. There is no native-fetch
+ * path: without the adapter no slide byte is requested at all.
  */
 const adapter = window.HttpClient?.createAdapter?.();
 if (!adapter) {
-    console.warn("[webtiff] HttpClient is unavailable; slide bytes will be fetched unauthenticated.");
+    console.error("[webtiff] HttpClient is unavailable; slides cannot be fetched.");
 }
 const httpFetch = adapter
     ? (url, init) => adapter.fetch(url, init)
-    : (url, init) => window.fetch(url, init);
+    : () => Promise.reject(new Error("webtiff: HttpClient is unavailable; refusing to fetch without it."));
 
 /**
  * Decoder warnings, once each.

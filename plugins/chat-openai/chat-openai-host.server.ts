@@ -81,6 +81,12 @@ const openaiFactoryCache: Map<string, ReturnType<typeof createOpenAI>> =
         maxEntries: OPENAI_FACTORY_CACHE_MAX,
     }) ?? new Map();
 
+/** OpenAI's realtime transcription model family — the only ids the streaming route accepts. */
+const DEFAULT_STREAMING_TRANSCRIPTION_MODEL = "gpt-realtime-whisper";
+function isStreamingTranscriptionModelId(modelId: string): boolean {
+    return modelId === DEFAULT_STREAMING_TRANSCRIPTION_MODEL || modelId.startsWith(`${DEFAULT_STREAMING_TRANSCRIPTION_MODEL}-`);
+}
+
 function openaiFactoryFor(baseURL: string, apiKey: string | undefined, headers: Record<string, string>, fetchImpl: any): ReturnType<typeof createOpenAI> {
     const key = JSON.stringify([baseURL, apiKey || "", headers]);
     let factory = openaiFactoryCache.get(key);
@@ -88,7 +94,12 @@ function openaiFactoryFor(baseURL: string, apiKey: string | undefined, headers: 
         // Route the SDK's own transport through the core SSRF guard: safeFetch
         // vets the destination (private/metadata IP rejection, no-redirect)
         // on every request the SDK makes.
-        factory = createOpenAI({ baseURL, apiKey, headers, fetch: fetchImpl });
+        // `webSocket` is the same guard for the SDK's realtime transports: the
+        // core's SSRF-vetting `WebSocket` class instead of Node's global one,
+        // which would connect wherever DNS pointed. Absent on a core without
+        // the transport family — realtime is then simply not offered.
+        const webSocket = (globalThis as any).XOPAT_SERVER?.socket?.webSocketConstructor?.();
+        factory = createOpenAI({ baseURL, apiKey, headers, fetch: fetchImpl, ...(webSocket ? { webSocket } : {}) });
         openaiFactoryCache.set(key, factory);
     }
     return factory;
@@ -375,6 +386,24 @@ export async function ensureChatProviderRegistered(ctx: any, _clientInput: any =
                     || "whisper-1";
                 return {
                     model: factory.transcription(transcriptionModelId),
+                    providerOptionsName: "openai",
+                };
+            },
+            // Live preview (vercel-ai-chat-sdk `transcribe-live`): the SDK's
+            // realtime transcription session, dialled through the guarded
+            // WebSocket wired into the factory above.
+            async resolveStreamingTranscriptionModel({ instance, modelId, config, secrets }: any) {
+                if (typeof XS?.socket?.webSocketConstructor !== "function") {
+                    throw new Error("Streaming transcription needs the core socket transport (XOPAT_SERVER.socket).");
+                }
+                const streamingModelId = String(modelId || config.defaultStreamingTranscriptionModelId || "").trim()
+                    || DEFAULT_STREAMING_TRANSCRIPTION_MODEL;
+                if (!isStreamingTranscriptionModelId(streamingModelId)) {
+                    throw new Error(`'${streamingModelId}' is not a streaming transcription model.`);
+                }
+                const factory = await vettedFactory(instance.label, config, secrets);
+                return {
+                    model: factory.transcription(streamingModelId),
                     providerOptionsName: "openai",
                 };
             },

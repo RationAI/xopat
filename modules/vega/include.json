@@ -5,6 +5,6 @@
         "src": "https://cdn.jsdelivr.net/npm/vega@5.27.0/build/vega.min.js",
         "crossOrigin": "anonymous",
         "integrity": "sha384-vIJXm0P/3F/Wcx/LKc464HOVQcK3/rM9DTjzExPNNpA1298xyu/+aBAZsp416+0k"
-    }],
+    }, "init.js"],
     "requires": []
 }

@@ -221,6 +221,16 @@ Override ``getLocaleFile`` function to describe module-relative path to the loca
 >guaranteed your locales had been loaded if you did so at the module inclusion time.
 
 
+### Talking to an upstream
+
+Never the native `fetch`, `XMLHttpRequest` or `new WebSocket` — `npm run net-audit`
+fails the build on them. Declare the upstream in `include.json`
+(`"upstreams": {"default": {"proxy": "<alias>", "baseURL": "/api"}}`, beside
+`authMode` / `authContext`) and call `this.httpClient()` / `this.socketClient()`;
+the client is bound to the module's auth context and cached. A library that
+takes a custom `fetch` gets `HttpClient.createAdapter()`. See
+[`../src/HTTP_CLIENT.md`](../src/HTTP_CLIENT.md) §0 and §11.
+
 ## Dynamic Loading
 As workers and js modules (recommended usage), the viewer does not offer advanced tools for
 loading these scripts dynamically. You need to use **relative** file names and instantiate

@@ -408,6 +408,7 @@ never session config, AGENTS.md §7):
   // the method's in-flight count, which every deployment of the process shares.
   "vision":        { "maxConcurrency": 4, "queueLimit": 16 },   // runVisionInference
   "transcription": { "maxConcurrency": 4, "queueLimit": 16 },   // runTranscription
+  "realtime":      { "maxConcurrency": 4 },                     // open `transcribe-live` sockets (no queue)
   // What a caller may request. Empty (default) = request fields ignored.
   "allowedReasoningEfforts": ["low", "medium"],   // none | minimal | low | medium | high | xhigh
   "defaultReasoningEffort": "low",                // applied when the request names none / a refused one
@@ -453,6 +454,36 @@ const createOpenAICompatibleTranscriptionModel = await XS.importServerExport(
   ctx, "module:vercel-ai-chat-sdk/server/openaiCompatibleTranscription.server.ts",
   "createOpenAICompatibleTranscriptionModel");
 ```
+
+### Live transcription preview (socket route `transcribe-live`)
+
+A second, **optional** adapter capability — `resolveStreamingTranscriptionModel` — returns a
+transcription model implementing `doStream` (raw PCM in, transcript parts out). It backs the
+socket route `/__socket/module/vercel-ai-chat-sdk/transcribe-live`
+(`server/realtime-transcription.ts`, registered in `register.server.ts`), which the
+`speech-to-text` module uses for its live preview (`modules/speech-to-text/README.md` → *Live
+preview*). It produces **provisional text only**: the transcript still comes from
+`runTranscription`.
+
+| Direction | Frame |
+|---|---|
+| client → | text `{type:"start", providerId?, model?, language?}` — once, first |
+| client → | binary PCM16 mono little-endian, 24 kHz |
+| client → | text `{type:"stop"}` |
+| → client | `{type:"ready", providerId, model}` |
+| → client | `{type:"delta" \| "partial" \| "final", text, id?}` |
+| → client | `{type:"error", code, message}`, then the socket closes |
+
+Session-gated like `runTranscription`; `inference.realtime.maxConcurrency` (default 4) caps open
+sockets deployment-wide. With no `providerId` the server picks the operator-registered provider
+whose adapter can stream. Error frames never carry upstream detail (it is logged on the
+`:realtime` channel). Of the shipped providers only `chat-openai` implements it
+(`gpt-realtime-whisper`); a deployment without one answers `LIVE_UNAVAILABLE` and the client
+simply shows no preview.
+
+An adapter whose model dials a WebSocket **must** build it over
+`XOPAT_SERVER.socket.webSocketConstructor()` — Node's global `WebSocket` cannot be SSRF-guarded
+(`src/TRANSPORT.md`).
 
 Client-facing RPCs (`server/inference.server.ts`):
 

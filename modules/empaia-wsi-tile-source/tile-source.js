@@ -433,12 +433,11 @@ OpenSeadragon.EmpaiaStandaloneV3TileSource = class extends OpenSeadragon.TileSou
     async downloadICCProfile() {
         const url = `${this.tilesUrl}/icc_profile?slide_id=${this.fileId}`;
         // Route through the per-source HttpClient when the slide protocol
-        // declared one (proxy/CSRF/JWT applied automatically). Falls back to
-        // a bare fetch for protocols without a client.
-        const client = this.__xopatHttpClient;
-        const res = await (client && typeof client.fetchRaw === "function"
-            ? client.fetchRaw(url)
-            : fetch(url));
+        // declared one (proxy/CSRF/JWT applied automatically), else through the
+        // application's client. Never the native fetch.
+        const client = this.resolveHttpClient();
+        if (!client) throw new Error("No HttpClient available; refusing to fetch the ICC profile without one.");
+        const res = await client.fetchRaw(url);
         return res.arrayBuffer();
     }
 

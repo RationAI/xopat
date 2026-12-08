@@ -275,12 +275,15 @@ export interface InferenceBudget {
     queueLimit: number;
 }
 
-export type InferenceBudgetKind = 'vision' | 'transcription';
+export type InferenceBudgetKind = 'vision' | 'transcription' | 'realtime';
 
 /** Today's hardcoded budgets — the defaults, so an unconfigured deployment is unchanged. */
 export const INFERENCE_BUDGET_DEFAULTS: Readonly<Record<InferenceBudgetKind, InferenceBudget>> = Object.freeze({
     vision: Object.freeze({ maxConcurrency: 4, queueLimit: 16 }),
     transcription: Object.freeze({ maxConcurrency: 4, queueLimit: 16 }),
+    // Open live-transcription sockets (`transcribe-live`). A socket does not
+    // queue — over the cap it is refused — so `queueLimit` is unused here.
+    realtime: Object.freeze({ maxConcurrency: 4, queueLimit: 0 }),
 });
 
 const BUDGET_BOUNDS = { maxConcurrency: [1, 256], queueLimit: [0, 4096] } as const;
@@ -299,6 +302,7 @@ function readBudgetValue(value: unknown, fallback: number, [min, max]: readonly 
 const budgetLast: Record<InferenceBudgetKind, { signature: string; value: InferenceBudget } | null> = {
     vision: null,
     transcription: null,
+    realtime: null,
 };
 
 /**
