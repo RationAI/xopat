@@ -1,5 +1,5 @@
 const { Dropdown } = globalThis.UI;
-const { div, span, p, label, input, select, option, textarea, button } = globalThis.van.tags;
+const { div, span, p, label, input, select, option, textarea, button, i } = globalThis.van.tags;
 
 /**
  * Put `content` into `fw` at a fixed width, with the height following the
@@ -15,10 +15,6 @@ function setFittedBody(fw, content, width) {
     root.style.height = 'auto';
     root.style.maxHeight = 'calc(100vh - 80px)';
 }
-
-const STRING_SELECT_OPTIONS = {
-    script: ['stardist'],
-};
 
 addPlugin('analyze-dev', class extends XOpatPlugin {
     constructor(id, params) {
@@ -47,72 +43,7 @@ addPlugin('analyze-dev', class extends XOpatPlugin {
             },
             onRerun: async (entry) => {
                 this._jobHistory._modal?.close();
-
-                const api = singletonModule('empation-api')?.V3;
-                if (!api) throw new Error('EmpationAPI not available');
-                const examination = await api.examinations.create(entry.caseId, entry.appId);
-                const scope = await api.getScopeFrom(examination);
-                const onCapture = () => this._captureAnnotation({ _rootEl: null }, scope);
-
-                const inputsForm = await this._buildInputsForm(entry.appId, scope, onCapture, 'STANDALONE', entry.inputs);
-                const confirmed = await this._showRerunInputsModal(entry, inputsForm.container);
-                if (!confirmed) return;
-
-                let annotBounds = entry.bounds;
-
-                if (inputsForm.captureAnnotation) {
-                    if (!this.getOption('skipDrawROIModal')) {
-                        const shouldDraw = await this._showDrawROIModal();
-                        if (!shouldDraw) return;
-                    }
-                    try {
-                        const result = await inputsForm.captureAnnotation();
-                        annotBounds = result.bounds;
-                    } catch (e) {
-                        if (e?.message !== 'cancelled') console.error('[analyze] Annotation capture failed:', e);
-                        return;
-                    }
-                }
-
-                const inputs = inputsForm.getInputs();
-                const appLabel = entry.appName || entry.appId || 'Job';
-                const viewerId = String(VIEWER.uniqueId);
-                this._setJobBanner(`${appLabel}: Pending`, 'WARNING', null);
-                const res = await window.EmpaiaStandaloneJobs?.createAndRunJob?.({
-                    appId: entry.appId,
-                    caseId: entry.caseId,
-                    mode: 'STANDALONE',
-                    inputs,
-                    ead: inputsForm.ead,
-                });
-
-                const status = res?.status === 'COMPLETED' ? 'COMPLETED' : 'FAILED';
-                let hasAnnotations = false;
-                if (status === 'COMPLETED') {
-                    this._setJobBanner(`${appLabel}: Completed`, 'SUCCESS', annotBounds);
-                    hasAnnotations = await this._fetchAndRenderResults(res, entry.appId, viewerId);
-                }
-                if (res?.id) this._jobHistory.recordJob({
-                    jobId: res.id,
-                    appId: entry.appId,
-                    appName: entry.appName,
-                    caseId: entry.caseId,
-                    name: entry.name,
-                    rerunOf: entry.jobId,
-                    status,
-                    hasAnnotations,
-                    timestamp: Date.now(),
-                    inputs,
-                    bounds: annotBounds,
-                    hasRectInput: entry.hasRectInput,
-                });
-
-                if (status === 'COMPLETED') {
-                    const valueOutputs = await this._fetchOutputValues(res, entry.appId);
-                    if (valueOutputs.length > 0) this._showOutputValuesWindow(valueOutputs);
-                } else {
-                    this._setJobBanner(`${appLabel}: Failed`, 'ERROR', annotBounds);
-                }
+                return this._runFromEntry(entry, { asRerun: true });
             },
             onFetchResults: async (entry) => {
                 const api = singletonModule('empation-api')?.V3;
@@ -182,6 +113,14 @@ addPlugin('analyze-dev', class extends XOpatPlugin {
                 },
             });
 
+            // Same section as Apps and added just before it, so it renders directly above.
+            tab.addItem({
+                id: 'recent-apps',
+                label: tOr('analyze.recentApps', 'Recent Apps'),
+                children: [],
+                disabled: true,
+            });
+
             tab.addItem({
                 id: 'apps-list',
                 label: tOr('analyze.apps', 'Apps'),
@@ -191,6 +130,16 @@ addPlugin('analyze-dev', class extends XOpatPlugin {
                     return false;
                 }
             });
+
+            this._analyzeTab = tab;
+            // Runs now and again on every history change (revision is bumped by each save).
+            van.derive(() => {
+                this._jobHistory.revision.val;
+                this._refreshRecentApps();
+            });
+            // Job History stores the app name from when the job ran; load the current names
+            // so a renamed app is not listed under its old name.
+            this._loadAppNames();
         }
 
         if (tab && !tab.__analyzeDocCloserAttached) {
@@ -389,14 +338,26 @@ addPlugin('analyze-dev', class extends XOpatPlugin {
         } catch(_) {}
     }
 
-    _setJobBanner(label, colorKey, bounds) {
+    /** Why a job failed: the job's error_message, else the thrown error, else its status. */
+    _jobErrorMessage(job, err) {
+        return job?.error_message || err?.message || (job?.status ? `Job ended with status ${job.status}` : 'Unknown error');
+    }
+
+    /** Failed-job banner: the message is shortened in the label, the full text is in the tooltip. */
+    _setJobFailedBanner(appLabel, message, bounds) {
+        const short = message.length > 15 ? `${message.slice(0, 14)}…` : message;
+        this._setJobBanner(`${appLabel}: Failed: ${short}`, 'ERROR', bounds, message);
+    }
+
+    _setJobBanner(label, colorKey, bounds, detail) {
         const bannerId = 'banner';
+        const hint = bounds ? 'Click to focus ROI' : 'Click to dismiss';
         USER_INTERFACE.AppBar.addBadge(bannerId, {
             label,
             color: colorKey.toLowerCase(),
             dot: colorKey === 'WARNING',
             pulse: colorKey === 'WARNING',
-            title: bounds ? 'Click to focus ROI' : 'Click to dismiss',
+            title: detail ? `${detail}\n\n${hint}` : hint,
             onClick: () => {
                 if (bounds) {
                     const tiledImage = VIEWER.scalebar.getReferencedTiledImage();
@@ -497,10 +458,14 @@ addPlugin('analyze-dev', class extends XOpatPlugin {
         try {
             const resp = await window.EmpaiaStandaloneJobs?.getApps?.();
             const all = Array.isArray(resp?.items) ? resp.items : [];
+            // app ids to leave out of the list (plugin option, e.g. the generic script launcher)
+            const hiddenApps = new Set((this.getOption('hiddenApps') || []).map(String));
             items = all.filter(app => {
                 const desc = (app?.store_description || '').toUpperCase();
-                return !desc.includes('NO-OP') && !desc.includes('NO_OP');
+                if (desc.includes('NO-OP') || desc.includes('NO_OP')) return false;
+                return !hiddenApps.has(String(app?.id || app?.app_id));
             });
+            this._rememberAppNames(all);
         } catch (e) {
             console.warn('[analyze] failed to fetch apps, showing empty list', e);
         }
@@ -530,16 +495,29 @@ addPlugin('analyze-dev', class extends XOpatPlugin {
         const examination = await api.examinations.create(caseId, appId);
         const scope = await api.getScopeFrom(examination);
         const onCapture = () => this._captureAnnotation(fw, scope);
+        return this._buildInputsForm(appId, scope, onCapture, 'STANDALONE');
+    }
 
-        let jobDefaults = {};
+    /**
+     * Per-input settings from the app's `aigopath_viewer` config (V2, stored in
+     * MPS configuration.global): default value, visibility, bounds, options, label.
+     * Returns {} when the app has no config or it cannot be fetched.
+     */
+    async _resolveViewerInputs(appId, ead, mode) {
+        const lib = globalThis.EmpationAPI?.V3;
+        const api = singletonModule('empation-api')?.V3;
+        if (!lib?.normalizeViewerConfig || !api) return {};
         try {
-            const appConfig = await api.rationai?.viewerConfig?.get?.(appId);
-            jobDefaults = appConfig?.job_defaults || {};
+            const raw = await api.rationai?.viewerConfig?.get?.(appId);
+            const { config, issues } = lib.normalizeViewerConfig(raw, ead);
+            // 'info' issues lose nothing (e.g. annotation outputs that only carry a label)
+            const problems = issues.filter(issue => issue.severity !== 'info');
+            if (problems.length) console.warn(`[analyze] Viewer config issues for ${appId}:`, problems);
+            return lib.resolveModeInputs(config, ead, mode.toLowerCase());
         } catch (e) {
-            console.warn('[analyze] Failed to fetch job defaults for', appId, e);
+            console.warn('[analyze] Failed to fetch viewer config for', appId, e);
+            return {};
         }
-
-        return this._buildInputsForm(appId, scope, onCapture, 'STANDALONE', jobDefaults);
     }
 
     _createAppCard(app, idx, tOr, fw) {
@@ -628,7 +606,7 @@ addPlugin('analyze-dev', class extends XOpatPlugin {
                         this._showOutputValuesWindow(valueOutputs);
                     }
                 } else {
-                    setJobBanner(`${appLabel}: Failed`, 'ERROR', annotBounds);
+                    this._setJobFailedBanner(appLabel, this._jobErrorMessage(res), annotBounds);
                 }
                 if (res?.id) {
                     this._jobHistory.recordJob({
@@ -638,6 +616,7 @@ addPlugin('analyze-dev', class extends XOpatPlugin {
                         caseId,
                         name,
                         status: isSuccess ? 'COMPLETED' : 'FAILED',
+                        ...(isSuccess ? {} : { errorMessage: this._jobErrorMessage(res) }),
                         hasAnnotations,
                         timestamp: Date.now(),
                         inputs,
@@ -647,7 +626,7 @@ addPlugin('analyze-dev', class extends XOpatPlugin {
                 }
             } catch (err) {
                 console.error('[analyze] Failed to run app job', err);
-                setJobBanner(`${appLabel}: Failed`, 'ERROR', annotBounds);
+                this._setJobFailedBanner(appLabel, this._jobErrorMessage(null, err), annotBounds);
             }
         };
 
@@ -713,7 +692,137 @@ addPlugin('analyze-dev', class extends XOpatPlugin {
         });
     }
 
-    _showRerunInputsModal(entry, container) {
+    async _loadAppNames() {
+        try {
+            const resp = await window.EmpaiaStandaloneJobs?.getApps?.();
+            this._rememberAppNames(Array.isArray(resp?.items) ? resp.items : []);
+        } catch (e) {
+            console.warn('[analyze] failed to fetch app names for Recent Apps', e);
+        }
+    }
+
+    /** Keep the current app names (app id -> name) and relabel Recent Apps with them. */
+    _rememberAppNames(apps) {
+        this._appNames = new Map(apps
+            .map(app => [String(app?.id || app?.app_id), app?.name_short || app?.name])
+            .filter(([, name]) => name));
+        this._refreshRecentApps();
+    }
+
+    /** Rebuild the Recent Apps submenu from the job history. */
+    _refreshRecentApps() {
+        const tab = this._analyzeTab;
+        const item = tab?.getItem?.('recent-apps');
+        if (!item) return;
+        const recent = JobHistory.recentApps(this._jobHistory.getHistory(), {
+            hiddenAppIds: this.getOption('hiddenApps') || [],
+        });
+        item.children = recent.map(({ appId, appName, entry }) => ({
+            id: `recent-app-${appId}`,
+            label: this._appNames?.get(String(appId)) || appName,
+            onClick: () => {
+                this._collapseDropdown(tab);
+                this._runRecentApp(entry);
+                return false;
+            },
+        }));
+        item.disabled = item.children.length === 0;
+        // Dropdown decides leaf vs. submenu when rendering, so re-render the items.
+        if (tab._contentEl) tab._rebuildContent();
+    }
+
+    async _runRecentApp(entry) {
+        try {
+            await this._runFromEntry(entry, { asRerun: false });
+        } catch (e) {
+            console.error('[analyze] Recent app run failed', e);
+            this._setJobFailedBanner(entry.appName || entry.appId || 'Job', this._jobErrorMessage(null, e), null);
+        }
+    }
+
+    /**
+     * Run a job from a history entry, after the user edits its inputs and name.
+     * asRerun (Job History "Rerun"): keeps the entry's case and records rerunOf.
+     * Otherwise (Recent Apps): the case comes from the open slide, no rerunOf.
+     */
+    async _runFromEntry(entry, { asRerun }) {
+        const api = singletonModule('empation-api')?.V3;
+        if (!api) throw new Error('EmpationAPI not available');
+        const caseId = asRerun ? entry.caseId : await this._resolveCaseId();
+        if (!caseId) throw new Error('No active case found');
+        const examination = await api.examinations.create(caseId, entry.appId);
+        const scope = await api.getScopeFrom(examination);
+        const onCapture = () => this._captureAnnotation({ _rootEl: null }, scope);
+
+        const appLabel = entry.appName || entry.appId || 'Job';
+        const inputsForm = await this._buildInputsForm(entry.appId, scope, onCapture, 'STANDALONE', entry.inputs || {});
+        const choice = await this._showRunFromEntryModal({
+            title: asRerun ? 'Edit inputs before rerun' : `Run ${appLabel}`,
+            confirmLabel: asRerun ? 'Rerun' : 'Run',
+            container: inputsForm.container,
+            nameInit: entry.name || '',
+            namePlaceholder: appLabel,
+        });
+        if (!choice) return;
+        let annotBounds = entry.bounds;
+
+        if (inputsForm.captureAnnotation) {
+            if (!this.getOption('skipDrawROIModal')) {
+                const shouldDraw = await this._showDrawROIModal();
+                if (!shouldDraw) return;
+            }
+            try {
+                const result = await inputsForm.captureAnnotation();
+                annotBounds = result.bounds;
+            } catch (e) {
+                if (e?.message !== 'cancelled') console.error('[analyze] Annotation capture failed:', e);
+                return;
+            }
+        }
+
+        const inputs = inputsForm.getInputs();
+        const viewerId = String(VIEWER.uniqueId);
+        this._setJobBanner(`${appLabel}: Pending`, 'WARNING', null);
+        const res = await window.EmpaiaStandaloneJobs?.createAndRunJob?.({
+            appId: entry.appId,
+            caseId,
+            mode: 'STANDALONE',
+            inputs,
+            ead: inputsForm.ead,
+        });
+
+        const status = res?.status === 'COMPLETED' ? 'COMPLETED' : 'FAILED';
+        let hasAnnotations = false;
+        if (status === 'COMPLETED') {
+            this._setJobBanner(`${appLabel}: Completed`, 'SUCCESS', annotBounds);
+            hasAnnotations = await this._fetchAndRenderResults(res, entry.appId, viewerId);
+        }
+        if (res?.id) this._jobHistory.recordJob({
+            jobId: res.id,
+            appId: entry.appId,
+            appName: entry.appName,
+            caseId,
+            name: choice.name,
+            ...(asRerun ? { rerunOf: entry.jobId } : {}),
+            status,
+            ...(status === 'COMPLETED' ? {} : { errorMessage: this._jobErrorMessage(res) }),
+            hasAnnotations,
+            timestamp: Date.now(),
+            inputs,
+            bounds: annotBounds,
+            hasRectInput: !!inputsForm.captureAnnotation,
+        });
+
+        if (status === 'COMPLETED') {
+            const valueOutputs = await this._fetchOutputValues(res, entry.appId);
+            if (valueOutputs.length > 0) this._showOutputValuesWindow(valueOutputs);
+        } else {
+            this._setJobFailedBanner(appLabel, this._jobErrorMessage(res), annotBounds);
+        }
+    }
+
+    /** Popup with a job name field and the inputs form. Resolves { name } on confirm, null otherwise. */
+    _showRunFromEntryModal({ title, confirmLabel, container, nameInit, namePlaceholder }) {
         const { FloatingWindow } = globalThis.UI;
         return new Promise(resolve => {
             let resolved = false;
@@ -726,23 +835,30 @@ addPlugin('analyze-dev', class extends XOpatPlugin {
             const width = 360, height = 420;
             const modal = new FloatingWindow({
                 id: `${this.id}-rerun-inputs-modal`,
-                title: 'Edit inputs before rerun',
+                title,
                 width,
                 height,
                 startLeft: Math.round((window.innerWidth - width) / 2),
                 startTop: Math.round((window.innerHeight - height) / 2),
-                onClose: () => finish(false),
+                onClose: () => finish(null),
             });
             modal.attachTo(document.body);
 
-            const choose = (result) => {
-                finish(result);
+            const nameInput = input({
+                type: 'text',
+                class: 'input input-bordered input-sm w-full',
+                placeholder: namePlaceholder,
+                value: nameInit,
+            });
+            const choose = (confirmed) => {
+                finish(confirmed ? { name: nameInput.value.trim() } : null);
                 modal.close();
             };
             const body = div({ class: 'p-3 flex flex-col gap-3 overflow-auto h-full' },
+                label({ class: 'flex flex-col gap-1 text-xs font-medium' }, 'Job name', nameInput),
                 container,
                 div({ class: 'flex gap-2' },
-                    button({ type: 'button', class: 'btn btn-sm btn-primary flex-1', onclick: () => choose(true) }, 'Rerun'),
+                    button({ type: 'button', class: 'btn btn-sm btn-primary flex-1', onclick: () => choose(true) }, confirmLabel),
                     button({ type: 'button', class: 'btn btn-sm btn-ghost flex-1', onclick: () => choose(false) }, 'Cancel'),
                 ),
             );
@@ -767,10 +883,11 @@ addPlugin('analyze-dev', class extends XOpatPlugin {
                 return { container: note('No inputs required'), getInputs: () => ({}), ead };
             }
 
+            const viewerInputs = await this._resolveViewerInputs(appId, ead, mode);
             const currentSlideId = VIEWER.scalebar?.getReferencedTiledImage()?.source?.getEmpaiaId() || '';
             const inputFields = {};
             const container = formContainer(requiredInputs.map(spec =>
-                this._createInputRow(spec, currentSlideId, inputFields, initialValues)));
+                this._createInputRow(spec, currentSlideId, inputFields, initialValues, viewerInputs[spec.key])));
 
             const getInputs = () => {
                 const result = {};
@@ -812,8 +929,11 @@ addPlugin('analyze-dev', class extends XOpatPlugin {
     /**
      * Build the field for one EAD input and register it in inputFields.
      * Inputs filled automatically (wsi, rectangle) get a value holder and no row.
+     * `cfg` is the input's resolved viewer config (EmpationAPI resolveInput):
+     * a saved value in `initialValues` (Job History rerun) wins over `cfg.value`;
+     * `cfg.prompt === false` sends the value without showing a field.
      */
-    _createInputRow(spec, currentSlideId, inputFields, initialValues = {}) {
+    _createInputRow(spec, currentSlideId, inputFields, initialValues = {}, cfg = {}) {
         if (spec.type === 'wsi') {
             inputFields[spec.key] = { value: currentSlideId };
             return null;
@@ -823,7 +943,11 @@ addPlugin('analyze-dev', class extends XOpatPlugin {
             return null;
         }
 
-        const def = initialValues[spec.key];
+        const def = initialValues[spec.key] !== undefined ? initialValues[spec.key] : cfg.value;
+        if (cfg.prompt === false && def !== undefined) {
+            inputFields[spec.key] = { value: String(def) };
+            return null;
+        }
         const initial = def !== undefined ? { value: def } : {};
         let fieldEl;
 
@@ -833,33 +957,63 @@ addPlugin('analyze-dev', class extends XOpatPlugin {
             fieldEl = input({
                 type: 'number',
                 class: 'input input-xs input-bordered flex-1',
-                ...(spec.type === 'float' ? { step: 'any' } : {}),
+                step: cfg.step ?? (spec.type === 'float' ? 'any' : 1),
+                ...(cfg.min !== undefined ? { min: cfg.min } : {}),
+                ...(cfg.max !== undefined ? { max: cfg.max } : {}),
                 ...initial,
             });
+        } else if (spec.type === 'string' && Array.isArray(cfg.options)) {
+            const opts = (def !== undefined && !cfg.options.some(o => o.value === String(def)))
+                ? [...cfg.options, { value: String(def) }] : cfg.options;
+            fieldEl = select({ class: 'select select-xs select-bordered flex-1' },
+                opts.map(opt => option({ value: opt.value }, opt.label ?? opt.value)));
+            // options must exist before the value can select one
+            if (def !== undefined) fieldEl.value = String(def);
         } else if (spec.type === 'string') {
-            const selectOpts = STRING_SELECT_OPTIONS[spec.key];
-            if (selectOpts) {
-                const opts = (def !== undefined && !selectOpts.includes(def)) ? [...selectOpts, def] : selectOpts;
-                fieldEl = select({ class: 'select select-xs select-bordered flex-1' },
-                    opts.map(opt => option({ value: opt }, opt)));
-                // options must exist before the value can select one
-                if (def !== undefined) fieldEl.value = def;
-            } else {
-                fieldEl = textarea({
+            const lengthLimit = cfg.maxLength !== undefined ? { maxlength: cfg.maxLength } : {};
+            fieldEl = (cfg.multiline || cfg.kind === undefined)
+                ? textarea({
                     class: 'textarea textarea-xs textarea-bordered flex-1 font-mono text-xs',
                     rows: 4,
                     placeholder: 'Enter text value…',
+                    ...lengthLimit,
                     ...initial,
-                });
-            }
+                })
+                : input({ type: 'text', class: 'input input-xs input-bordered flex-1', ...lengthLimit, ...initial });
         } else {
             fieldEl = input({ type: 'text', class: 'input input-xs input-bordered flex-1', placeholder: `${spec.type} ID` });
         }
 
         inputFields[spec.key] = fieldEl;
+        const description = cfg.description ?? spec.spec?.description;
+        let infoEl = null;
+        if (description) {
+            infoEl = i({ class: 'ph-light ph-info opacity-60', 'aria-label': description });
+            // the global tooltip floats above the window, so the window cannot clip it,
+            // and it flips/clamps to stay in the viewport
+            USER_INTERFACE.Tooltip?.bind?.(infoEl, {
+                content: description, placement: 'right', trigger: 'hover', interactive: false, offset: 6,
+            });
+        }
+        const labelEl = label({ class: 'text-xs font-medium flex-1 min-w-0 flex items-center gap-1' },
+            span(cfg.label ?? `${spec.key} (${spec.type})`),
+            infoEl,
+        );
+
+        // Free text gets the full width under its label; numbers, checkboxes and
+        // selects sit in a fixed column on the right, followed by their unit.
+        // (inline widths: the prebuilt Tailwind bundle lacks w-* sizes)
+        const isFreeText = fieldEl.tagName === 'TEXTAREA' || (fieldEl.tagName === 'INPUT' && fieldEl.type === 'text');
+        if (isFreeText) {
+            fieldEl.classList.add('w-full');
+            return div({ class: 'flex flex-col gap-1' }, labelEl, fieldEl);
+        }
+        fieldEl.classList.remove('flex-1');
+        if (fieldEl.type !== 'checkbox') fieldEl.style.width = '7rem';
         return div({ class: 'flex items-center gap-2' },
-            label({ class: 'text-xs font-medium min-w-20' }, `${spec.key} (${spec.type})`),
-            fieldEl,
+            labelEl,
+            div({ class: 'flex justify-end shrink-0', style: 'width: 7rem' }, fieldEl),
+            span({ class: 'text-xs opacity-70 shrink-0', style: 'width: 1.5rem' }, cfg.unit ?? ''),
         );
     }
 

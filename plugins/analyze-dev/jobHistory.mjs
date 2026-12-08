@@ -33,6 +33,24 @@ class JobHistory {
         this.entryErrors = van.state({});
     }
 
+    /**
+     * The most recently run apps, newest first, one per app, each with its newest job.
+     * Entries without an appId and apps in hiddenAppIds are left out.
+     */
+    static recentApps(history, { limit = 5, hiddenAppIds = [] } = {}) {
+        const hidden = new Set(hiddenAppIds.map(String));
+        const seen = new Set();
+        const result = [];
+        for (const entry of [...history].sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0))) {
+            const appId = entry.appId;
+            if (!appId || seen.has(appId) || hidden.has(String(appId))) continue;
+            seen.add(appId);
+            result.push({ appId, appName: _appLabel(entry), entry });
+            if (result.length >= limit) break;
+        }
+        return result;
+    }
+
     getHistory() {
         try {
             const raw = this._plugin.getOption('jobHistory');
@@ -249,7 +267,7 @@ class JobHistoryCard extends UI.BaseComponent {
             div({ class: 'flex items-center gap-1 text-xs' },
                 span({
                     class: 'w-2 h-2 rounded-full flex-shrink-0 ' + (completed ? 'bg-success' : 'bg-error'),
-                    title: completed ? 'Completed' : 'Failed',
+                    title: completed ? 'Completed' : (entry.errorMessage ? `Failed: ${entry.errorMessage}` : 'Failed'),
                 }),
                 span({ class: 'font-medium truncate min-w-0', title: name }, name),
                 entry.rerunOf ? span({ class: 'badge badge-xs badge-outline opacity-60 flex-shrink-0' }, 'rerun') : null,
@@ -264,6 +282,9 @@ class JobHistoryCard extends UI.BaseComponent {
                     this._renderDeleteButton(),
                 ),
             ),
+            !completed && entry.errorMessage
+                ? div({ class: 'text-xs text-error mt-1 break-words' }, entry.errorMessage)
+                : null,
             () => this.resultsOpen.val
                 ? this._renderResults(history._resultsCache.get(entry.jobId) || [])
                 : span({ class: 'hidden' }),
