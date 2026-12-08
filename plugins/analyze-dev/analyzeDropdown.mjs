@@ -16,6 +16,19 @@ function setFittedBody(fw, content, width) {
     root.style.maxHeight = 'calc(100vh - 80px)';
 }
 
+// Client logging channel (src/LOGGING.md) — resolved lazily: APPLICATION_CONTEXT
+// may not be built yet when this file is evaluated.
+let _log = null;
+const log = () => (_log ??= APPLICATION_CONTEXT.log("plugin.analyze-dev"));
+
+/**
+ * The WebGL annotation engine (`annotations`; `annotations-gl` before the engine
+ * rename), when it is the deployment's engine.
+ */
+const annotationsEngine = () => ['annotations', 'annotations-gl']
+    .map(id => window.singletonModule?.(id))
+    .find(m => m && typeof m.layerFor === 'function' && m.active !== false);
+
 addPlugin('analyze-dev', class extends XOpatPlugin {
     constructor(id, params) {
         super(id);
@@ -34,7 +47,7 @@ addPlugin('analyze-dev', class extends XOpatPlugin {
                 if (!api) throw new Error('EmpationAPI not available');
                 const examination = await api.examinations.create(entry.caseId, entry.appId);
                 const scope = await api.getScopeFrom(examination);
-                const viewerId = String(VIEWER.uniqueId);
+                const viewerId = String(this._requireViewerFor(entry).uniqueId);
                 return await this._fetchAndRenderResults(
                     { id: entry.jobId, _scope: scope },
                     entry.appId,
@@ -42,6 +55,8 @@ addPlugin('analyze-dev', class extends XOpatPlugin {
                 );
             },
             onRerun: async (entry) => {
+                // Before any modal: a job whose slide is not open has nowhere to go.
+                this._requireViewerFor(entry);
                 this._jobHistory._modal?.close();
                 return this._runFromEntry(entry, { asRerun: true });
             },
@@ -53,7 +68,6 @@ addPlugin('analyze-dev', class extends XOpatPlugin {
                 return await this._fetchOutputValues({ id: entry.jobId, _scope: scope }, entry.appId);
             },
         });
-        this._empaiaConvertor = null;
         UTILITIES.loadPlugin('gui_annotations');
 
         const tOr = (key, fallback) => {
@@ -172,8 +186,8 @@ addPlugin('analyze-dev', class extends XOpatPlugin {
      * Resolve the case ID for the currently open slide.
      * Priority: current slide lookup → static config → empaia active scope.
      */
-    async _resolveCaseId() {
-        const slideId = VIEWER.scalebar?.getReferencedTiledImage()?.source?.getEmpaiaId();
+    async _resolveCaseId(viewer = VIEWER_MANAGER.get()) {
+        const slideId = viewer?.scalebar?.getReferencedTiledImage()?.source?.getEmpaiaId();
         if (slideId) {
             const api = singletonModule('empation-api')?.V3;
             if (!api) return null;
@@ -193,24 +207,20 @@ addPlugin('analyze-dev', class extends XOpatPlugin {
      *   has no annotations, undefined when that could not be determined
      */
     async _fetchAndRenderResults(finalJob, appId, viewerId) {
-        if (!this._empaiaConvertor) {
-            try {
-                const annotationsModule = OSDAnnotations.instance();
-                if (!OSDAnnotations.Convertor.CONVERTERS['empaia']) {
-                    EmpationAPI.integrateWithAnnotations(annotationsModule);
-                }
-                const ConvertorClass = OSDAnnotations.Convertor.CONVERTERS['empaia'];
-                this._empaiaConvertor = new ConvertorClass(annotationsModule, {});
-            } catch (e) {
-                console.warn('[analyze] empaia convertor not available', e);
-                return;
-            }
+        // Formats live in the IO format registry under the annotations domain; the
+        // 'empaia' one is registered by whichever EMPAIA integration is loaded.
+        const formats = window.IO_PIPELINE?.formats;
+        // The annotations domain: the owner id of annotation data.
+        const domain = annotationsEngine()?.constructor?.DOMAIN ?? 'annotations';
+        if (!formats?.has(domain, 'empaia')) {
+            log().warn("empaia annotation format not available");
+            return;
         }
 
         try {
             const ead = await window.EmpaiaStandaloneJobs?.getEAD?.(appId) || null;
             if (!ead?.io) {
-                console.warn('[analyze] no EAD io definition — cannot identify annotation outputs');
+                log().warn("no EAD io definition — cannot identify annotation outputs");
                 return;
             }
 
@@ -223,11 +233,11 @@ addPlugin('analyze-dev', class extends XOpatPlugin {
             }
 
             const scope = finalJob._scope;
-            if (!scope) { console.warn('[analyze] no scope on finalJob'); return; }
+            if (!scope) { log().warn("no scope on finalJob"); return; }
 
             const job = await scope.jobs.get(finalJob.id);
             if (!job?.outputs) {
-                console.warn('[analyze] job has no outputs field', job);
+                log().warn({ jobId: job?.id }, "job has no outputs field");
                 return;
             }
 
@@ -243,12 +253,16 @@ addPlugin('analyze-dev', class extends XOpatPlugin {
                     if (!result?.items?.length) {
                         continue;
                     }
-                    const decoded = await this._empaiaConvertor.decode({ items: result.items, presets: [] });
-                    const shapes = (decoded?.objects || []).filter(Boolean);
-                    if (shapes.length) groups.push({ key, shapes });
+                    // The registry hands the annotation engine's own model back, whatever
+                    // model the codec speaks.
+                    const decoded = await formats.decode(domain, 'empaia', { items: result.items, presets: [] }, {
+                        io: { direction: 'import', ownerId: domain, viewerId, meta: {} },
+                    });
+                    const model = decoded?.model;
+                    if (model?.objects?.length) groups.push({ key, model });
                 } catch (e) {
                     fetchFailed = true;
-                    console.warn('[analyze] failed to fetch/decode annotations for key', key, e);
+                    log().warn({ key, err: e }, "failed to fetch/decode annotations for output");
                 }
             }
 
@@ -260,7 +274,7 @@ addPlugin('analyze-dev', class extends XOpatPlugin {
             return true;
 
         } catch (e) {
-            console.error('[analyze] _fetchAndRenderResults failed', e);
+            log().error(e, "_fetchAndRenderResults failed");
         }
     }
 
@@ -280,11 +294,11 @@ addPlugin('analyze-dev', class extends XOpatPlugin {
             }
 
             const scope = finalJob._scope;
-            if (!scope) { console.warn('[analyze] _fetchOutputValues: no scope on finalJob'); return []; }
+            if (!scope) { log().warn("_fetchOutputValues: no scope on finalJob"); return []; }
 
             const job = await scope.jobs.get(finalJob.id);
             if (!job?.outputs) {
-                console.warn('[analyze] _fetchOutputValues: job has no outputs field', job);
+                log().warn({ jobId: job?.id }, "_fetchOutputValues: job has no outputs field");
                 return [];
             }
 
@@ -301,12 +315,12 @@ addPlugin('analyze-dev', class extends XOpatPlugin {
                     }
                     results.push({ key, items: result.items });
                 } catch (e) {
-                    console.warn('[analyze] failed to fetch values for key', key, e);
+                    log().warn({ key, err: e }, "failed to fetch values for output");
                 }
             }
             return results;
         } catch (e) {
-            console.error('[analyze] _fetchOutputValues failed', e);
+            log().error(e, "_fetchOutputValues failed");
             return [];
         }
     }
@@ -344,12 +358,35 @@ addPlugin('analyze-dev', class extends XOpatPlugin {
     }
 
     /** Failed-job banner: the message is shortened in the label, the full text is in the tooltip. */
-    _setJobFailedBanner(appLabel, message, bounds) {
+    _setJobFailedBanner(appLabel, message, bounds, viewer = undefined) {
         const short = message.length > 15 ? `${message.slice(0, 14)}…` : message;
-        this._setJobBanner(`${appLabel}: Failed: ${short}`, 'ERROR', bounds, message);
+        this._setJobBanner(`${appLabel}: Failed: ${short}`, 'ERROR', bounds, message, viewer);
     }
 
-    _setJobBanner(label, colorKey, bounds, detail) {
+    /**
+     * The viewer a job belongs to. A job outlives the click that started it, and
+     * the focused viewer may be another slide by the time its results arrive —
+     * the focused one is only the fallback for a viewer that is gone, or for
+     * history entries recorded before the viewer was stored.
+     */
+    _viewerFor(viewerId) {
+        return (viewerId && VIEWER_MANAGER.getViewer(viewerId, false)) || VIEWER_MANAGER.get();
+    }
+
+    /**
+     * The viewer of a stored job. Unlike {@link _viewerFor}, a job whose slide is
+     * no longer open is refused rather than drawn onto whatever slide has focus;
+     * only an entry recorded before `viewerId` was stored falls back to focus.
+     * @throws {Error} with a user-facing message when the job's slide is not open
+     */
+    _requireViewerFor(entry) {
+        if (!entry?.viewerId) return VIEWER_MANAGER.get();
+        const viewer = VIEWER_MANAGER.getViewer(entry.viewerId, false);
+        if (!viewer) throw new Error(this.t('analyze.jobSlideNotOpen'));
+        return viewer;
+    }
+
+    _setJobBanner(label, colorKey, bounds, detail = undefined, viewer = undefined) {
         const bannerId = 'banner';
         const hint = bounds ? 'Click to focus ROI' : 'Click to dismiss';
         USER_INTERFACE.AppBar.addBadge(bannerId, {
@@ -360,10 +397,11 @@ addPlugin('analyze-dev', class extends XOpatPlugin {
             title: detail ? `${detail}\n\n${hint}` : hint,
             onClick: () => {
                 if (bounds) {
-                    const tiledImage = VIEWER.scalebar.getReferencedTiledImage();
+                    const target = this._viewerFor(viewer?.uniqueId);
+                    const tiledImage = target?.scalebar?.getReferencedTiledImage();
                     if (tiledImage) {
                         const rect = tiledImage.imageToViewportRectangle(bounds.left, bounds.top, bounds.width, bounds.height);
-                        VIEWER.viewport.fitBounds(rect, false);
+                        target.viewport.fitBounds(rect, false);
                     }
                 }
                 USER_INTERFACE.AppBar.removeBadge(bannerId);
@@ -375,58 +413,53 @@ addPlugin('analyze-dev', class extends XOpatPlugin {
      * Hide the FloatingWindow, activate rectangle drawing mode, wait for the user
      * to draw one annotation, then restore everything and return the annotation ID.
      *
-     * State restored in finally: mode, left-preset factory, enabled state, window visibility.
+     * The annotation engine restores the previous tool and class itself; restored
+     * here: the enabled state and window visibility.
      * Escape key cancels and rejects with Error('cancelled').
      *
      * @param {FloatingWindow} fw the apps FloatingWindow to hide during drawing
      * @returns {Promise<string>} Empaia annotation ID
      */
     async _captureAnnotation(fw, scope) {
-        const annot = singletonModule('annotations');
-        if (!annot) throw new Error('Annotations module not available');
+        const gl = annotationsEngine();
+        if (!gl) throw new Error('Annotations module not available');
 
-        const rectFactory = annot.getAnnotationObjectFactory('rect')
-            || Object.values(annot.objectFactories).find(f => f.fabricStructure?.() === 'rect');
-        if (!rectFactory) throw new Error('Rectangle annotation factory not available');
-
-        if (!annot.presets.left) annot.setPreset(true, true);
-        const prevFactory = annot.presets.left.objectFactory;
-        const prevModeId = annot.mode?.getId?.();
-        const wasEnabled = !annot.disabledInteraction;
-
-        annot.presets.left.objectFactory = rectFactory;
-        annot.enableInteraction(true);
-        annot.setModeUsed('CUSTOM');
-        try { annot.setModeById('custom'); } catch (_) {}
+        // Borrow the toolbar for one rectangle; the previous tool and class come
+        // back on their own (also when the user picks another tool instead).
+        const abort = new AbortController();
+        const onEscape = (e) => { if (e.key === 'Escape') abort.abort(); };
+        document.addEventListener('keydown', onEscape, true);
+        // The user asked for a region: lift the user's own "off" of interaction and
+        // visibility for the capture and put it back afterwards. An "off" another
+        // owner holds (a capability gate) is not ours to lift.
+        const lent = ['interaction', 'visible'].filter(n => gl.switchedOffBy(n).includes('user'));
+        const lend = (on) => lent.forEach(n => n === 'visible' ? gl.setVisible(on) : gl.setInteractionEnabled(on));
+        lend(true);
         if (fw._rootEl) fw._rootEl.style.display = 'none';
 
-        const fabric = annot.fabric;
-        let annotObj;
+        let id = null;
         try {
-            annotObj = await new Promise((resolve, reject) => {
-                const onCreate = (ev) => {
-                    fabric.removeHandler('annotation-create', onCreate);
-                    document.removeEventListener('keydown', onEscape, true);
-                    resolve(ev.object);
-                };
-                const onEscape = (e) => {
-                    if (e.key !== 'Escape') return;
-                    fabric.removeHandler('annotation-create', onCreate);
-                    document.removeEventListener('keydown', onEscape, true);
-                    reject(new Error('cancelled'));
-                };
-                fabric.addHandler('annotation-create', onCreate);
-                document.addEventListener('keydown', onEscape, true);
-            });
+            id = await gl.armTool('rect', { signal: abort.signal });
         } finally {
-            if (annot.presets.left) annot.presets.left.objectFactory = prevFactory;
-            try { if (prevModeId !== undefined) annot.setModeById(prevModeId); } catch (_) {}
-            if (!wasEnabled) annot.enableInteraction(false);
-            if (!annotObj && fw._rootEl) fw._rootEl.style.display = '';
+            document.removeEventListener('keydown', onEscape, true);
+            lend(false);
+            if (id === null && fw._rootEl) fw._rootEl.style.display = '';
         }
+        if (id === null) throw new Error('cancelled');
+        // The viewer the region was drawn in, not whichever has focus now.
+        const found = gl.locate(id);
+        const b = found?.layer.bbox(id);
+        if (!found || !b) {
+            if (fw._rootEl) fw._rootEl.style.display = '';
+            throw new Error('cancelled');
+        }
+        const drawnIn = found.layer.viewer;
+        const annotObj = { left: b.minX, top: b.minY, width: b.maxX - b.minX, height: b.maxY - b.minY };
 
         try {
-            const tileSource = VIEWER.scalebar.getReferencedTiledImage()?.source;
+            // The viewer the region was drawn in, not whichever has focus now.
+            const viewer = drawnIn;
+            const tileSource = viewer.scalebar.getReferencedTiledImage()?.source;
             if (!tileSource) throw new Error('No active tiled image source');
             const slideId = tileSource.getEmpaiaId?.();
             if (!slideId) throw new Error('Could not get slide ID from tiled image source');
@@ -438,7 +471,7 @@ addPlugin('analyze-dev', class extends XOpatPlugin {
                 creator_id: scope.id,
                 reference_type: 'wsi',
                 reference_id: slideId,
-                npp_created: Math.round(VIEWER.scalebar?.currentResolution?.() ?? 1),
+                npp_created: Math.round(viewer.scalebar?.currentResolution?.() ?? 1),
                 upper_left: [Math.max(0, Math.round(annotObj.left)), Math.max(0, Math.round(annotObj.top))],
                 width: Math.round(annotObj.width),
                 height: Math.round(annotObj.height),
@@ -446,7 +479,7 @@ addPlugin('analyze-dev', class extends XOpatPlugin {
             const created = await scope.annotations.create(encoded);
             return { id: created.id, bounds: { left: annotObj.left, top: annotObj.top, width: annotObj.width, height: annotObj.height } };
         } catch (e) {
-            console.error('[analyze] _captureAnnotation failed:', e);
+            log().error(e, "_captureAnnotation failed");
             throw e;
         } finally {
             if (fw._rootEl) fw._rootEl.style.display = '';
@@ -467,7 +500,7 @@ addPlugin('analyze-dev', class extends XOpatPlugin {
             });
             this._rememberAppNames(all);
         } catch (e) {
-            console.warn('[analyze] failed to fetch apps, showing empty list', e);
+            log().warn(e, "failed to fetch apps, showing empty list");
         }
 
         const { FloatingWindow } = globalThis.UI;
@@ -512,10 +545,10 @@ addPlugin('analyze-dev', class extends XOpatPlugin {
             const { config, issues } = lib.normalizeViewerConfig(raw, ead);
             // 'info' issues lose nothing (e.g. annotation outputs that only carry a label)
             const problems = issues.filter(issue => issue.severity !== 'info');
-            if (problems.length) console.warn(`[analyze] Viewer config issues for ${appId}:`, problems);
+            if (problems.length) log().warn({ appId, problems }, "viewer config issues");
             return lib.resolveModeInputs(config, ead, mode.toLowerCase());
         } catch (e) {
-            console.warn('[analyze] Failed to fetch viewer config for', appId, e);
+            log().warn({ appId, err: e }, "failed to fetch viewer config");
             return {};
         }
     }
@@ -546,20 +579,30 @@ addPlugin('analyze-dev', class extends XOpatPlugin {
             }
         };
 
+        // One run per card at a time: until the inputs round-trip returns the
+        // window is still open, and a second click would start a second job.
+        let running = false;
         const runJob = async () => {
-            const viewerId = String(VIEWER.uniqueId);
+            if (running) return;
+            running = true;
+            try { await runJobOnce(); } finally { running = false; }
+        };
+        const runJobOnce = async () => {
+            // Bound at the click; everything after the awaits below uses it.
+            const viewer = VIEWER_MANAGER.get();
+            const viewerId = String(viewer.uniqueId);
             const bannerId = 'banner';
             const appLabel = app?.name_short || app?.name || 'Job';
             // '' when not given: the history shows the app name instead
             const name = nameInput.value.trim();
-            const setJobBanner = (label, colorKey, bounds) => this._setJobBanner(label, colorKey, bounds);
+            const setJobBanner = (label, colorKey, bounds) => this._setJobBanner(label, colorKey, bounds, undefined, viewer);
 
             if (!inputsLoaded) {
                 try {
                     inputsForm = await this._openInputsForm(appId, fw);
                     inputsLoaded = true;
                 } catch (e) {
-                    console.error('[analyze] Failed to load inputs for run:', e);
+                    log().error(e, "failed to load inputs for run");
                 }
             }
 
@@ -573,7 +616,7 @@ addPlugin('analyze-dev', class extends XOpatPlugin {
                 try {
                     await inputsForm.captureAnnotation();
                 } catch (e) {
-                    if (e?.message !== 'cancelled') console.error('[analyze] Annotation capture failed:', e);
+                    if (e?.message !== 'cancelled') log().error(e, "annotation capture failed");
                     return;
                 }
             }
@@ -586,7 +629,7 @@ addPlugin('analyze-dev', class extends XOpatPlugin {
                 const ead = inputsForm?.ead || null;
                 annotBounds = inputsForm?.getAnnotBounds?.() || null;
 
-                const caseId = await this._resolveCaseId();
+                const caseId = await this._resolveCaseId(viewer);
                 if (!caseId) throw new Error('No active case found');
                 const res = await window.EmpaiaStandaloneJobs?.createAndRunJob?.({
                     appId,
@@ -606,7 +649,7 @@ addPlugin('analyze-dev', class extends XOpatPlugin {
                         this._showOutputValuesWindow(valueOutputs);
                     }
                 } else {
-                    this._setJobFailedBanner(appLabel, this._jobErrorMessage(res), annotBounds);
+                    this._setJobFailedBanner(appLabel, this._jobErrorMessage(res), annotBounds, viewer);
                 }
                 if (res?.id) {
                     this._jobHistory.recordJob({
@@ -615,6 +658,7 @@ addPlugin('analyze-dev', class extends XOpatPlugin {
                         appName: appLabel,
                         caseId,
                         name,
+                        viewerId,
                         status: isSuccess ? 'COMPLETED' : 'FAILED',
                         ...(isSuccess ? {} : { errorMessage: this._jobErrorMessage(res) }),
                         hasAnnotations,
@@ -625,8 +669,8 @@ addPlugin('analyze-dev', class extends XOpatPlugin {
                     });
                 }
             } catch (err) {
-                console.error('[analyze] Failed to run app job', err);
-                this._setJobFailedBanner(appLabel, this._jobErrorMessage(null, err), annotBounds);
+                log().error(err, "failed to run app job");
+                this._setJobFailedBanner(appLabel, this._jobErrorMessage(null, err), annotBounds, viewer);
             }
         };
 
@@ -697,7 +741,7 @@ addPlugin('analyze-dev', class extends XOpatPlugin {
             const resp = await window.EmpaiaStandaloneJobs?.getApps?.();
             this._rememberAppNames(Array.isArray(resp?.items) ? resp.items : []);
         } catch (e) {
-            console.warn('[analyze] failed to fetch app names for Recent Apps', e);
+            log().warn(e, "failed to fetch app names for Recent Apps");
         }
     }
 
@@ -735,7 +779,7 @@ addPlugin('analyze-dev', class extends XOpatPlugin {
         try {
             await this._runFromEntry(entry, { asRerun: false });
         } catch (e) {
-            console.error('[analyze] Recent app run failed', e);
+            log().error(e, "recent app run failed");
             this._setJobFailedBanner(entry.appName || entry.appId || 'Job', this._jobErrorMessage(null, e), null);
         }
     }
@@ -748,7 +792,10 @@ addPlugin('analyze-dev', class extends XOpatPlugin {
     async _runFromEntry(entry, { asRerun }) {
         const api = singletonModule('empation-api')?.V3;
         if (!api) throw new Error('EmpationAPI not available');
-        const caseId = asRerun ? entry.caseId : await this._resolveCaseId();
+        // Rerun: the entry's own slide, refused when it is no longer open. Recent
+        // Apps: the slide focused at the click; both are bound before any await.
+        let viewer = asRerun ? this._requireViewerFor(entry) : VIEWER_MANAGER.get();
+        const caseId = asRerun ? entry.caseId : await this._resolveCaseId(viewer);
         if (!caseId) throw new Error('No active case found');
         const examination = await api.examinations.create(caseId, entry.appId);
         const scope = await api.getScopeFrom(examination);
@@ -775,14 +822,16 @@ addPlugin('analyze-dev', class extends XOpatPlugin {
                 const result = await inputsForm.captureAnnotation();
                 annotBounds = result.bounds;
             } catch (e) {
-                if (e?.message !== 'cancelled') console.error('[analyze] Annotation capture failed:', e);
+                if (e?.message !== 'cancelled') log().error(e, "annotation capture failed");
                 return;
             }
         }
 
         const inputs = inputsForm.getInputs();
-        const viewerId = String(VIEWER.uniqueId);
-        this._setJobBanner(`${appLabel}: Pending`, 'WARNING', null);
+        // The slide may have closed while the inputs modal was open.
+        if (asRerun) viewer = this._requireViewerFor(entry);
+        const viewerId = String(viewer.uniqueId);
+        this._setJobBanner(`${appLabel}: Pending`, 'WARNING', null, undefined, viewer);
         const res = await window.EmpaiaStandaloneJobs?.createAndRunJob?.({
             appId: entry.appId,
             caseId,
@@ -794,7 +843,7 @@ addPlugin('analyze-dev', class extends XOpatPlugin {
         const status = res?.status === 'COMPLETED' ? 'COMPLETED' : 'FAILED';
         let hasAnnotations = false;
         if (status === 'COMPLETED') {
-            this._setJobBanner(`${appLabel}: Completed`, 'SUCCESS', annotBounds);
+            this._setJobBanner(`${appLabel}: Completed`, 'SUCCESS', annotBounds, undefined, viewer);
             hasAnnotations = await this._fetchAndRenderResults(res, entry.appId, viewerId);
         }
         if (res?.id) this._jobHistory.recordJob({
@@ -804,6 +853,7 @@ addPlugin('analyze-dev', class extends XOpatPlugin {
             caseId,
             name: choice.name,
             ...(asRerun ? { rerunOf: entry.jobId } : {}),
+            viewerId,
             status,
             ...(status === 'COMPLETED' ? {} : { errorMessage: this._jobErrorMessage(res) }),
             hasAnnotations,
@@ -817,7 +867,7 @@ addPlugin('analyze-dev', class extends XOpatPlugin {
             const valueOutputs = await this._fetchOutputValues(res, entry.appId);
             if (valueOutputs.length > 0) this._showOutputValuesWindow(valueOutputs);
         } else {
-            this._setJobFailedBanner(appLabel, this._jobErrorMessage(res), annotBounds);
+            this._setJobFailedBanner(appLabel, this._jobErrorMessage(res), annotBounds, viewer);
         }
     }
 
@@ -884,7 +934,7 @@ addPlugin('analyze-dev', class extends XOpatPlugin {
             }
 
             const viewerInputs = await this._resolveViewerInputs(appId, ead, mode);
-            const currentSlideId = VIEWER.scalebar?.getReferencedTiledImage()?.source?.getEmpaiaId() || '';
+            const currentSlideId = VIEWER_MANAGER.get()?.scalebar?.getReferencedTiledImage()?.source?.getEmpaiaId() || '';
             const inputFields = {};
             const container = formContainer(requiredInputs.map(spec =>
                 this._createInputRow(spec, currentSlideId, inputFields, initialValues, viewerInputs[spec.key])));
@@ -918,7 +968,7 @@ addPlugin('analyze-dev', class extends XOpatPlugin {
 
             return { container, getInputs, getAnnotBounds, captureAnnotation, ead };
         } catch (e) {
-            console.error('[analyze] Failed to build inputs form', e);
+            log().error(e, "failed to build inputs form");
             return {
                 container: formContainer(div({ class: 'text-xs text-error' }, `Error: ${e.message}`)),
                 getInputs: () => ({}),
