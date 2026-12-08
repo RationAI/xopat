@@ -155,8 +155,17 @@ A browser cannot put a header on a WebSocket, so the credentials travel in the
    `{type:"xopat.hello", csrf, session?, deployment?, contextId?, auth?:{headers}}`
    — the CSRF token, the cookieless session id when the frame has no cookie jar,
    and whatever the auth handlers produced (e.g. `Authorization: Bearer …`).
-   Hello headers only **fill** names the upgrade request did not carry; they never
-   replace one, so whatever a fronting proxy set on the upgrade wins, as on HTTP.
+   A hello may carry only **`authorization`** plus the header names an operator
+   lists in `core.server.secure.socketHelloHeaders`. Any other name closes the
+   socket `4403 SOCKET_HELLO_HEADER_NOT_ALLOWED`, with a server warning naming the
+   header and a browser console error — never a silent drop. The reason: the
+   hello is laid over the upgrade request a verifier reads, and a fronting proxy
+   never sees the frame, so an identity header the proxy asserts
+   (`x-auth-request-user`, `x-remote-user`, …) could otherwise be forged. List a
+   name only if a verifier checks it cryptographically. Allowed hello headers
+   override the upgrade's (as an explicit `fetch` header does), so a cached
+   `Authorization: Basic` the browser adds to the upgrade does not shadow the
+   Bearer.
 3. **Ready.** The server answers `{type:"xopat.ready", id}`; only then does
    `connect()` resolve. A refusal closes with `4000 + status` instead, and
    `connect()` rejects with the matching `SocketError`.
@@ -277,6 +286,7 @@ upstream selects is not echoed back to the browser — do not depend on it.
 | Knob | Meaning | Default |
 |---|---|---|
 | `core.server.security.socketOrigins` | Extra origins allowed to open sockets, beyond the viewer's own | `[]` |
+| `core.server.secure.socketHelloHeaders` | Credential header names a socket hello may carry besides `authorization` (per deployment). Only headers a verifier proves; never a proxy-asserted identity header | `[]` |
 | `XOPAT_SOCKET_MAX_MESSAGE_BYTES` | Process-wide ceiling for any socket message | 16 MiB |
 | `XOPAT_SOCKET_MAX_PENDING` | Sockets allowed to sit in the handshake at once | 256 |
 

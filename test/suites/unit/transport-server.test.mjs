@@ -35,9 +35,9 @@ const listen = (server) => new Promise((resolve) => server.listen(0, "127.0.0.1"
 const closeServer = (server) => new Promise((resolve) => { server.closeAllConnections?.(); server.close(() => resolve()); });
 
 /** A viewer server: real runtime, real socket server, faked session/deployment hooks. */
-async function startViewer({ secure = {}, cookieless = false, bound = true, modules = { demo: { enabled: true } } } = {}) {
+async function startViewer({ secure = {}, cookieless = false, bound = true, modules = { demo: { enabled: true } }, onWarn } = {}) {
     const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "xo-transport-"));
-    const quiet = { info() {}, warn() {}, error() {}, debug() {}, log() {} };
+    const quiet = { info() {}, warn(...args) { onWarn?.(args.join(" ")); }, error() {}, debug() {}, log() {} };
     const runtime = new XopatServerRuntime({
         root: scratch, pluginsDir: path.join(scratch, "plugins"), modulesDir: path.join(scratch, "modules"),
         cacheDir: path.join(scratch, "cache"), logger: quiet, auth: {},
@@ -259,13 +259,55 @@ test("an upgrade ws refuses without calling back releases its handshake and capa
     } finally { await viewer.close(); }
 });
 
-test("hello credentials fill headers the upgrade lacks, never replace what a fronting proxy set @unit @security", () => {
-    const merged = upgradeHeadersWithHello(
-        { host: "viewer", "x-auth-request-user": "alice" },
-        { auth: { headers: { "x-auth-request-user": "admin", authorization: "Bearer t" } } },
-    );
-    expect(merged).toEqual({ host: "viewer", "x-auth-request-user": "alice", authorization: "Bearer t" });
+test("a hello carries only allowed credential headers; anything else is refused loudly @unit @security", async () => {
+    const warnings = [];
+    const viewer = await startViewer({ secure: { socketHelloHeaders: ["X-Api-Token"] }, onWarn: (m) => warnings.push(m) });
+    try {
+        viewer.runtime.registerSocketRoute("r", async (_ctx, channel) => { channel.sendJson({ ok: true }); await channel.closed; },
+            {}, viewer.owner);
+        const helloWith = async (headers) => {
+            const { ws } = await rawUpgrade(viewer.url("r"), viewer.headers());
+            ws.send(JSON.stringify({ type: core.SOCKET_HELLO, csrf: CSRF, auth: { headers } }));
+            const first = await new Promise((resolve) => {
+                ws.once("message", (data) => resolve({ message: JSON.parse(data.toString()).type }));
+                ws.once("close", (code, reason) => resolve({ code, reason: reason.toString() }));
+            });
+            ws.terminate();
+            return first;
+        };
+        // An identity header a fronting proxy would assert: never from a frame.
+        expect(await helloWith({ "X-Auth-Request-User": "admin" }))
+            .toEqual({ code: 4403, reason: "SOCKET_HELLO_HEADER_NOT_ALLOWED" });
+        // Default credential, and the one this deployment declared.
+        expect(await helloWith({ Authorization: "Bearer t" })).toEqual({ message: "xopat.ready" });
+        expect(await helloWith({ "x-api-token": "k" })).toEqual({ message: "xopat.ready" });
+        // Loud: the operator is told which header and which knob.
+        expect(warnings.filter((m) => m.includes("hello header"))).toHaveLength(1);
+        expect(warnings.join(" ")).toMatch(/x-auth-request-user.*socketHelloHeaders/);
+    } finally { await viewer.close(); }
+});
+
+test("allowed hello credentials override the upgrade's (a cached Basic must not shadow the Bearer) @unit @security", () => {
+    expect(upgradeHeadersWithHello(
+        { host: "viewer", authorization: "Basic dXNlcjpwdw==" },
+        { auth: { headers: { authorization: "Bearer t" } } },
+    )).toEqual({ host: "viewer", authorization: "Bearer t" });
     expect(upgradeHeadersWithHello({ host: "viewer" }, {})).toEqual({ host: "viewer" });
+});
+
+test("a route's socket capacity is counted per deployment @unit", async () => {
+    const viewer = await startViewer();
+    try {
+        viewer.runtime.registerSocketRoute("r", async () => {}, {}, viewer.owner);
+        const entry = viewer.runtime.matchSocketRoute("module", "demo", "r");
+        const policy = { maxConcurrency: 1 };
+        expect(viewer.runtime.acquireSocketSlot(entry, policy, "clinic")).toBe(true);
+        expect(viewer.runtime.acquireSocketSlot(entry, policy, "clinic")).toBe(false);
+        // Another deployment's sockets do not use up this one's budget.
+        expect(viewer.runtime.acquireSocketSlot(entry, policy, "base")).toBe(true);
+        viewer.runtime.releaseSocketSlot(entry, "clinic");
+        expect(viewer.runtime.acquireSocketSlot(entry, policy, "clinic")).toBe(true);
+    } finally { await viewer.close(); }
 });
 
 test("capabilities gate a route like an RPC method: fail closed without a verified identity @unit @security", async () => {

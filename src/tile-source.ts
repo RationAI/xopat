@@ -532,16 +532,16 @@ tileSourcePrototype.downloadTileStart = function (this: OpenSeadragonTileSourceW
             // The HttpClient owns auth + CSRF; we only forward OSD's
             // per-request headers (e.g. Content-Type for POST) and the
             // abort signal + body. A non-2xx throws and fails the tile below.
-            // A source with its own client keeps that client's retry policy. The
-            // app-wide fallback would retry each failing tile with seconds of
-            // backoff while OSD has moved on: fail once, like the fetch it replaced.
-            const isAppFallback = client === (globalThis as any).APPLICATION_CONTEXT?.httpClient;
+            // Never retried here, whichever client: a retry inside the request
+            // holds an OSD loader slot through its backoff while fresh tiles
+            // wait. OSD retries failed tiles itself (`tileRetryMax`, set in
+            // osd-performance.ts), after the regular queue has drained.
             const response: Response = await client.fetchRaw(url, {
                 method,
                 headers: context.ajaxHeaders || {},
                 signal: controller.signal,
                 body: context.postData || undefined,
-                ...(isAppFallback ? { maxRetries: 0 } : {}),
+                maxRetries: 0,
             });
 
             const blob = await response.blob();

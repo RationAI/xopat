@@ -437,8 +437,14 @@ export class HttpClient extends XOpatRemoteEndpoint {
         }
     }
 
-    private _delay(ms: number): Promise<void> {
-        return new Promise(r => setTimeout(r, ms));
+    /** Backoff wait; ends early when `signal` aborts, so the next attempt sees the abort at once. */
+    private _delay(ms: number, signal?: AbortSignal | null): Promise<void> {
+        if (signal?.aborted) return Promise.resolve();
+        return new Promise((resolve) => {
+            const done = () => { clearTimeout(timer); signal?.removeEventListener("abort", done); resolve(); };
+            const timer = setTimeout(done, ms);
+            signal?.addEventListener("abort", done, { once: true });
+        });
     }
 
     /**
@@ -709,9 +715,10 @@ export class HttpClient extends XOpatRemoteEndpoint {
      *
      * - `maxRetries` — overrides the client-wide retry budget for this request.
      *   A tile is the motivating case: the default three retries with 1s/2s/4s
-     *   backoff can hold a connection slot for 7 s+ on a tile the viewer has
-     *   already panned away from, and there is no point retrying something the
-     *   draw loop will simply request again if it still needs it.
+     *   backoff hold an OSD loader slot for 7 s+ per failing tile, so tile loads
+     *   pass `0` and leave retrying to OSD's `tileRetryMax`, which re-queues a
+     *   failed tile only after the regular queue drains (osd-performance.ts).
+     *   Only 5xx/network failures retry, and the backoff ends when `signal` aborts.
      * - `priority` — `"background"` / `"background-urgent"` / `"interactive"` route through
      *   {@link APPLICATION_CONTEXT.requestScheduler}, exactly as `request()`
      *   does, so bulk traffic yields to tiles. Anything else (the default) keeps
@@ -810,7 +817,7 @@ export class HttpClient extends XOpatRemoteEndpoint {
                         if (this._isRetriable(res.status, text, url) && attempt < maxRetries) {
                             attempt += 1;
                             const backoff = Math.min(1000 * 2 ** (attempt - 1), 8000);
-                            await this._delay(backoff);
+                            await this._delay(backoff, signal);
                             continue;
                         }
 
@@ -827,7 +834,7 @@ export class HttpClient extends XOpatRemoteEndpoint {
                     if (attempt < maxRetries) {
                         attempt += 1;
                         const backoff = Math.min(1000 * 2 ** (attempt - 1), 8000);
-                        await this._delay(backoff);
+                        await this._delay(backoff, signal);
                         continue;
                     }
                     throw err;
@@ -958,9 +965,7 @@ export function createHttpClientAdapter(): HttpAdapter {
             if (client) return client.fetchRaw(url, init);
             const fallback: HttpClient | undefined = (globalThis as any).APPLICATION_CONTEXT?.httpClient;
             if (!fallback) return Promise.reject(new Error("HttpClient adapter: no client available for this request."));
-            // Tile/range traffic: the app client's retry budget would hold a
-            // connection for seconds of backoff per dead byte range.
-            return fallback.fetchRaw(url, { maxRetries: 0, ...(init || {}) });
+            return fallback.fetchRaw(url, init);
         }
     };
 }

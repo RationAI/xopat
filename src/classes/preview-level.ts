@@ -96,9 +96,9 @@ function _getPreviewBlob(source: AnyTileSource): Promise<Blob | null> {
         // A failed fetch must not poison the cache — retry on next request.
         promise.then(blob => {
             if (blob === null && _previewCache.get(key) === promise) _previewCache.delete(key);
-            // …but it does disqualify the slide from being injected again:
-            // `tileRetryMax` is 0, so the synthetic tile of a *new* open would
-            // fail exactly once more and leave another dead cutoff level.
+            // …but it does disqualify the slide from being injected again: the
+            // synthetic tile of a *new* open would fail again (OSD's bounded
+            // `tileRetryMax` retries cannot help) and leave another dead cutoff level.
             if (blob === null) _previewFailures.add(key);
         });
     } else {
@@ -184,8 +184,8 @@ function _servePreviewTile(source: AnyTileSource, context: any): void {
     _getPreviewBlob(source).then(blob => {
         if (controller.signal.aborted) return;
         if (!blob) {
-            // Tile fails once (`tile.exists = false`, retries capped by
-            // `viewer.tileRetryMax`, which is 0 by default) and OSD degrades to
+            // Tile fails (`tile.exists = false` after `viewer.tileRetryMax`
+            // quick retries, all failing alike) and OSD degrades to
             // the real levels. But the synthetic level is also this image's
             // `savedCutOffLevel` — the level OSD force-draws on a coverage miss
             // and refuses to evict from cache — so hand that role back to the

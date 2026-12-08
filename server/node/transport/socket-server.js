@@ -53,6 +53,27 @@ const UNREAD_HIGH_WATER_BYTES = 4 * 1024 * 1024;
 /** Forwarding pauses reading one side while the other holds this much unsent. */
 const PIPE_HIGH_WATER_BYTES = 1024 * 1024;
 
+/**
+ * Hello header names the deployment does not allow, lowercased.
+ *
+ * A hello header is laid over the upgrade request a verifier reads, and the
+ * upgrade is the only part a fronting proxy ever sees. So a hello may carry only
+ * a credential a verifier proves for itself: `authorization` by default, plus
+ * what the operator lists in `core.server.secure.socketHelloHeaders`. An
+ * identity assertion a proxy injects (`x-auth-request-user`, `x-remote-user`, …)
+ * can never be one of them.
+ */
+function refusedHelloHeaders(hello, coreView) {
+    const names = Object.keys(hello?.auth?.headers || {});
+    if (!names.length) return [];
+    const declared = coreView?.CORE?.server?.secure?.socketHelloHeaders;
+    const allowed = new Set(["authorization"]);
+    for (const name of Array.isArray(declared) ? declared : []) {
+        if (typeof name === "string" && name) allowed.add(name.toLowerCase());
+    }
+    return names.filter((name) => !allowed.has(name));
+}
+
 /** Answer an upgrade with a plain HTTP error and drop the connection. */
 function refuseUpgrade(socket, status, code) {
     if (socket.destroyed) return;
@@ -270,6 +291,16 @@ function createSocketServer({ runtime, logger, hooks }) {
                     if (!session) throw new Refusal(401, "RPC_NO_SESSION");
                     state = await admit(session);
                 }
+                const refused = refusedHelloHeaders(hello, state.coreView);
+                if (refused.length) {
+                    // Loud on purpose: a silently dropped credential header would
+                    // surface as an unexplained 401 from a verifier.
+                    logger.warn?.(`[socket] ${label} refused: hello header(s) ${refused.join(", ")} not allowed. `
+                        + "A hello may carry only `authorization` plus the names an operator lists in "
+                        + "core.server.secure.socketHelloHeaders. List a header there only if a verifier "
+                        + "checks it cryptographically; never an identity header a fronting proxy sets.");
+                    throw new Refusal(403, "SOCKET_HELLO_HEADER_NOT_ALLOWED");
+                }
             } catch (e) {
                 closeRefused(channel, e);
                 return;
@@ -298,6 +329,11 @@ function createSocketServer({ runtime, logger, hooks }) {
 
         return upgrade(req, socket, head, {
             label: entry.key,
+            // TODO: a cookieless socket has no session (so no deployment) until its
+            // hello, so its hello deadline is the DEFAULT deployment's policy.
+            // Could be taken from the `?deployment=` query (still bound-checked
+            // later in admit). Only `handshakeMs` is affected: Origin and cookieless
+            // mode are process-wide (EMBEDDING), and everything else runs in admit.
             handshakeMs: (state) => (state ? state.policy.handshakeMs : runtime.socketPolicyOf(entry).handshakeMs),
             admit(session) {
                 const bound = hooks.selectDeployment(req, urlObj, session);
@@ -308,10 +344,11 @@ function createSocketServer({ runtime, logger, hooks }) {
                 // Policies may be getters over deployment-scoped config (budgets);
                 // an 'upgrade' event carries no deployment, so name it.
                 const policy = runInDeployment(coreView.DEPLOYMENT?.id, () => runtime.socketPolicyOf(entry));
-                if (!runtime.acquireSocketSlot(entry, policy)) throw new Refusal(429, "SOCKET_OVER_CAPACITY");
-                return { coreView, policy, requested: bound.requested };
+                const deployment = coreView.DEPLOYMENT?.id || "base";
+                if (!runtime.acquireSocketSlot(entry, policy, deployment)) throw new Refusal(429, "SOCKET_OVER_CAPACITY");
+                return { coreView, policy, requested: bound.requested, deployment };
             },
-            release: () => runtime.releaseSocketSlot(entry),
+            release: (state) => runtime.releaseSocketSlot(entry, state.deployment),
             async serve(accepted) {
                 const { channel, hello, session, state, req } = accepted;
                 if (hello.deployment && state.requested && hello.deployment !== state.requested) {
@@ -505,4 +542,4 @@ function createSocketServer({ runtime, logger, hooks }) {
     };
 }
 
-module.exports = { createSocketServer, ABSOLUTE_MAX_MESSAGE_BYTES, _internals: { forwardableCloseCode, refuseUpgrade } };
+module.exports = { createSocketServer, ABSOLUTE_MAX_MESSAGE_BYTES, _internals: { forwardableCloseCode, refuseUpgrade, refusedHelloHeaders } };

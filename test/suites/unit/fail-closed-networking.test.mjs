@@ -10,7 +10,7 @@ import { test, expect } from "@xopat/test-harness";
 
 // Test files share a worker process: put back every global this file replaces,
 // or a later file inherits the stubs.
-const STUBBED_GLOBALS = ["XOpatUser", "APPLICATION_CONTEXT", "SLIDE_PROTOCOLS"];
+const STUBBED_GLOBALS = ["XOpatUser", "APPLICATION_CONTEXT", "SLIDE_PROTOCOLS", "OpenSeadragon"];
 const savedGlobals = STUBBED_GLOBALS.map((key) => [key, globalThis[key]]);
 test.afterAll(() => {
     for (const [key, value] of savedGlobals) {
@@ -20,7 +20,9 @@ test.afterAll(() => {
 });
 
 globalThis.window = globalThis.window ?? globalThis;
-globalThis.OpenSeadragon = globalThis.OpenSeadragon || { TileSource: class {} };
+// Another file in this worker may have left an `OpenSeadragon` stub without a
+// `TileSource`; the DICOM source extends it at import time, so lay ours over it.
+globalThis.OpenSeadragon = { ...(globalThis.OpenSeadragon || {}), TileSource: globalThis.OpenSeadragon?.TileSource || class {} };
 globalThis.HTTPError = globalThis.HTTPError || class HTTPError extends Error {};
 globalThis.XOpatUser = globalThis.window.XOpatUser = globalThis.XOpatUser || {
     instance: () => ({ getSecret: () => undefined, setSecret() {}, reportSecretRejected() {}, reportSecretAccepted() {} }),

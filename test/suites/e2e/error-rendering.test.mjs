@@ -24,8 +24,8 @@
  * ## What is asserted
  *
  * State and messages, not pixels. That is not a shortcut, it is the finding:
- * a failed tile draws *nothing* (OSD sets `exists = false` and returns, and
- * `tileRetryMax` is 0), and a faulty background is an `EmptyTileSource` at
+ * a failed tile draws *nothing* (once OSD's `tileRetryMax` retries are spent it
+ * sets `exists = false` and returns), and a faulty background is an `EmptyTileSource` at
  * `opacity: 0`. Both are pixel-identical to a slow load. Making failure visible
  * on canvas is a separate change; until then, asserting on pixels here would
  * assert that the bug is present.

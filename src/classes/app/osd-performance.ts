@@ -15,7 +15,7 @@
  * never hardcode per-device values in `config.json`.
  *
  * All returned options (`maxImageCacheCount`, `maxTilesPerFrame`, `imageLoaderLimit`,
- * `immediateRender`, `minPixelRatio`) are read at Viewer construction and are
+ * `immediateRender`, `minPixelRatio`, `tileRetryMax`, `tileRetryDelay`) are read at Viewer construction and are
  * drawer-agnostic (core `TiledImage` / `ImageLoader` / `World`), so they work with
  * the custom `flex-renderer` WebGL2 drawer.
  */
@@ -104,7 +104,23 @@ export interface OsdPerformanceOptions {
     imageLoaderLimit: number;
     immediateRender: boolean;
     minPixelRatio: number;
+    tileRetryMax: number;
+    tileRetryDelay: number;
 }
+
+/**
+ * Tile retries belong to OSD's image loader, never to the HTTP client.
+ *
+ * OSD gives a tile exactly one load: a failure sets `tile.exists = false` and the
+ * tile is skipped from then on, so with OSD's default `tileRetryMax: 0` one
+ * transient 5xx is a hole until the image is reset. OSD's retry is the right
+ * layer: it re-queues failed jobs only once the regular queue is empty, so a
+ * retry never delays a tile the user is waiting for — whereas an HttpClient
+ * retry holds the loader slot through its backoff (`downloadTileStart` passes
+ * `maxRetries: 0` for that reason). When OSD gains a pluggable scheduler, this
+ * is where xOpat's own retry policy would go.
+ */
+const TILE_RETRY = { tileRetryMax: 2, tileRetryDelay: 1000 } as const;
 
 /**
  * Compute the adaptive per-viewer OSD performance options for the current display.
@@ -123,5 +139,5 @@ export function computeOsdPerformanceOptions(input: OsdPerformanceInput): OsdPer
     const [min, max] = CACHE_CLAMP[deviceClass];
     const maxImageCacheCount = clamp(budget, min, max);
 
-    return { ...RENDER_PROFILE[deviceClass], maxImageCacheCount };
+    return { ...RENDER_PROFILE[deviceClass], ...TILE_RETRY, maxImageCacheCount };
 }

@@ -198,6 +198,13 @@ export class SocketClient extends XOpatRemoteEndpoint {
             } catch (error) {
                 channel.close();
                 if (!SocketError.isInstance(error)) throw error;
+                if (error.code === "SOCKET_HELLO_HEADER_NOT_ALLOWED") {
+                    // A deployment problem, not a user one: say what to change.
+                    console.error(`SocketClient: the server refused a credential header produced by the auth ` +
+                        `handlers of context '${contextId ?? this.auth.contextId}' (${Object.keys(headers).join(", ")}). ` +
+                        `A socket hello may carry only 'authorization' plus the names listed in ` +
+                        `core.server.secure.socketHelloHeaders; the server log names the refused header.`);
+                }
                 // A dead xOpat session is not a credential problem: refreshing a
                 // token cannot revive it. Same split as HttpClient.
                 if (this._handleSessionExpiry(error)) throw error;

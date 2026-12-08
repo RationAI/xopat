@@ -185,21 +185,17 @@ function perProcessBudget(total) {
 }
 
 /**
- * The upgrade request's headers with a socket hello's credential headers added.
+ * The upgrade request's headers with a socket hello's credential headers laid
+ * over them — the hello wins, as an explicit header set by `fetch` wins over one
+ * the browser adds on its own (a cached `Authorization: Basic` rides along on
+ * every upgrade to a Basic-protected origin and must not shadow the Bearer).
  *
- * A hello header only FILLS a name the upgrade did not carry; it never replaces
- * one. Whatever a fronting proxy put on the upgrade (an identity header it
- * injected, or overwrote over the browser's) is the proxy's statement and must
- * win — on HTTP the proxy has the last word, and a frame it never sees must not
- * take that from it. Names the server derives facts from are already refused by
- * `parseSocketHello`.
+ * Safe only because the socket server has already refused every hello header
+ * that is not an allowed credential (`refusedHelloHeaders`): what reaches here
+ * is a value a verifier proves, never an identity a fronting proxy asserts.
  */
 function upgradeHeadersWithHello(upgradeHeaders, hello) {
-    const headers = { ...upgradeHeaders };
-    for (const [name, value] of Object.entries(hello?.auth?.headers || {})) {
-        if (!Object.prototype.hasOwnProperty.call(headers, name)) headers[name] = value;
-    }
-    return headers;
+    return { ...upgradeHeaders, ...(hello?.auth?.headers || {}) };
 }
 
 /**
@@ -511,9 +507,10 @@ class XopatServerRuntime {
             key, name, handler, owner,
             policy: policy && typeof policy === "object" ? policy : {},
             channels: new Set(),
-            // Sockets admitted but not yet open count too, or a handshake flood
-            // would sail past the cap.
-            active: 0,
+            // deployment id -> sockets admitted (not yet open ones count too, or a
+            // handshake flood would sail past the cap). Per deployment because
+            // the limit is: one deployment's sockets must not use up another's.
+            active: new Map(),
         });
         this.routeLog.info(`registered socket route /__socket/${key}`);
     }
@@ -548,14 +545,16 @@ class XopatServerRuntime {
     }
 
     /** Take a slot on the route, or answer `false` when it is at capacity. */
-    acquireSocketSlot(entry, policy) {
-        if (entry.active >= policy.maxConcurrency) return false;
-        entry.active += 1;
+    acquireSocketSlot(entry, policy, deploymentId = "base") {
+        const open = entry.active.get(deploymentId) || 0;
+        if (open >= policy.maxConcurrency) return false;
+        entry.active.set(deploymentId, open + 1);
         return true;
     }
 
-    releaseSocketSlot(entry) {
-        entry.active = Math.max(0, entry.active - 1);
+    releaseSocketSlot(entry, deploymentId = "base") {
+        const open = (entry.active.get(deploymentId) || 1) - 1;
+        if (open > 0) entry.active.set(deploymentId, open); else entry.active.delete(deploymentId);
     }
 
     /**

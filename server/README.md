@@ -626,6 +626,14 @@ being allowed to frame the viewer is not being allowed to speak to its socket
 routes. Process-wide limits: `XOPAT_SOCKET_MAX_MESSAGE_BYTES` (16 MiB) and
 `XOPAT_SOCKET_MAX_PENDING` (256 sockets mid-handshake).
 
+Credentials reach a socket in its first frame (the hello), which the fronting
+proxy never sees. A hello may therefore carry only `authorization` plus the
+names listed in `core.server.secure.socketHelloHeaders`; anything else closes the
+socket `4403 SOCKET_HELLO_HEADER_NOT_ALLOWED` with a warning naming the header.
+Add a name there only when a module's auth handler emits it and a verifier
+checks it cryptographically — never an identity header your proxy injects
+(`X-Auth-Request-User`, `X-Remote-User`, …), or the browser could forge it.
+
 ### SSRF-safe outbound HTTP (server modules & plugins)
 
 New code should prefer `XOPAT_SERVER.http(options)` — `request` / `fetchRaw` /
