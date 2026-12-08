@@ -60,6 +60,15 @@ OpenSeadragon.RationaiStandaloneV3TileSource = class extends OpenSeadragon.TileS
      */
     static xopatSelfConfiguring = true;
 
+    /** `tilesUrl`s whose service answered the `/files` batch endpoint with 404/405/501. */
+    static _batchUnsupported = new Set();
+
+    /** Blob type for a batched ZIP entry, by its extension. */
+    static _BATCH_MIME = {
+        jpeg: "image/jpeg", jpg: "image/jpeg", png: "image/png", webp: "image/webp",
+        gif: "image/gif", bmp: "image/bmp", tiff: "image/tiff", tif: "image/tiff",
+    };
+
     constructor(options) {
         super(options);
 
@@ -86,16 +95,15 @@ OpenSeadragon.RationaiStandaloneV3TileSource = class extends OpenSeadragon.TileS
     /**
      * Issue a GET (or whatever `init` says) routed through this source's
      * per-protocol HttpClient when one was stamped by the slide-protocol
-     * registry. Falls back to a bare `fetch` for protocols that don't declare
-     * an `httpClient` block in env.json — preserves old direct-fetch behaviour
-     * for unauthenticated public image servers.
+     * registry. A protocol that declares no `httpClient` block in env.json goes
+     * through the application's client instead: a public cross-origin image
+     * server is still reached without credentials, a same-origin one with the
+     * viewer's. Never the native `fetch`; a non-2xx rejects with `HTTPError`.
      */
     _fetch(url, init = undefined) {
-        const client = this.__xopatHttpClient;
-        if (client && typeof client.fetchRaw === "function") {
-            return client.fetchRaw(url, init);
-        }
-        return fetch(url, init);
+        const client = this.resolveHttpClient();
+        if (!client) return Promise.reject(new Error("No HttpClient available; refusing to fetch without one."));
+        return client.fetchRaw(url, init);
     }
 
     /**
@@ -825,7 +833,154 @@ OpenSeadragon.RationaiStandaloneV3TileSource = class extends OpenSeadragon.TileS
         });
     }
 
+    /* ------------- Cross-layer tile batching (WSI-Service /v3/files/batch) -------------
+     *
+     * Every overlay is its own TiledImage (own shader, cache, opacity, z-plane),
+     * so a viewport over N overlays costs N requests per tile position.
+     * WSI-Service serves ARBITRARY tiles in one request:
+     * `/v3/files/batch/?paths=a,b&levels=…&xs=…&ys=…` (one entry per tile, any
+     * slide, any level/position) answered by a ZIP of `t1.<ext>…tN.<ext>` in
+     * request order, `tN.err` for an entry that failed. Format, quality,
+     * channels, plugin and `z` are shared by the whole request.
+     *
+     * OpenSeadragon's ImageLoader stages jobs of `batchCompatible` sources into
+     * one BatchImageJob (one `imageLoaderLimit` slot). Compatibility already
+     * guarantees one service, one client and one query, so a batch is one request.
+     */
+
+    batchEnabled() {
+        return !this._isVector && !this._multiplex && !this.multifetch
+            && typeof this.tilesUrl === "string" && /\/slides$/i.test(this.tilesUrl)
+            && !OpenSeadragon.RationaiStandaloneV3TileSource._batchUnsupported.has(this.tilesUrl);
+    }
+
+    /**
+     * Same service, same HttpClient (the request goes through the bucket
+     * source's client, so a layer behind another auth context never rides
+     * along) and same shared query.
+     */
+    batchCompatible(other) {
+        return other instanceof OpenSeadragon.RationaiStandaloneV3TileSource
+            && other.batchEnabled()
+            && other.tilesUrl === this.tilesUrl
+            && other._qArgs === this._qArgs
+            && other._zQuery() === this._zQuery()
+            && other.resolveHttpClient() === this.resolveHttpClient();
+    }
+
+    batchMaxJobs() {
+        // WSI-Service reads one batch's tiles in sequence, so large batches trade away
+        // server parallelism. Measured against a live service with
+        // imageLoaderLimit 6: 8 per batch loaded a 120-tile viewport ~45% faster
+        // than single requests; 16 and 32 gained less. Also keeps the URL ~1.5 KB.
+        return 8;
+    }
+
+    async downloadTileBatchStart(batchJob) {
+        const Self = OpenSeadragon.RationaiStandaloneV3TileSource;
+        const batched = [], refs = [];
+        let tail;
+        for (const job of batchJob?.jobs || []) {
+            const ref = Self._batchRef(job);
+            if (ref && (tail === undefined || ref.tail === tail)) {
+                tail = ref.tail;
+                batched.push(job);
+                refs.push(ref);
+            } else {
+                // The job's OWN public entry point: an instance may have it patched
+                // (synthetic preview level, `xopat-preview://`).
+                job.source.downloadTileStart(job);
+            }
+        }
+        if (batched.length < 2) {
+            for (const job of batched) job.source.downloadTileStart(job);
+            return;
+        }
+
+        const list = key => refs.map(r => r[key]).join(",");
+        const url = `${this.tilesUrl.replace(/\/slides$/i, "/files")}/batch/` +
+            `?paths=${refs.map(r => encodeURIComponent(r.id)).join(",")}` +
+            `&levels=${list("level")}&xs=${list("x")}&ys=${list("y")}${tail}`;
+
+        const record = { controller: new AbortController(), remaining: new Set(batched) };
+        for (const job of batched) job.userData.__wsiBatch = record;
+
+        let entries;
+        try {
+            const res = await this._fetch(url, { signal: record.controller.signal, maxRetries: 0 });
+            ({ entries } = await window.unzipit.unzipRaw(await res.blob()));
+        } catch (e) {
+            const status = e?.statusCode ?? e?.response?.status;
+            if (status === 404 || status === 405 || status === 501) {
+                Self._batchUnsupported.add(this.tilesUrl);
+                console.warn("RationaiStandaloneV3TileSource: WSI-Service has no /files/batch endpoint; " +
+                    "falling back to one request per layer.", this.tilesUrl);
+            }
+            // Aborted jobs are settled already; the rest are re-requested singly.
+            for (const job of batched) {
+                delete job.userData.__wsiBatch;
+                if (!job.__wsiSettled) job.source.downloadTileStart(job);
+            }
+            return;
+        }
+
+        const byName = new Map(entries.map(entry => [entry.name, entry]));
+        await Promise.all(batched.map(async (job, i) => {
+            delete job.userData.__wsiBatch;
+            const name = [...byName.keys()].find(n => n.startsWith(`t${i + 1}.`));
+            const ext = name?.slice(name.indexOf(".") + 1).toLowerCase();
+            try {
+                if (!name || ext === "err") {
+                    const why = name ? await byName.get(name).text() : "missing from batch response";
+                    return this._settleBatched(job, "fail", "Failed to fetch tile: " + why, null);
+                }
+                const blob = await byName.get(name).blob(Self._BATCH_MIME[ext]);
+                if (blob.size) this._settleBatched(job, "finish", blob, null, job.source._dataFormat);
+                else this._settleBatched(job, "fail", "Empty image response.", null);
+            } catch (e) {
+                this._settleBatched(job, "fail", "Failed to read batched tile: " + (e?.message ?? e), null);
+            }
+        }));
+    }
+
+    /**
+     * `<tilesUrl>/tile/level/L/tile/X/Y?slide_id=<id><tail>` (the `getUrl` shape)
+     * -> one batch entry. Read off `job.src` so the batch asks for exactly what
+     * the single request would have; `tail` is the shared query.
+     */
+    static _batchRef(job) {
+        const src = job?.src;
+        if (typeof src !== "string" || !job.source?.batchEnabled?.() || !job.userData) return null;
+        const m = src.match(/\/slides\/tile\/level\/(\d+)\/tile\/(\d+)\/(\d+)\?slide_id=([^&#]*)([^#]*)$/);
+        if (!m) return null;
+        let id;
+        try { id = decodeURIComponent(m[4]); } catch (_) { id = m[4]; }
+        // `paths` is comma-separated: an id holding a comma cannot be expressed.
+        if (!id || id.includes(",")) return null;
+        return { level: m[1], x: m[2], y: m[3], id, tail: m[5] };
+    }
+
+    /**
+     * Settle a batched job at most once: BatchImageJob completes when its
+     * children's finish/fail count reaches `jobs.length`, so a double settle
+     * would complete it early and strand the other layers as loading.
+     */
+    _settleBatched(job, how, ...args) {
+        if (job.__wsiSettled) return;
+        job.__wsiSettled = true;
+        job[how](...args);
+    }
+
     downloadTileAbort(imageJob) {
+        const record = imageJob?.userData?.__wsiBatch;
+        if (record) {
+            // The request is shared by the group: tear it down only once every
+            // layer waiting on it has given up.
+            imageJob.__wsiSettled = true;
+            record.remaining.delete(imageJob);
+            if (record.remaining.size === 0) record.controller.abort();
+            return;
+        }
         imageJob.userData?.abortController?.abort();
     }
 

@@ -592,7 +592,55 @@ Full spec, driver contract, config reference and anti-patterns:
 [`server/STORAGE.md`](STORAGE.md). Dev introspection:
 `POST /__rpc/server/core/getStorageStats`.
 
+### WebSockets
+
+The Node server accepts WebSocket upgrades on two paths: `/__socket/<kind>/<id>/<route>`
+(routes elements register with `registerSocketRoute`) and `/proxy/<alias>/…` for
+an alias that set `websocket` (off by default). The contract, the handshake and
+the close codes are in [`src/TRANSPORT.md`](../src/TRANSPORT.md); route
+authoring is in [`node/README.md`](node/README.md) → *Socket routes*. The PHP
+server has no socket support.
+
+**A reverse proxy in front must forward the upgrade**, or every socket fails at
+connect while plain requests keep working. nginx:
+
+```nginx
+map $http_upgrade $connection_upgrade { default upgrade; '' close; }
+
+location / {
+    proxy_pass http://xopat:9000;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection $connection_upgrade;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Host $host;
+    proxy_read_timeout 300s;        # above the routes' idle timeout (120 s default)
+}
+```
+
+The server compares the socket's `Origin` with `Host` / `X-Forwarded-Host`, so
+the proxy must pass the public host through (as above). Additional origins that
+may open sockets are listed in `core.server.security.socketOrigins` — an
+embedder named in `security.frameAncestors` is deliberately **not** one of them:
+being allowed to frame the viewer is not being allowed to speak to its socket
+routes. Process-wide limits: `XOPAT_SOCKET_MAX_MESSAGE_BYTES` (16 MiB) and
+`XOPAT_SOCKET_MAX_PENDING` (256 sockets mid-handshake).
+
+Credentials reach a socket in its first frame (the hello), which the fronting
+proxy never sees. A hello may therefore carry only `authorization` plus the
+names listed in `core.server.secure.socketHelloHeaders`; anything else closes the
+socket `4403 SOCKET_HELLO_HEADER_NOT_ALLOWED` with a warning naming the header.
+Add a name there only when a module's auth handler emits it and a verifier
+checks it cryptographically — never an identity header your proxy injects
+(`X-Auth-Request-User`, `X-Remote-User`, …), or the browser could forge it.
+
 ### SSRF-safe outbound HTTP (server modules & plugins)
+
+New code should prefer `XOPAT_SERVER.http(options)` — `request` / `fetchRaw` /
+`stream`, retries, proxy aliases and `HTTPError`, built on the guard described
+here — and `XOPAT_SERVER.socket(options)` for outbound WebSockets
+([`src/TRANSPORT.md`](../src/TRANSPORT.md)). The functions below remain the
+primitives and existing callers need not migrate.
 
 Any `*.server.{ts,js,mjs}` that performs **outbound** HTTP to an operator- or
 user-influenced URL (provider endpoints, JWKS, webhooks, transcription/vision
@@ -600,6 +648,12 @@ backends, …) MUST route it through the core SSRF guard rather than raw
 `fetch`/`node:http`. The browser `window.HttpClient` does **not** exist in the
 Node runtime — that's a client-only broker — so the server equivalent is the
 guard exposed on `globalThis.XOPAT_SERVER` (also passed to `register(serverApi)`).
+
+`npm run net-audit` enforces it: a bare `fetch(` or `new WebSocket(` in a
+`*.server.*` file, an element's `server/` directory or `server/node/` fails the
+build (`safeFetch` / `safeRequest` / `XOPAT_SERVER.http()` / `.socket()` pass).
+The proxy forwarder in `server/node/index.js` is the one allowlisted exception —
+its destination is the operator's own `proxies.<alias>.baseUrl`.
 
 Implementation: [`server/node/ssrf-guard.js`](node/ssrf-guard.js). It restricts
 the scheme to http(s), rejects any destination that resolves to a private,

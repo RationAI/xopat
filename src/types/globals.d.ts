@@ -48,7 +48,14 @@ declare global {
     // Third-party globals loaded at runtime
     var i18next: any;
     var Dialogs: any;
-    var HttpClient: any;
+    var HttpClient: XOpatRemoteEndpointStatics<XOpatHttpClientOptions, XOpatHttpClientLike> & {
+        /** A `fetch`-shaped function for a library that takes a custom fetch. */
+        createAdapter(options?: any): (input: any, init?: any) => Promise<Response>;
+        [member: string]: any;
+    };
+    /** WebSocket sibling of `HttpClient` (`classes/socket-client.ts`). See src/TRANSPORT.md. */
+    var SocketClient: XOpatRemoteEndpointStatics<XOpatSocketClientOptions, XOpatSocketClientLike>;
+    var SocketError: XOpatSocketErrorConstructor;
     var XOpatStorage: any;
     /**
      * Canonical browser-storage availability probe (see `src/store.ts`).
@@ -167,9 +174,14 @@ declare global {
          * Acquire a background slot for `origin`; resolves with an idempotent
          * `release()`. If `signal` aborts while queued, rejects and frees the slot.
          */
-        acquire(origin: string, opts?: { signal?: AbortSignal; jumpQueue?: boolean }): Promise<() => void>;
+        acquire(origin: string, opts?: { signal?: AbortSignal; lane?: "bulk" | "urgent" | "interactive"; jumpQueue?: boolean }): Promise<() => void>;
         /** Per-origin background occupancy snapshot (debug/verify). */
-        stats(): Record<string, { inFlight: number; queued: number; bgLimit: number; busy: boolean }>;
+        stats(): Record<string, {
+            inFlight: number; urgentInFlight: number; interactiveInFlight: number;
+            queued: number; urgentQueued: number; interactiveQueued: number;
+            bgLimit: number; urgentSlots: number; interactiveLimit: number;
+            busy: boolean; oldestWaitMs: number;
+        }>;
     }
 
     /**
@@ -499,6 +511,8 @@ declare global {
             setSourceOptions?(options: SlideSourceOptions): void;
             /** Per-source HttpClient stamped by `SLIDE_PROTOCOLS.resolve(...)`. */
             __xopatHttpClient?: any /* HttpClient */;
+            /** That client, else the application's; `undefined` only when none exists (then fail the request). */
+            resolveHttpClient(): XOpatHttpClientLike | undefined;
             /** `open-failed` message recorded before the open pipeline subscribed. */
             __xopatOpenFailure?: string;
             getMetadata?(): TileSourceMetadata;

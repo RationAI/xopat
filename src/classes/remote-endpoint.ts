@@ -8,12 +8,9 @@
  *   - Secret-store binding via `XOpatUser` (per-`contextId` JWT etc.).
  *   - Refresh-on-fail delegation.
  *
- * Currently extended only by `HttpClient`. The future `WebSocketClient`
- * is expected to extend this same base and reuse the proxy + auth/secret
- * plumbing while implementing its own subprotocol-based handshake auth
- * and reconnect loop — see the planning note in
- * `~/.claude/plans/my-dicom-plugin-snoopy-turing.md` ("WebSocket-readiness
- * for the slide-protocol transport") for the design intent.
+ * Extended by `HttpClient` and by `SocketClient` (`socket-client.ts`), which
+ * reuses the proxy + auth/secret plumbing and carries the credentials in its
+ * hello frame instead of request headers. See `src/TRANSPORT.md`.
  *
  * Public API surface for consumers (sub-class or external) is intentionally
  * small: `baseURL`, `isProxied`, `resolveUrl(path)`, plus the static
@@ -330,6 +327,39 @@ export class XOpatRemoteEndpoint {
             `XOpatRemoteEndpoint: dropping auth headers for cross-origin URL (base=${this._baseOrigin}, target=${foreign}). ` +
             `Absolute URLs that bypass the configured upstream are sent unauthenticated to avoid leaking credentials.`
         );
+    }
+
+    /**
+     * Build an endpoint bound to an auth context AND declare that context to the
+     * core auth broker — the two steps a caller otherwise wires by hand, and the
+     * second of which is easy to forget (the client then waits on a context
+     * nobody ever asked for).
+     *
+     * Inherited by every transport: `HttpClient.forContext(...)`,
+     * `SocketClient.forContext(...)`. `auth.required` defaults to `true`; pass
+     * `false` for a context that is used when present but never demanded.
+     * Elements normally do not call this — `this.httpClient()` /
+     * `this.socketClient()` do it from the element's static meta.
+     */
+    static forContext<T extends XOpatRemoteEndpoint, O extends RemoteEndpointOptions>(
+        this: new (opts: O) => T,
+        contextId: string,
+        opts?: O & { serviceName?: string },
+    ): T {
+        if (!contextId || typeof contextId !== "string") {
+            throw new Error("forContext: contextId is required.");
+        }
+        const { serviceName, ...rest } = (opts || {}) as O & { serviceName?: string };
+        const required = rest.auth?.required !== false;
+        const auth = (globalThis as any).APPLICATION_CONTEXT?.auth;
+        if (auth && typeof auth.requireContext === "function") {
+            try {
+                auth.requireContext({ contextId, serviceName, requiresLogin: required });
+            } catch (e) {
+                console.error(`forContext: failed to require auth context '${contextId}'`, e);
+            }
+        }
+        return new this({ ...(rest as any), auth: { ...(rest.auth || {}), contextId, required } } as O);
     }
 
     /** Register a global auth handler shared by every endpoint instance. */

@@ -130,6 +130,13 @@ export interface ChatVoiceControllerOptions {
      */
     onSegment?: (segment: ChatVoiceSegmentPayload) => void;
     /**
+     * Observe PROVISIONAL live text of the utterance being spoken (speech-to-text
+     * `realtime.enabled`; never called otherwise). Display only — it is not a
+     * segment, never reaches the transcript, and is superseded by the next
+     * `onSegment`. Same contract as `onSegment`: a throwing handler is swallowed.
+     */
+    onPartial?: (partial: ChatVoicePartialPayload) => void;
+    /**
      * Notified on every listening/auto transition — manual start/stop, hands-free
      * arm/disarm, and every self-shutoff (inactivity, watchdog, session end,
      * Send-flush) — including the edit pause, where `auto` stays true while
@@ -1512,6 +1519,13 @@ export class ChatVoiceController {
                 // In per-segment mode the piece is also SUBMITTED right away via
                 // the regular turn machinery (queue + _maybeSubmit), so dictation
                 // lands in the transcript without waiting for turn silence.
+                onLiveText: (live: any) => {
+                    const text = String(live?.text || "");
+                    if (!text) return;
+                    // `segmentIndex` is the segment this text will become part of.
+                    try { this._opts.onPartial?.({ text, provisional: true, settled: live?.settled === true, segmentIndex: this._segmentIndex + 1 }); }
+                    catch (_e) { /* observer error is theirs */ }
+                },
                 onPartial: (p: any) => {
                     this._noteAlive();
                     const piece = String(p?.appended || "").trim();

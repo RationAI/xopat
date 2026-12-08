@@ -637,6 +637,15 @@ export class AudioCapture {
         return this._recording;
     }
 
+    /**
+     * The microphone stream of the capture in progress, or null. For a read-only
+     * consumer that needs the same audio in another form (the live transcription
+     * preview) — it must not stop the tracks; the capture owns them.
+     */
+    get liveStream(): MediaStream | null {
+        return this._recording ? this._stream : null;
+    }
+
     static isSupported(): boolean {
         return AudioCapture.supportIssue() === null;
     }

@@ -1,5 +1,9 @@
 const { div, span, button, input, select, option, pre, i } = globalThis.van.tags;
 
+// Client logging channel (src/LOGGING.md), resolved lazily.
+let _log = null;
+const log = () => (_log ??= APPLICATION_CONTEXT.log("plugin.analyze-dev:job-history"));
+
 function _fmtTs(ts) {
     const d = new Date(ts);
     return `${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')} ${String(d.getDate()).padStart(2,'0')}/${String(d.getMonth()+1).padStart(2,'0')}`;
@@ -14,7 +18,43 @@ function _displayName(entry) {
     return entry.name || _appLabel(entry);
 }
 
-const spinner = () => span({ class: 'loading loading-spinner loading-xs' });
+const HISTORY_KEY = 'jobHistory';
+const MAX_HISTORY = 50;
+const MAX_TEXT = 512;
+
+const _text = (v) => (typeof v === 'string' && v.length <= MAX_TEXT ? v : undefined);
+
+/**
+ * One stored entry → the known shape, or `null`. Stored state is read back as
+ * untrusted: ids end up in API calls, names in the UI, bounds in a viewport fit.
+ * Unknown fields are dropped rather than passed through.
+ */
+function _sanitizeEntry(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const jobId = _text(raw.jobId), appId = _text(raw.appId), caseId = _text(raw.caseId);
+    if (!jobId || !appId || !caseId || !Number.isFinite(raw.timestamp)) return null;
+    const entry = {
+        jobId, appId, caseId,
+        timestamp: raw.timestamp,
+        status: _text(raw.status),
+        hasAnnotations: raw.hasAnnotations === true,
+        hasRectInput: raw.hasRectInput === true,
+    };
+    for (const key of ['appName', 'name', 'rerunOf', 'viewerId', 'errorMessage']) {
+        const value = _text(raw[key]);
+        if (value) entry[key] = value;
+    }
+    const b = raw.bounds;
+    if (b && [b.left, b.top, b.width, b.height].every(Number.isFinite)) {
+        entry.bounds = { left: b.left, top: b.top, width: b.width, height: b.height };
+    }
+    if (raw.inputs && typeof raw.inputs === 'object' && !Array.isArray(raw.inputs)) {
+        entry.inputs = raw.inputs;
+    }
+    return entry;
+}
+
+const spinner =() => span({ class: 'loading loading-spinner loading-xs' });
 
 class JobHistory {
     constructor({ plugin, overlay, onShow, onRerun, onFetchResults }) {
@@ -51,12 +91,37 @@ class JobHistory {
         return result;
     }
 
+    /**
+     * History lives in the deployment-scoped element cache. It used to be a plugin
+     * option, which travels in session exports and the URL hash: case ids, job ids
+     * and ROI bounds left with every shared link, and a received link could plant
+     * entries. What this browser already cached under the old key is carried over
+     * once (validated on read like everything else); the copy in the session config
+     * is dropped unread, since that is the one a link or an embedder can supply.
+     */
+    _store() {
+        const store = this._plugin.cache.deploymentScoped();
+        if (!this._legacyHandled) {
+            this._legacyHandled = true;
+            try {
+                const options = APPLICATION_CONTEXT.config?.plugins?.[this._plugin.id];
+                if (options) delete options.jobHistory;
+                const legacy = this._plugin.cache.get(HISTORY_KEY);
+                if (legacy != null) {
+                    if (store.get(HISTORY_KEY) == null) store.set(HISTORY_KEY, legacy);
+                    this._plugin.cache.delete(HISTORY_KEY);
+                }
+            } catch (_) { /* nothing to carry over */ }
+        }
+        return store;
+    }
+
     getHistory() {
         try {
-            const raw = this._plugin.getOption('jobHistory');
-            if (!raw) return [];
-            if (Array.isArray(raw)) return raw;
-            return JSON.parse(raw);
+            let raw = this._store().get(HISTORY_KEY);
+            if (typeof raw === 'string') raw = JSON.parse(raw);
+            if (!Array.isArray(raw)) return [];
+            return raw.slice(0, MAX_HISTORY).map(_sanitizeEntry).filter(Boolean);
         } catch (_) {
             return [];
         }
@@ -65,7 +130,7 @@ class JobHistory {
     recordJob(entry) {
         const history = this.getHistory();
         history.unshift(entry);
-        if (history.length > 50) history.splice(50);
+        if (history.length > MAX_HISTORY) history.splice(MAX_HISTORY);
         this._saveHistory(history);
     }
 
@@ -87,7 +152,7 @@ class JobHistory {
     }
 
     _saveHistory(history) {
-        this._plugin.setOption('jobHistory', JSON.stringify(history));
+        this._store().set(HISTORY_KEY, JSON.stringify(history));
         this.refresh();
     }
 
@@ -350,7 +415,7 @@ class JobHistoryCard extends UI.BaseComponent {
             if (hasAnnotations === false) history.updateJob(entry.jobId, { hasAnnotations });
             else history.refresh();
         } catch (e) {
-            console.error('[job-history] show failed', e);
+            log().error(e, "show failed");
             history.showEntryError(entry.jobId, e?.message || 'Failed to load annotations');
         } finally {
             this.busy.val = '';
@@ -365,7 +430,7 @@ class JobHistoryCard extends UI.BaseComponent {
             history.refresh();
         } catch (e) {
             if (e?.message !== 'cancelled') {
-                console.error('[job-history] rerun failed', e);
+                log().error(e, "rerun failed");
                 history.showEntryError(entry.jobId, e?.message || 'Rerun failed');
             }
         } finally {
@@ -384,7 +449,7 @@ class JobHistoryCard extends UI.BaseComponent {
             history._resultsCache.set(entry.jobId, await history._onFetchResults(entry));
             this.resultsOpen.val = true;
         } catch (e) {
-            console.error('[job-history] fetch results failed', e);
+            log().error(e, "fetch results failed");
             history.showEntryError(entry.jobId, e?.message || 'Failed to fetch results');
         } finally {
             this.busy.val = '';

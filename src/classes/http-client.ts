@@ -86,11 +86,15 @@ export interface RequestOptions {
      * never starve interactive tile loading. `"background-urgent"` is the same lane
      * and cap but jumps ahead of bulk background waiters — for latency-sensitive
      * background traffic (e.g. dictation transcription) that must not sit behind a
-     * pile of extraction chunks. `"high"`/`"normal"` (default) bypass the scheduler
+     * pile of extraction chunks. `"interactive"` is for work the user is waiting on
+     * (e.g. a report submit fanning out several inference calls): admitted ahead of
+     * bulk while the origin's total scheduled in-flight count is under its limit,
+     * so the rest of the connection pool stays with tiles, instead of the
+     * unbounded `"normal"`. `"high"`/`"normal"` (default) bypass the scheduler
      * entirely — zero overhead on the hot path.
      * @default "normal"
      */
-    priority?: "high" | "normal" | "background" | "background-urgent";
+    priority?: HttpRequestPriority;
 }
 
 /**
@@ -112,7 +116,20 @@ export interface FetchRawInit extends RequestInit {
      * bypasses the scheduler entirely.
      * @default "normal"
      */
-    priority?: "high" | "normal" | "background" | "background-urgent";
+    priority?: HttpRequestPriority;
+}
+
+/** Connection-pool scheduling hint; see {@link RequestOptions.priority}. */
+export type HttpRequestPriority = "high" | "normal" | "interactive" | "background" | "background-urgent";
+
+/** The scheduler lane for a priority, or null when the request bypasses the scheduler. */
+function schedulerLaneOf(priority: HttpRequestPriority | undefined): "bulk" | "urgent" | "interactive" | null {
+    switch (priority) {
+        case "background": return "bulk";
+        case "background-urgent": return "urgent";
+        case "interactive": return "interactive";
+        default: return null;
+    }
 }
 
 /** Options for {@link HttpClient.stream}. */
@@ -247,13 +264,11 @@ function generatedContentType(callerHeaders: Record<string, string> | undefined,
  * - smart response parsing                                               (← here)
  * - throws `HTTPError` for HTTP failures                                 (← here)
  *
- * NOTE FOR FUTURE MAINTAINERS: a sibling `WebSocketClient` is planned to
- * extend `XOpatRemoteEndpoint` directly and reuse the auth/proxy/secret
- * plumbing factored out below. Anything specifically tied to `fetch` /
- * `Response` / CSRF / 429-retry belongs here in `HttpClient`; transport-
- * agnostic auth/proxy work belongs in `XOpatRemoteEndpoint`. See the plan
- * note in `~/.claude/plans/my-dicom-plugin-snoopy-turing.md` (WebSocket-
- * readiness for the slide-protocol transport) for the design intent.
+ * NOTE FOR MAINTAINERS: `SocketClient` (`socket-client.ts`) is the sibling
+ * that extends `XOpatRemoteEndpoint` directly. Anything specifically tied to
+ * `fetch` / `Response` / CSRF headers / 429-retry belongs here in `HttpClient`;
+ * transport-agnostic auth/proxy work belongs in `XOpatRemoteEndpoint`, so both
+ * transports keep sharing it. See `src/TRANSPORT.md`.
  */
 export class HttpClient extends XOpatRemoteEndpoint {
     public timeoutMs: number;
@@ -422,8 +437,14 @@ export class HttpClient extends XOpatRemoteEndpoint {
         }
     }
 
-    private _delay(ms: number): Promise<void> {
-        return new Promise(r => setTimeout(r, ms));
+    /** Backoff wait; ends early when `signal` aborts, so the next attempt sees the abort at once. */
+    private _delay(ms: number, signal?: AbortSignal | null): Promise<void> {
+        if (signal?.aborted) return Promise.resolve();
+        return new Promise((resolve) => {
+            const done = () => { clearTimeout(timer); signal?.removeEventListener("abort", done); resolve(); };
+            const timer = setTimeout(done, ms);
+            signal?.addEventListener("abort", done, { once: true });
+        });
     }
 
     /**
@@ -531,13 +552,15 @@ export class HttpClient extends XOpatRemoteEndpoint {
         // wait rides the composed signal, so a caller abort / timeout also drops
         // it from the queue.
         let releaseSlot: (() => void) | undefined;
-        if (priority === "background" || priority === "background-urgent") {
+        const lane = schedulerLaneOf(priority);
+        if (lane) {
             const scheduler = (globalThis as any).APPLICATION_CONTEXT?.requestScheduler;
             if (scheduler) {
                 try {
                     releaseSlot = await scheduler.acquire(this._originOf(url), {
                         signal: effectiveSignal,
-                        jumpQueue: priority === "background-urgent",
+                        lane,
+                        jumpQueue: lane === "urgent",
                     });
                 } catch (_e) {
                     abort.dispose();
@@ -692,10 +715,11 @@ export class HttpClient extends XOpatRemoteEndpoint {
      *
      * - `maxRetries` — overrides the client-wide retry budget for this request.
      *   A tile is the motivating case: the default three retries with 1s/2s/4s
-     *   backoff can hold a connection slot for 7 s+ on a tile the viewer has
-     *   already panned away from, and there is no point retrying something the
-     *   draw loop will simply request again if it still needs it.
-     * - `priority` — `"background"` / `"background-urgent"` route through
+     *   backoff hold an OSD loader slot for 7 s+ per failing tile, so tile loads
+     *   pass `0` and leave retrying to OSD's `tileRetryMax`, which re-queues a
+     *   failed tile only after the regular queue drains (osd-performance.ts).
+     *   Only 5xx/network failures retry, and the backoff ends when `signal` aborts.
+     * - `priority` — `"background"` / `"background-urgent"` / `"interactive"` route through
      *   {@link APPLICATION_CONTEXT.requestScheduler}, exactly as `request()`
      *   does, so bulk traffic yields to tiles. Anything else (the default) keeps
      *   the documented zero-overhead bypass on the hot path.
@@ -704,14 +728,16 @@ export class HttpClient extends XOpatRemoteEndpoint {
         const { maxRetries: initRetries, priority, ...fetchInit } = init;
         const maxRetries = typeof initRetries === "number" ? initRetries : this.maxRetries;
 
-        if (priority === "background" || priority === "background-urgent") {
+        const lane = schedulerLaneOf(priority);
+        if (lane) {
             const scheduler = (globalThis as any).APPLICATION_CONTEXT?.requestScheduler;
             if (scheduler) {
                 // Same lane key as `request()`: admission is per origin, so
                 // background traffic to the tile origin is what yields to tiles.
                 const release = await scheduler.acquire(this._originOf(this.resolveUrl(path)), {
                     signal: fetchInit.signal ?? undefined,
-                    jumpQueue: priority === "background-urgent",
+                    lane,
+                    jumpQueue: lane === "urgent",
                 });
                 try {
                     return await this._fetchRaw(path, fetchInit, maxRetries);
@@ -791,7 +817,7 @@ export class HttpClient extends XOpatRemoteEndpoint {
                         if (this._isRetriable(res.status, text, url) && attempt < maxRetries) {
                             attempt += 1;
                             const backoff = Math.min(1000 * 2 ** (attempt - 1), 8000);
-                            await this._delay(backoff);
+                            await this._delay(backoff, signal);
                             continue;
                         }
 
@@ -808,7 +834,7 @@ export class HttpClient extends XOpatRemoteEndpoint {
                     if (attempt < maxRetries) {
                         attempt += 1;
                         const backoff = Math.min(1000 * 2 ** (attempt - 1), 8000);
-                        await this._delay(backoff);
+                        await this._delay(backoff, signal);
                         continue;
                     }
                     throw err;
@@ -927,15 +953,19 @@ export interface HttpAdapter {
 
 /**
  * Build an HttpAdapter that routes each request to the HttpClient owning the
- * URL (via SLIDE_PROTOCOLS prefix matching). Falls back to native fetch when
- * no protocol claims the URL — matches the libraries' adapter-absent behavior.
+ * URL (via SLIDE_PROTOCOLS prefix matching). A URL no protocol claims goes
+ * through the application's own client: same-origin requests carry the viewer's
+ * credential, cross-origin ones are sent bare. Never the native `fetch`.
  */
 export function createHttpClientAdapter(): HttpAdapter {
     return {
         fetch(url: string, init?: RequestInit): Promise<Response> {
             const protocols = (window as any).SLIDE_PROTOCOLS;
             const client: HttpClient | undefined = protocols?.getActiveClientForUrl?.(url);
-            return client ? client.fetchRaw(url, init) : window.fetch(url, init);
+            if (client) return client.fetchRaw(url, init);
+            const fallback: HttpClient | undefined = (globalThis as any).APPLICATION_CONTEXT?.httpClient;
+            if (!fallback) return Promise.reject(new Error("HttpClient adapter: no client available for this request."));
+            return fallback.fetchRaw(url, init);
         }
     };
 }

@@ -474,6 +474,13 @@
         // bulk background still hard-yields at requestSchedulerBgBusy
         "requestSchedulerUrgentReserved": 1,
         "requestSchedulerUrgentStarveMs": 250,
+        // bound for `priority: "interactive"` work the user waits on (report
+        // submits fanning out inference calls): admitted while the origin's TOTAL
+        // scheduled in-flight count is below this, while idle / while tiles load.
+        // Keep it under the ~6-socket per-host pool; minimum 1. Queued behind
+        // urgent, ahead of bulk background.
+        "requestSchedulerInteractiveIdle": 4,
+        "requestSchedulerInteractiveBusy": 3,
         // can be only 2.0 for now
         "webGlPreferredVersion": "2.0",
         // Precision of the renderer's first-pass color target: "unorm8" | "auto" | "float16".

@@ -16,7 +16,7 @@ import { test, expect } from "@xopat/test-harness";
 // The policy lives in its own module precisely so it can be imported without
 // `index.mjs`, which installs a tile source into OpenSeadragon and stands up a
 // decode pool at evaluation time.
-import { isEvictableSource } from "../../source-cache.mjs";
+import { isEvictableSource, IDLE_GRACE_MS } from "../../source-cache.mjs";
 
 const opening = () => ({});
 const shown = () => ({ __xopatWasShown: true });
@@ -63,4 +63,28 @@ test("the first background of a five-entry session survives the fifth insert @un
     const laterInserts = [opening(), opening(), opening(), opening()];
     const trimmed = [background0, ...laterInserts].filter(s => isEvictableSource(s, false));
     expect(trimmed).toEqual([]);
+});
+
+// A slide-list card: ready, rendered on a detached tiled image, never in a
+// world. Pinning it forever pinned every slide the user scrolled past.
+const card = (lastActivity) => ({ _ready: true, _lastActivity: lastActivity });
+
+test("a ready, never-shown source becomes idle after the quiet period @unit", () => {
+    const now = 1_000_000;
+    expect(isEvictableSource(card(now - IDLE_GRACE_MS), false, now)).toBe(true);
+});
+
+test("a ready, never-shown source still being touched is kept @unit", () => {
+    // Covers header-landed-but-not-yet-mounted and a card still pulling tiles:
+    // both reset `_lastActivity`.
+    const now = 1_000_000;
+    expect(isEvictableSource(card(now - IDLE_GRACE_MS + 1), false, now)).toBe(false);
+});
+
+test("an opening source is kept however long it has been quiet @unit", () => {
+    expect(isEvictableSource({ _lastActivity: 0 }, false, 1e12)).toBe(false);
+});
+
+test("a ready card mounted in a world is kept however long it has been quiet @unit", () => {
+    expect(isEvictableSource(card(0), true, 1e12)).toBe(false);
 });

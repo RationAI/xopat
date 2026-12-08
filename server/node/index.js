@@ -38,6 +38,7 @@ const { setServerConfigSnapshot } = require("./server-helpers");
 const { getServerStorage, setStorageConfig } = require("./storage");
 const { validateUpstreamUrl, SsrfBlockedError } = require("./ssrf-guard");
 const compression = require("./compression");
+const { createSocketServer } = require("./transport/socket-server");
 
 
 const PROJECT_PATH = "";
@@ -293,6 +294,14 @@ const EMBEDDING = {
 };
 
 /**
+ * `core.server.security.socketOrigins` — origins, beyond the request's own host,
+ * whose pages may open a WebSocket to this server. Only needed when a reverse
+ * proxy rewrites `Host` without setting `X-Forwarded-Host`, so the viewer's own
+ * origin no longer matches what the server sees. See `socketOriginVerdict`.
+ */
+const SOCKET_ORIGINS = new Set();
+
+/**
  * Sanitize one CSP source expression. The value reaches a response header, so
  * anything that could carry `;` (a new directive) or a newline (a new header)
  * is dropped rather than escaped — there is no legitimate source expression
@@ -417,6 +426,13 @@ const resolveDeploymentId = (requested) => resolveDeployment(DEPLOYMENT_DEFS, re
             }
             if (Object.prototype.hasOwnProperty.call(sec, "cookielessSessions")) {
                 EMBEDDING.cookielessSessions = sec.cookielessSessions === true;
+            }
+            for (const raw of Array.isArray(sec.socketOrigins) ? sec.socketOrigins : []) {
+                try {
+                    SOCKET_ORIGINS.add(new URL(String(raw)).origin);
+                } catch (_) {
+                    logger.warn?.(`[security] ignoring malformed socketOrigins entry ${JSON.stringify(raw)}`);
+                }
             }
         }
 
@@ -2386,6 +2402,77 @@ const server = http.createServer(async (req, res) => {
 });
 
 /**
+ * Whose page is opening this WebSocket?
+ *
+ * A cookie rides along on a cross-site WebSocket upgrade exactly as it does on a
+ * cross-site form post, and CORS does not apply to sockets at all — the `Origin`
+ * header is the only thing that tells a hostile page from the viewer (cross-site
+ * WebSocket hijacking). The hello frame's CSRF token is the second wall; this is
+ * the first, and it costs nothing.
+ *
+ * - `"same"`   — the viewer's own origin: `Origin`'s host is the host this request
+ *                was addressed to (`Host`, or `X-Forwarded-Host` behind a proxy — a
+ *                browser can set neither on a socket), or an operator-listed
+ *                `security.socketOrigins` entry.
+ * - `"opaque"` — `Origin: null`, a sandboxed frame without `allow-same-origin`.
+ *                Accepted only in cookieless-session mode, and then its cookie is
+ *                never read: the session must be named in the hello.
+ * - `null`     — anything else, including NO `Origin`. Refused. A non-browser
+ *                client (another server) sets the header to the viewer's origin.
+ *
+ * `frameAncestors` embedders are deliberately NOT accepted: the page that talks
+ * to this server is the framed viewer, whose origin is still the viewer's.
+ */
+function socketOriginVerdict(req) {
+    const origin = req.headers.origin;
+    if (typeof origin !== "string" || !origin) return null;
+    if (origin === "null") return EMBEDDING.cookielessSessions ? "opaque" : null;
+    let parsed;
+    try { parsed = new URL(origin); } catch (_) { return null; }
+    if (SOCKET_ORIGINS.has(parsed.origin)) return "same";
+    const originHost = parsed.host.toLowerCase();
+    const forwarded = String(req.headers["x-forwarded-host"] || "").split(",")[0].trim().toLowerCase();
+    const host = String(req.headers.host || "").toLowerCase();
+    return (host && originHost === host) || (forwarded && originHost === forwarded) ? "same" : null;
+}
+
+/** A `res` for code that reports a fatal core error by writing one; a socket has none. */
+function discardedResponse() {
+    const res = {
+        headersSent: false, writableEnded: false,
+        writeHead() { res.headersSent = true; return res; }, setHeader() {}, getHeader() { return undefined; },
+        write() { return true; }, end() { res.writableEnded = true; },
+    };
+    return res;
+}
+
+/**
+ * WebSocket upgrades: element socket routes (`/__socket/…`) and opted-in proxy
+ * aliases (`/proxy/…`). Everything else is refused. See transport/socket-server.js
+ * and src/TRANSPORT.md.
+ */
+const socketServer = createSocketServer({
+    runtime: serverRuntime,
+    logger,
+    hooks: {
+        accepting: () => EXTENSIONS_READY && !shuttingDown,
+        originVerdict: socketOriginVerdict,
+        cookielessSessions: () => EMBEDDING.cookielessSessions,
+        // `res: null` makes this a read: no write-back is scheduled, so a socket
+        // handler's in-place session mutations are NOT persisted (documented).
+        // A cookie and the hello-named id are never mixed in one lookup.
+        readSession: (req, explicitId) => getSession(
+            { headers: explicitId ? { 'x-xopat-session': explicitId } : { cookie: req.headers.cookie } }, null),
+        selectDeployment: (req, urlObj, session) =>
+            selectBoundDeployment(DEPLOYMENT_DEFS, requestedDeploymentOf(req, urlObj), session?.deployments),
+        buildCore: (req, requested, withPlugins) =>
+            initViewerCoreAndPlugins(req, discardedResponse(), true, withPlugins, requested),
+        resolveDeploymentId: (requested) => resolveDeploymentId(requested),
+    },
+});
+server.on('upgrade', (req, socket, head) => socketServer.handleUpgrade(req, socket, head));
+
+/**
  * Socket-level timeouts. None of these were configured, so Node's defaults
  * applied — in particular a 5s `keepAliveTimeout`, which is the classic source
  * of sporadic 502s behind a reverse proxy that assumes it may reuse an idle
@@ -2496,6 +2583,14 @@ async function shutdown(signal) {
     hardStop.unref();
 
     try {
+        // 0. Sockets first. Unlike a request, a socket does not finish on its
+        // own — `server.close()` below would wait on every one of them until the
+        // grace window ran out. A close frame (1001) also tells the client this
+        // was deliberate, where a severed connection reads as a network fault it
+        // would retry against a dying process.
+        const sockets = socketServer.closeAll('SERVER_SHUTDOWN');
+        if (sockets) logger.info(`[process] closed ${sockets} open socket(s)`);
+
         // 1. Stop accepting. In-flight requests keep running.
         await new Promise((resolve) => server.close(resolve));
 

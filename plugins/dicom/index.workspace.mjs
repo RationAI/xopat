@@ -1279,7 +1279,8 @@ addPlugin('dicom', class extends XOpatPlugin {
         // bare-fetch + manual `Authorization: Bearer …` plumbing.
         const httpClientOpts = this.getStaticMeta("httpClient", null) || {
             baseURL: this.serviceUrl,
-            auth: { types: ["jwt"], required: false }
+            // No `types`: resolved per request from the auth module owning the context.
+            auth: { required: false }
         };
 
         // The base every tile source builds its URLs on.

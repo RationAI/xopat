@@ -9,5 +9,6 @@
     "keywords": ["jobs", "analyze", "dev"],
     "icon": "ph-flask",
     "includes": ["jobResultsOverlay.mjs", "jobHistory.mjs", "analyzeDropdown.mjs"],
+    "modules": ["annotations"],
     "permaLoad": true
 }

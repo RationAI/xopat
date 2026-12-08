@@ -46,6 +46,15 @@ manager.setConsent('annotations', 'add', true);
 manager.grantNamespaceConsent('viewer', true);
 ```
 
+How consent is stored: each declared method has a boolean entry in the namespace schema
+(`true` = granted on its own via `setConsent`, `false` = declared, follows the namespace),
+and `__self__` is the namespace grant. A method is callable when it is declared and either
+its own entry or `__self__` is `true`. `ingestApi` marks methods `false` and starts the
+namespace granted. Revoking a namespace (`grantNamespaceConsent(ns, false)`, which is what
+the chat consent switch does through `syncNamespaceConsent`) refuses **every** method in it,
+including ones granted earlier through `setConsent`. The host dispatcher, the worker stubs
+and the documentation lookups all apply this one rule (`isScriptMethodConsented`).
+
 ### 4. Creating a Worker
 Pass a raw JavaScript string to the manager. It will be wrapped in a secure IIFE sandbox.
 
@@ -69,7 +78,7 @@ The manager implements several layers of protection to prevent "Escapes":
 
 1. Closure Isolation: The MessagePort is stored in a private variable inside an IIFE. The plugin script has no lexical access to the port.
 2. Listener Lockdown: self.onmessage is frozen as null. Even if the script tries to attach its own onmessage, the host is not listening to the main worker thread.
-3. Object Sealing: The api object is defined via Object.defineProperty with configurable: false and writable: false, then frozen.
+3. Object Sealing: Each namespace is installed as its own frozen object on the worker global via Object.defineProperty with writable: false and configurable: true. Non-writable means a script cannot swap the stubs during a run; configurable lets the next run on a reused worker replace the namespace with stubs rebuilt from the current manifest (see the comment at the install site in `scripting-manager.ts`).
 4. Host-Side Verification: Every incoming message is re-verified against the host's consent map before the function is executed.
 
 ---
@@ -83,7 +92,7 @@ The manager implements several layers of protection to prevent "Escapes":
 ### Instance Methods
 - registerNamespace(ns, schema, impl): Registers a new API group and its functions.
 - setConsent(ns, method, bool): Toggles a specific capability for the sandbox.
-- grantNamespaceConsent(ns, bool): Toggles all capabilities in a namespace.
+- grantNamespaceConsent(ns, bool): Toggles all capabilities in a namespace. Revoking also withdraws per-method grants.
 - createWorker(script, id): Spawns a new isolated worker from a code string.
 
 ---

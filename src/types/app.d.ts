@@ -536,6 +536,8 @@ interface ApplicationContext {
     AppCookies: any;
     Scripting: any;
     httpClient: any;
+    /** Core WebSocket client for the viewer's own origin (`classes/socket-client.ts`). See src/TRANSPORT.md. */
+    socketClient: XOpatSocketClientLike;
     history: XOpatHistory;
     /**
      * Take a channel logger: `APPLICATION_CONTEXT.log("module.my-thing").warn(...)`.
@@ -640,6 +642,8 @@ interface ApplicationContext {
     AppCookies: any;
     Scripting: any;
     httpClient: any;
+    /** Core WebSocket client for the viewer's own origin (`classes/socket-client.ts`). See src/TRANSPORT.md. */
+    socketClient: XOpatSocketClientLike;
     history: XOpatHistory;
     /**
      * Take a channel logger: `APPLICATION_CONTEXT.log("module.my-thing").warn(...)`.

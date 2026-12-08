@@ -942,6 +942,7 @@ export class ChatPanel extends BaseComponent {
             },
             onHold: (state) => { this._renderVoiceHold(state.active); this._emit("voice-hold", { ...state }); },
             onSegment: (segment) => this._emit("voice-segment", { ...segment }),
+            onPartial: (partial) => this._emit("voice-partial", { ...partial }),
             // Segments that did NOT reach the transcript, with why. Observers (the report
             // recorder) need these beside `voice-segment`, or a dump shows uploads with no
             // outcome and cannot tell an empty endpoint answer from a quiet room.

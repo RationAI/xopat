@@ -185,6 +185,20 @@ function perProcessBudget(total) {
 }
 
 /**
+ * The upgrade request's headers with a socket hello's credential headers laid
+ * over them — the hello wins, as an explicit header set by `fetch` wins over one
+ * the browser adds on its own (a cached `Authorization: Basic` rides along on
+ * every upgrade to a Basic-protected origin and must not shadow the Bearer).
+ *
+ * Safe only because the socket server has already refused every hello header
+ * that is not an allowed credential (`refusedHelloHeaders`): what reaches here
+ * is a value a verifier proves, never an identity a fronting proxy asserts.
+ */
+function upgradeHeadersWithHello(upgradeHeaders, hello) {
+    return { ...upgradeHeaders, ...(hello?.auth?.headers || {}) };
+}
+
+/**
  * Extra time a handler gets to unwind AFTER its abort fires, before the runtime
  * stops waiting for it.
  *
@@ -235,6 +249,22 @@ function settleWithinAbortGrace(promise, signal) {
         // up is swallowed rather than becoming an unhandled rejection.
         promise.then(v => finish(resolve, v), e => finish(reject, e));
     });
+}
+
+/**
+ * A stand-in `res` for code that answers by writing a response, where the caller
+ * needs the verdict instead (a socket has no HTTP response to write to).
+ */
+function captureResponse() {
+    const res = {
+        statusCode: 0, body: "", headersSent: false, destroyed: false, writableEnded: false,
+        writeHead(status) { res.statusCode = status; res.headersSent = true; return res; },
+        setHeader() {}, getHeader() { return undefined; },
+        on() { return res; }, off() { return res; }, once() { return res; },
+        write(chunk) { res.body += String(chunk ?? ""); return true; },
+        end(chunk) { if (chunk) res.body += String(chunk); res.writableEnded = true; },
+    };
+    return res;
 }
 
 function safeReadJson(file) {
@@ -353,6 +383,8 @@ class XopatServerRuntime {
         // handler at boot (via the serverApi in loadServerExtensions). Used e.g.
         // by oidc-server-ts for OAuth login/callback redirect endpoints.
         this._serverRoutes = new Map();
+        /** `<kind>/<id>/<name>` -> socket route entry. See registerSocketRoute. */
+        this._socketRoutes = new Map();
         this.scan();
     }
 
@@ -436,6 +468,188 @@ class XopatServerRuntime {
             if (!res.headersSent) { res.writeHead(500, { "Content-Type": "text/plain" }); res.end("Server route error"); }
         }
         return true;
+    }
+
+    // ── Socket routes ───────────────────────────────────────────────────────
+    //
+    // The inbound half of the socket transport (`src/TRANSPORT.md`). This class
+    // owns WHO may open a route and HOW MANY; the wire protocol (upgrade, hello
+    // frame, heartbeat) lives in `transport/socket-server.js`, which calls in
+    // here. Authorization reuses `#verifyRpcRequest` unchanged — a socket route
+    // is gated by exactly the rules an RPC method is, so there is no second
+    // policy to keep in step.
+
+    /**
+     * Register `handler(ctx, channel)` as `/__socket/<kind>/<id>/<name>`.
+     *
+     * `policy` mirrors an RPC method policy: `auth` (`public`, `requireSession`),
+     * `capabilities` / `capabilitiesMode`, and `runtime` — `maxConcurrency` (open
+     * sockets, deployment-wide, divided by the worker count), `idleTimeoutMs`,
+     * `maxMessageBytes`, `maxLifetimeMs`, `handshakeMs`. There is no queue: a
+     * socket over capacity is refused, never parked.
+     *
+     * Re-registering a route (a reloaded element) closes the sockets still open
+     * on the previous handler with 1012 so their clients reconnect to the new one.
+     */
+    registerSocketRoute(name, handler, policy, owner) {
+        if (typeof name !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(name) || typeof handler !== "function" || !owner) {
+            this.routeLog.warn(`ignored invalid socket route registration ${JSON.stringify(name)}`);
+            return;
+        }
+        const key = `${owner.kind}/${owner.id}/${name}`;
+        const previous = this._socketRoutes.get(key);
+        if (previous) {
+            for (const channel of previous.channels) {
+                try { channel.close(1012, "SOCKET_ROUTE_RELOADED"); } catch (_) { /* already gone */ }
+            }
+        }
+        this._socketRoutes.set(key, {
+            key, name, handler, owner,
+            policy: policy && typeof policy === "object" ? policy : {},
+            channels: new Set(),
+            // deployment id -> sockets admitted (not yet open ones count too, or a
+            // handshake flood would sail past the cap). Per deployment because
+            // the limit is: one deployment's sockets must not use up another's.
+            active: new Map(),
+        });
+        this.routeLog.info(`registered socket route /__socket/${key}`);
+    }
+
+    /** The registered route, or `null`. Own-property lookup on a Map: no prototype walk. */
+    matchSocketRoute(kind, id, name) {
+        return this._socketRoutes.get(`${kind}/${id}/${name}`) || null;
+    }
+
+    /** A route answers only where its owning element is enabled (see `#itemDisabledIn`). */
+    socketRouteDisabledIn(core, entry) {
+        return this.#itemDisabledIn(core, entry.owner.kind, entry.owner.id);
+    }
+
+    /** The route's policy with defaults applied. Read per connection: a policy may use getters. */
+    socketPolicyOf(entry) {
+        const raw = entry.policy || {};
+        const runtime = raw.runtime || {};
+        const positive = (value, fallback) => (Number.isFinite(Number(value)) && Number(value) > 0 ? Number(value) : fallback);
+        return {
+            auth: raw.auth === false ? false : (raw.auth || {}),
+            capabilities: Array.isArray(raw.capabilities) ? raw.capabilities : null,
+            capabilitiesMode: raw.capabilitiesMode === "any" ? "any" : "all",
+            // Always bounded: an open socket holds a file descriptor and whatever
+            // upstream the handler opened for it.
+            maxConcurrency: perProcessBudget(positive(runtime.maxConcurrency, 64)),
+            idleTimeoutMs: positive(runtime.idleTimeoutMs, 120_000),
+            maxMessageBytes: Math.min(positive(runtime.maxMessageBytes, 1024 * 1024), ABSOLUTE_MAX_BODY_BYTES),
+            maxLifetimeMs: positive(runtime.maxLifetimeMs, 0),
+            handshakeMs: Math.min(positive(runtime.handshakeMs, 5000), 60_000),
+        };
+    }
+
+    /** Take a slot on the route, or answer `false` when it is at capacity. */
+    acquireSocketSlot(entry, policy, deploymentId = "base") {
+        const open = entry.active.get(deploymentId) || 0;
+        if (open >= policy.maxConcurrency) return false;
+        entry.active.set(deploymentId, open + 1);
+        return true;
+    }
+
+    releaseSocketSlot(entry, deploymentId = "base") {
+        const open = (entry.active.get(deploymentId) || 1) - 1;
+        if (open > 0) entry.active.set(deploymentId, open); else entry.active.delete(deploymentId);
+    }
+
+    /**
+     * Authorize an opened socket from its hello frame: session + CSRF, the
+     * route's verifier context, then its capabilities — `#verifyRpcRequest` and
+     * the capability gate, fed a request assembled from the upgrade headers and
+     * the credentials the hello carried (a browser cannot set headers on a
+     * WebSocket, which is the only reason they arrive in a frame).
+     *
+     * @returns {Promise<{ok: true, user: any, principal: string|null, principalKind: string|null}
+     *                   | {ok: false, status: number, code: string}>}
+     */
+    authorizeSocket(upgradeReq, hello, core, session, entry, policy) {
+        return runInDeployment(core?.DEPLOYMENT?.id, async () => {
+            const headers = upgradeHeadersWithHello(upgradeReq.headers, hello);
+            if (typeof hello.csrf === "string") headers["x-xopat-csrf"] = hello.csrf;
+            const req = { headers, method: "GET", url: upgradeReq.url, socket: upgradeReq.socket, user: null };
+            const res = captureResponse();
+            const meta = {
+                kind: entry.owner.kind, item: { id: entry.owner.id }, itemId: entry.owner.id,
+                method: `socket:${entry.name}`, contextId: hello.contextId,
+            };
+            const auth = await this.#verifyRpcRequest(req, res, core, session, policy, meta);
+            if (!auth.ok) {
+                let code = "RPC_AUTH_FAILED";
+                try { code = JSON.parse(res.body)?.code || code; } catch (_) { /* keep the default */ }
+                return { ok: false, status: res.statusCode || 401, code };
+            }
+            if (policy.capabilities && policy.capabilities.length) {
+                const verdict = roles.checkCapabilities({ user: auth.user }, policy.capabilities, policy.capabilitiesMode, core);
+                if (!verdict.ok) {
+                    this.rpcLog.warn(`${entry.key} socket refused: ${verdict.reason}`);
+                    return { ok: false, status: 403, code: "RPC_CAP_DENIED" };
+                }
+            }
+            return { ok: true, user: auth.user, principal: auth.principal, principalKind: auth.principalKind };
+        });
+    }
+
+    /**
+     * Run a route handler over an authorized channel. The handler's lifetime IS
+     * the socket's: when it returns the channel is closed 1000, when it throws
+     * 1011 (or `4000 + status` for an error declaring a 4xx) — a handler keeps a
+     * socket open by awaiting `channel.closed` or iterating `channel.messages()`.
+     * `ctx.signal` aborts when the socket closes, so upstream work stops with it.
+     */
+    async runSocketRoute({ entry, channel, core, session, auth, req, hello }) {
+        const controller = new AbortController();
+        channel.closed.then(() => controller.abort(new Error("Socket closed")));
+        entry.channels.add(channel);
+        const ctx = {
+            req,
+            core,
+            secure: core?.CORE?.server?.secure || {},
+            deployment: core?.DEPLOYMENT?.id || "base",
+            session,
+            user: auth.user,
+            principal: auth.principal,
+            principalKind: auth.principalKind,
+            // CLIENT-SUPPLIED, as on RPC: a claim, never an authorization fact.
+            contextId: hello.contextId,
+            kind: entry.owner.kind,
+            itemId: entry.owner.id,
+            method: `socket:${entry.name}`,
+            route: entry.name,
+            signal: controller.signal,
+            requestId: channel.id,
+        };
+        ctx.log = this.logging ? this.logging.forCtx(ctx) : this.logger;
+        try {
+            await runInDeployment(ctx.deployment, () => entry.handler(ctx, channel));
+            channel.close(1000, "");
+        } catch (error) {
+            // A handler interrupted by its own socket closing has nothing to report.
+            if (channel.state !== "closed") {
+                this.routeLog.error(`socket route ${entry.key} failed`, error);
+                const status = XopatServerRuntime.#clientErrorStatus(error);
+                const code = error && typeof error.code === "string" && /^[A-Z][A-Z0-9_]*$/.test(error.code)
+                    ? error.code : "SOCKET_ROUTE_ERROR";
+                channel.close(status === 500 ? 1011 : 4000 + status, code);
+            }
+        } finally {
+            entry.channels.delete(channel);
+        }
+    }
+
+    /** Close every open route socket (shutdown). Returns how many were open. */
+    closeSocketRoutes(code = 1001, reason = "SERVER_SHUTDOWN") {
+        let closed = 0;
+        for (const entry of this._socketRoutes.values()) {
+            for (const channel of [...entry.channels]) {
+                try { channel.close(code, reason); closed += 1; } catch (_) { /* already gone */ }
+            }
+        }
+        return closed;
     }
 
     scan() {
@@ -763,10 +977,36 @@ class XopatServerRuntime {
     };
   }
 
+  function getDefaultSocketClient() {
+    var app = global.APPLICATION_CONTEXT;
+    if (!app || !app.socketClient) {
+      throw new Error("APPLICATION_CONTEXT.socketClient is not available.");
+    }
+    return app.socketClient;
+  }
+
   function makeScope(kind, id, opts) {
     return new Proxy({}, {
       get: function(_, method) {
         if (typeof method !== "string") return undefined;
+
+        // Reserved sub-scope for socket routes (registerSocketRoute):
+        //   xserver.module[id].$socket.route(connectOptions) -> Promise<SocketChannel>
+        // Session, CSRF and credentials travel in the hello frame SocketClient
+        // sends; nothing is added to the URL here. See src/TRANSPORT.md.
+        if (method === "$socket") {
+          return new Proxy({}, {
+            get: function(_, route) {
+              if (typeof route !== "string") return undefined;
+              return function(connectOptions) {
+                var o = connectOptions || {};
+                var client = o.socketClient || (opts && opts.socketClient) || getDefaultSocketClient();
+                return client.connect(
+                  "/__socket/" + kind + "/" + encodeURIComponent(id) + "/" + encodeURIComponent(route), o);
+              };
+            }
+          });
+        }
 
         // Reserved sub-scope for streaming methods:
         //   xserver.module[id].$stream.method(payload, callOptions) -> {events, result, abort}
@@ -2172,6 +2412,7 @@ class XopatServerRuntime {
                     registerRpcAuthVerifier,
                     registerProxyAuthVerifier,
                     registerServerRoute: (prefix, handler) => this.registerServerRoute(prefix, handler, { kind, id }),
+                    registerSocketRoute: (name, handler, policy) => this.registerSocketRoute(name, handler, policy, { kind, id }),
                 });
                 try {
                     const mod = await this.#loadModuleFile(file);
@@ -2334,6 +2575,7 @@ module.exports = {
     // quietly becoming per-process again, and an abort that stops being
     // enforced — so they are worth pinning directly.
     perProcessBudget,
+    upgradeHeadersWithHello,
     settleWithinAbortGrace,
     DEPLOYMENT_PROCESS_COUNT,
     RPC_ABORT_GRACE_MS,

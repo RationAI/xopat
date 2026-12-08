@@ -33,6 +33,9 @@ const {
 } = require("./logging");
 
 const roles = require("./roles");
+const { ServerHttpClient, HTTPError } = require("./transport/http-client");
+const { ServerSocketClient, guardedWebSocketConstructor } = require("./transport/socket-client");
+const { transportCore } = require("./transport/core");
 const {
   currentDeployment, setDefaultDeployment, deploymentState, partitionStorage, partitionCache,
 } = require("./deployment-scope");
@@ -57,6 +60,7 @@ const {
     RpcAuthContextError,
     setSessionAllowedProxies,
     proxyAliasAllowedForSession,
+    checkProxyCredentialGate,
 } = require("./auth");
 
 /**
@@ -237,6 +241,41 @@ function snapshotCtx(kind, itemId, deploymentId) {
 function getStaticItemConfig(kind, id, deploymentId) {
   const ctx = snapshotCtx(kind, id, deploymentId ?? currentDeployment());
   return ctx ? getSecureItemConfig(ctx, id) : {};
+}
+
+/**
+ * A proxy alias as server code may use it: `XOPAT_SERVER.http({proxy})` /
+ * `.socket({proxy})`. Reads the RUNNING deployment's `secure.proxies`, and applies
+ * the same config-shape gate the browser-facing proxy does — an alias that
+ * attaches operator credentials while enforcing no authentication is refused here
+ * too, so a misconfiguration cannot be reached around through server code.
+ *
+ * The destination is still judged by the SSRF guard when the request is made: a
+ * private upstream needs the operator allowlist (`XOPAT_SSRF_ALLOWED_HOSTS` /
+ * `_CIDRS`), exactly as for any other server-side call.
+ */
+function resolveProxyAlias(alias) {
+  const secure = snapshotCtx(null, null, currentDeployment())?.secure || {};
+  const proxies = secure.proxies;
+  const config = proxies && Object.prototype.hasOwnProperty.call(proxies, alias) ? proxies[alias] : null;
+  if (!config || typeof config.baseUrl !== "string") {
+    throw new Error(`Proxy alias ${JSON.stringify(alias)} is not configured in this deployment.`);
+  }
+  const gate = checkProxyCredentialGate(alias, config, secure);
+  if (!gate.ok) throw new Error(gate.message);
+  return { baseUrl: config.baseUrl, headers: config.headers || {}, timeoutMs: Number(config.timeoutMs) || undefined };
+}
+
+/**
+ * The outbound transport factories (`src/TRANSPORT.md`). Built once: they hold
+ * no state, and `socket.webSocketConstructor` hangs off the factory itself.
+ */
+function createTransportFactories(logging) {
+  const deps = { resolveProxy: resolveProxyAlias, log: (channel) => logging.log(channel) };
+  const httpFactory = (options) => new ServerHttpClient(options, deps);
+  const socketFactory = (options) => new ServerSocketClient(options, deps);
+  socketFactory.webSocketConstructor = (options) => guardedWebSocketConstructor(options);
+  return { http: httpFactory, socket: socketFactory };
 }
 
 function getSecureValue(ctx, pathLike, fallback) {
@@ -463,6 +502,7 @@ function createServerHelpers(runtime) {
     baseConsole: console,
     getStorage: () => getServerStorage()?.storage || null,
   });
+  const transport = createTransportFactories(logging);
   return {
     getSecureRoot,
     isDevMode,
@@ -527,6 +567,16 @@ function createServerHelpers(runtime) {
     // or copy its `code`/`publicMessage` onto your own error — when you want the
     // RPC layer to tell the client WHY without naming the upstream in production.
     UpstreamRequestError,
+    // The transport clients — one vocabulary with the browser's HttpClient /
+    // SocketClient. `http(options)` is what new outbound HTTP should use
+    // (request / fetchRaw / stream, retries, `proxy` aliases; built on
+    // safeRequest). `socket(options).connect(path)` opens an SSRF-guarded
+    // WebSocket and returns a SocketChannel; `socket.webSocketConstructor()` is
+    // the guarded `WebSocket` class for SDKs that want a constructor. NEVER use
+    // Node's global `WebSocket` here — it cannot be guarded. See src/TRANSPORT.md.
+    ...transport,
+    HTTPError,
+    get SocketError() { return transportCore().SocketError; },
     // Server-side state. Two surfaces, picked by one question — can the value be
     // serialized? `cache` for promises / SDK clients / KeyObjects (in-process,
     // bounded, lost on restart by design); `storage` for anything that should be

@@ -1,6 +1,8 @@
 # web-tiff — vendored bundle
 
-**Version 0.1.0.**
+**Version 0.2.0.**
+
+Content: `f7cc9050cb03cd9d0ec1f876782bdb9a615a532f09bf4b16b1c20932e441226a`
 
 A TIFF / whole-slide decoder: libtiff compiled to WebAssembly. Decoding and HTTP
 range reads both happen in a worker, so a tile costs one `postMessage` hop.
@@ -11,7 +13,13 @@ to rewrite.
 
 Re-vendoring: the same version string is exported as `VERSION` from the bundle, so
 a consumer can check at runtime which copy it is actually running rather than
-diffing two megabytes of WebAssembly. Bump it whenever this folder changes.
+diffing two megabytes of WebAssembly. Bump it whenever this folder changes; the
+build refuses to rewrite this folder under the same version once its content hash
+(above) differs.
+
+To decide what a copy can do, probe the capability rather than comparing versions —
+`Array.isArray(file.levels[0]?.planes)` is true from 0.2.0, when plane stacks were
+added.
 
 ## Use
 

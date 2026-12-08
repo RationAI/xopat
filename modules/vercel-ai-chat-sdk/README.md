@@ -381,11 +381,49 @@ runVisionInference(ctx, {
   system, prompt,
   imageBase64,                // no data-URL prefix
   mediaType,                  // e.g. "image/png"
-}) // → { text }
+  maxOutputTokens,            // optional: clamps the server cap DOWN only
+  jsonMode,                   // optional: ask the provider for a bare JSON object
+  reasoningEffort,            // optional: honoured only if the operator allow-lists it
+  serviceTier,                // optional: OpenAI adapter only, allow-listed
+}) // → { text, finishReason, usage, reasoningChars, attempts, reasoningEffort, serviceTier }
 ```
 
 This is the seam the pathology-foundation `vercel`/analyze driver uses; combine it with a hidden
 provider to reuse any SDK-supported model for internal image→text without publishing it to chat.
+
+**`jsonMode`** goes through the AI SDK's structured-output path (`Output.json()`), which each
+provider maps to its native switch: `text.format` on the OpenAI Responses API (the default
+`createOpenAI()(id)` factory), `response_format` on Chat Completions and openai-compatible
+endpoints. It is best-effort: a provider that rejects it is retried once without it, and a reply
+that still does not parse (a fenced block, a truncated object) is returned as raw text — callers
+keep their salvage parser. Pinned by `test/unit/inference-call-options.test.mjs`.
+
+**Operator config** (`core.server.secure.modules["vercel-ai-chat-sdk"].inference`, server-only —
+never session config, AGENTS.md §7):
+
+```jsonc
+"inference": {
+  // RPC admission budget, deployment-wide; the runtime divides it by the worker count.
+  // Read per request for the request's deployment. A per-deployment override caps
+  // the method's in-flight count, which every deployment of the process shares.
+  "vision":        { "maxConcurrency": 4, "queueLimit": 16 },   // runVisionInference
+  "transcription": { "maxConcurrency": 4, "queueLimit": 16 },   // runTranscription
+  "realtime":      { "maxConcurrency": 4 },                     // open `transcribe-live` sockets (no queue)
+  // What a caller may request. Empty (default) = request fields ignored.
+  "allowedReasoningEfforts": ["low", "medium"],   // none | minimal | low | medium | high | xhigh
+  "defaultReasoningEffort": "low",                // applied when the request names none / a refused one
+  "allowedServiceTiers": ["priority"]             // auto | flex | priority | default (OpenAI adapter only)
+}
+```
+
+Defaults reproduce the previous behaviour exactly: 4 / 16, no reasoning effort sent, no tier
+sent. A reasoning model doing extraction (e.g. `gpt-oss-120b`) is the case for
+`defaultReasoningEffort: "low"`. A refused request value is logged on the `:vision` channel (at
+`debug`) and ignored, never an error. If the provider rejects the reasoning parameter itself
+(`defaultReasoningEffort` applies to every provider, and e.g. vLLM accepts only some efforts), the
+call is retried once without it and the result reports `reasoningEffort: null`. The OpenAI provider itself drops a tier the model does not support (with
+a warning). Client callers the user is waiting on should send the RPC with
+`{ priority: "interactive" }` (see `src/HTTP_CLIENT.md` → *Scheduling priority*), not `"normal"`.
 
 ## Transcription (server) — optional adapter capability
 
@@ -416,6 +454,36 @@ const createOpenAICompatibleTranscriptionModel = await XS.importServerExport(
   ctx, "module:vercel-ai-chat-sdk/server/openaiCompatibleTranscription.server.ts",
   "createOpenAICompatibleTranscriptionModel");
 ```
+
+### Live transcription preview (socket route `transcribe-live`)
+
+A second, **optional** adapter capability — `resolveStreamingTranscriptionModel` — returns a
+transcription model implementing `doStream` (raw PCM in, transcript parts out). It backs the
+socket route `/__socket/module/vercel-ai-chat-sdk/transcribe-live`
+(`server/realtime-transcription.ts`, registered in `register.server.ts`), which the
+`speech-to-text` module uses for its live preview (`modules/speech-to-text/README.md` → *Live
+preview*). It produces **provisional text only**: the transcript still comes from
+`runTranscription`.
+
+| Direction | Frame |
+|---|---|
+| client → | text `{type:"start", providerId?, model?, language?}` — once, first |
+| client → | binary PCM16 mono little-endian, 24 kHz |
+| client → | text `{type:"stop"}` |
+| → client | `{type:"ready", providerId, model}` |
+| → client | `{type:"delta" \| "partial" \| "final", text, id?}` |
+| → client | `{type:"error", code, message}`, then the socket closes |
+
+Session-gated like `runTranscription`; `inference.realtime.maxConcurrency` (default 4) caps open
+sockets deployment-wide. With no `providerId` the server picks the operator-registered provider
+whose adapter can stream. Error frames never carry upstream detail (it is logged on the
+`:realtime` channel). Of the shipped providers only `chat-openai` implements it
+(`gpt-realtime-whisper`); a deployment without one answers `LIVE_UNAVAILABLE` and the client
+simply shows no preview.
+
+An adapter whose model dials a WebSocket **must** build it over
+`XOPAT_SERVER.socket.webSocketConstructor()` — Node's global `WebSocket` cannot be SSRF-guarded
+(`src/TRANSPORT.md`).
 
 Client-facing RPCs (`server/inference.server.ts`):
 

@@ -4,6 +4,15 @@
     "description": "Microphone capture and speech transcription with pluggable drivers (remote self-hosted Whisper by default, in-browser WASM fallback).",
     "requires": [],
     "requiredConfig": [],
+    // Live transcription PREVIEW: provisional text while the user is still speaking, from a
+    // streaming recognizer reached through the chat module's `transcribe-live` socket route.
+    // Off by default — while enabled every dictation is transcribed twice (the preview stream
+    // AND the checked per-segment upload that produces the transcript), and both are billed.
+    // Deployment (ENV) only. `providerId` / `model` are optional: omitted, the server picks the
+    // operator-registered provider whose adapter can stream. See README.md ("Live preview").
+    "realtime": {
+        "enabled": false
+    },
     "io": {
         "capabilities": []
     }

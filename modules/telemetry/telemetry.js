@@ -326,7 +326,9 @@
                 const status = Core.statusClass(e.tileRequest?.status);
                 const reason = /timeout|timed out/i.test(message) ? "timeout"
                     : status !== "none" ? "http" : "error";
-                const final = e.maxReached === true;
+                // From `tries`, not `maxReached`: OSD's flag is off by one (UPSTREAM.md).
+                const retryMax = Number(e.eventSource?.tileRetryMax) || 0;
+                const final = Number.isFinite(e.tries) ? e.tries >= 1 + retryMax : e.maxReached === true;
                 const key = `${reason}|${status}|${final}`;
                 let handle = h.failed[key];
                 if (handle === undefined) {
