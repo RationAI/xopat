@@ -287,32 +287,31 @@ function readOverridesFrom(decoderOptions) {
  * Lanes for an `rgba8` read of a single-channel *data* file.
  *
  * Since web-tiff 0.2 `rgba8` fills lanes positionally, so a 16-bit grey, float or
- * 12-in-16 plane comes out red. The documented answer is
- * `format.image.rgbaChannels: [0, 0, 0]`, but the vendored build merges that
- * option and never writes it into the read request (see UPSTREAM.md,
- * *web-tiff — `rgbaChannels` never reaches the decoder*). Naming the channel
- * three times through `channels` gives the same picture today. 8-bit grey is
- * not affected: it resolves to `image` and keeps the grayscale path.
+ * 12-in-16 plane comes out red. `rgbaChannels: [0, 0, 0]` shows the one channel
+ * in all three colour lanes — grey, converted once per sample. 8-bit grey is not
+ * affected: it resolves to `image` and keeps the grayscale path.
  *
- * Only when the slide made no channel selection of its own.
+ * Per read rather than `format.image.rgbaChannels` at open, because whether the
+ * file is single-channel data is only known once its header is parsed. Only when
+ * the slide made no channel selection of its own.
  *
  * @param {object|undefined} descriptor the file's `descriptor`
  * @param {object|undefined} overrides the slide's per-read overrides
- * @return {{channels: number[]}|undefined}
+ * @return {{rgbaChannels: number[]}|undefined}
  */
 function greyLanesFor(descriptor, overrides) {
     if (overrides?.channels) return undefined;
     if (descriptor?.samplesPerPixel !== 1) return undefined;
     if (descriptor?.interpretationResolved !== "data") return undefined;
-    return { channels: [0, 0, 0] };
+    return { rgbaChannels: [0, 0, 0] };
 }
 
 /**
  * Build the xOpat tile-source class.
  *
  * @param {object} OpenSeadragon
- * @param {object} defaults options every instance starts from — notably the
- *      `pool` that routes reads through `HttpClient` (see `decode-pool.mjs`)
+ * @param {object} defaults `openTiff` options every instance starts from —
+ *      notably the `fetch` that routes every range request through `HttpClient`
  * @return {function} the tile-source constructor, also installed as
  *      `OpenSeadragon.WebTiffTileSource`
  */

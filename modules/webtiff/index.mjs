@@ -6,8 +6,8 @@
  * renderer shaders are already correct on TIFF data and this module ships none of
  * its own. What is left here:
  *
- *  - stand up the decode transport: workers for libtiff, `HttpClient` for bytes
- *    (`decode-pool.mjs`);
+ *  - configure the decode transport: the bundle's worker pool decodes, and every
+ *    byte is fetched on this thread through `HttpClient` (`openTiff`'s `fetch`);
  *  - install the tile source, which packs tiles the way the drawer wants them
  *    (`tile-source.mjs`);
  *  - register a `tiff` slide protocol so a `.tif`/`.tiff` background opens
@@ -24,14 +24,13 @@
  * @module webtiff
  */
 
-import { ProxyDecoderPool } from "./decode-pool.mjs";
 import { installWebTiffTileSource, decoderOptionsFrom } from "./tile-source.mjs";
 import { registerRawTiffConverters } from "./raw-tiff.mjs";
 import { describeTileSource, descriptorsDiffer } from "./tiff-metadata.mjs";
 import { buildAutoShaders, shadersAreAutoOwned, stripAutoDerived } from "./auto-config.mjs";
 import { measureChannelRanges } from "./tiff-statistics.mjs";
 import { isEvictableSource, IDLE_GRACE_MS } from "./source-cache.mjs";
-import { onDiagnostic } from "./dist/web-tiff.mjs";
+import { onDiagnostic, recycleIdleWorkers } from "./dist/web-tiff.mjs";
 
 const MODULE_ID = "webtiff";
 const meta = (key, fallback) => {
@@ -54,8 +53,7 @@ const logLatency = (_label, ms) => {
     if (stats.tiles % 25 === 0) {
         debug(`decoded ${stats.tiles} tiles`,
             `| avg ${(stats.decodeMs / stats.tiles).toFixed(1)}ms`,
-            `| max ${stats.maxMs.toFixed(1)}ms`,
-            `| ${pool.size} worker(s)`);
+            `| max ${stats.maxMs.toFixed(1)}ms`);
     }
 };
 
@@ -134,23 +132,44 @@ function reportDecoderWarning(warning) {
 onDiagnostic?.(reportDecoderWarning);
 
 /**
- * The decode transport. Workers are created on the first slide, not at load:
- * a deployment that never opens a TIFF pays nothing for having the module
- * installed.
+ * The decode transport, as `openTiff` options every open carries.
+ *
+ * The bundle's shared worker pool decodes; `fetch` makes the range requests run
+ * on this thread through `HttpClient` and pulls the bytes into the worker
+ * (web-tiff >= 0.2, *docs/remote.md*). The pool is created by the first open —
+ * a deployment that never opens a TIFF pays nothing — and that first open's
+ * `size`, `threads` and `cacheBudget` are the ones it keeps; every open passes
+ * the same values, so which open is first does not matter.
  */
-const pool = new ProxyDecoderPool({
+const transport = {
+    fetch: httpFetch,
     size: Number(meta("decodeWorkers", 0)) || undefined,
-    build: meta("threads", false) ? "mt" : "st",
+    threads: !!meta("threads", false),
     blockSize: Number(meta("blockSize", 0)) || undefined,
     cacheBytes: Number(meta("workerCacheBytes", 0)) || undefined,
     cacheBudget: Number(meta("cacheBudget", 0)) || 0,
-    workersPerFile: Number(meta("workersPerFile", 2)) || undefined,
-    recycleHeapBytes: Number(meta("recycleHeapBytes", 64 * 1024 * 1024)),
-    byteCacheBytes: Number(meta("byteCacheBytes", 16 * 1024 * 1024)),
-    debug,
-    fetch: httpFetch,
     onWarning: reportDecoderWarning,
-});
+};
+
+/**
+ * Give back the heap of workers left with no slide open.
+ *
+ * A WebAssembly heap never shrinks: closing a file frees space inside it, not
+ * the heap. Replacing the worker is the only way to return it. The bundle never
+ * touches a worker with a file open, so this is safe to call after any close.
+ */
+const recycleHeapBytes = Number(meta("recycleHeapBytes", 64 * 1024 * 1024));
+let recyclePending = false;
+function recycleIdleDecoders() {
+    if (recyclePending || !(recycleHeapBytes > 0)) return;
+    recyclePending = true;
+    queueMicrotask(() => {
+        recyclePending = false;
+        recycleIdleWorkers({ minHeapBytes: recycleHeapBytes })
+            .then(count => { if (count) debug(`recycled ${count} idle decode worker(s)`); })
+            .catch(e => debug("recycling idle decode workers failed:", e?.message || e));
+    });
+}
 
 /**
  * How the decoder should pack a tile. 8-bit packs when the file needs no more
@@ -160,24 +179,27 @@ const pool = new ProxyDecoderPool({
 const preferRGBA8 = meta("preferRGBA8", true) !== false;
 const forceRGBA16F = !!meta("forceRGBA16F", false);
 
-/** The same two flags in the decoder's own bitfield, for the buffer path. */
-const packFlags = (preferRGBA8 ? 1 : 0) | (forceRGBA16F ? 2 : 0);
-
 /**
- * The tile source, with the pool and the packing preferences baked in as
+ * The tile source, with the transport and the packing preferences baked in as
  * per-instance defaults.
  */
 const WebTiffTileSource = installWebTiffTileSource(OpenSeadragon, {
-    pool,
+    ...transport,
     logLatency: debugEnabled() ? logLatency : false,
     format: { gpu: { preferRGBA8, forceRGBA16F } },
 });
 
 // Tiles that are themselves TIFFs (WSI-Service `image_format=tiff`) are decoded
-// by the same pool. Not an ownership claim — a converter edge, so replacing the
+// by the same worker pool. Not an ownership claim — a converter edge, so replacing the
 // `geotiff` module does not leave those deployments with undrawable tiles.
 if (meta("decodeRawTiffTiles", true)) {
-    registerRawTiffConverters(OpenSeadragon, pool, { packFlags, padAlpha: 1 });
+    registerRawTiffConverters(OpenSeadragon, {
+        ...transport,
+        // Each tile is its own short-lived file: its layout notices would be
+        // keyed per tile and repeat for every tile of the slide.
+        onWarning: undefined,
+        format: { gpu: { preferRGBA8, forceRGBA16F, padAlpha: 1 } },
+    });
 }
 
 debug("decoder installed | converter present:", !!OpenSeadragon.converter);
@@ -438,6 +460,7 @@ function trimSources() {
         sources.delete(key);
         try {
             source.closeFile();
+            recycleIdleDecoders();
             debug("closed idle slide", key);
         } catch (e) {
             console.warn("[webtiff] closing an idle slide failed:", e?.message || e);
@@ -458,7 +481,7 @@ window.VIEWER_MANAGER?.broadcastHandler?.("close", () => trimSources());
 /**
  * Point a source at the client that owns its URL.
  *
- * The bytes route themselves (the pool's adapter matches the URL against the
+ * The bytes route themselves (the `HttpClient` adapter matches the URL against the
  * registry's clients), but everything *else* that talks to a slide — ICC
  * profiles, thumbnails, the z-plane prefetcher — reads `__xopatHttpClient` off
  * the source. A cached source must get it too: the layout probe builds the
@@ -678,7 +701,7 @@ if (meta("registerSlideProtocol", true) && window.SLIDE_PROTOCOLS) {
             id: PROTOCOL_ID,
             label: "TIFF / WSI (web-tiff)",
             // The tile source reads the file itself (range requests through the
-            // pool's `HttpClient` fetch), so the data id resolves to the file URL.
+            // `HttpClient` fetch), so the data id resolves to the file URL.
             createTileSource: (ctx) => sourceFor(
                 slideUrlFor(ctx.dataID, ctx.httpClient),
                 ctx.httpClient,

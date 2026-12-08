@@ -17,7 +17,7 @@ ships no shaders of its own.
 | piece | file |
 |---|---|
 | decoder (vendored libtiff/wasm build) | `dist/` — do not edit |
-| decode transport: workers + `HttpClient` bytes | `decode-pool.mjs`, `decode.proxy.worker.mjs` |
+| decode transport: bundle worker pool + `HttpClient` bytes | `index.mjs` (`transport`) |
 | tile source, packing per drawer | `tile-source.mjs` |
 | `rawTiff` converter edges (WSI-Service tiles) | `raw-tiff.mjs` |
 | `tiff` slide protocol, wiring, ownership | `index.mjs` |
@@ -26,66 +26,48 @@ ships no shaders of its own.
 | shader choice per background | `auto-config.mjs` |
 | ambient types (`TiffSampleEncoding`, …) | `webtiff.d.ts` |
 
-## The decode transport — why it is not the bundle's
+## The decode transport
 
-The vendored bundle ships a worker pool, and it is deliberately unused.
-
-That pool hands a worker a **URL** and lets the worker fetch it with the global
-`fetch`: no JWT, no CSRF, no proxy alias, no secureMode policy — a §0 rule-3
-violation on every deployment whose slides are not world-readable. Its only
-escape hatch, `openTiff(url, { fetch })`, disables the worker entirely and runs
-libtiff on the main thread, which is worse: one 512² 16-bit tile is tens of
-milliseconds of blocked UI, and a viewport is dozens of tiles.
-
-So the transport is split the way `geotiff` already split it — **HTTP on the main
-thread through `HttpClient`, decode in workers** — using `openTiff`'s documented
-`{ pool }` extension point:
+Decoding runs in the bundle's own worker pool; every byte is fetched **on the
+main thread through `HttpClient`** and pulled into the worker. That split is
+`openTiff`'s `fetch` option (web-tiff >= 0.2, `docs/remote.md` in the library):
 
 ```
- worker: "I need bytes 3145728..3211264 of source 4"
-   main: HttpClient.fetchRaw(...)  →  Range request, auth headers, proxy alias
+ worker: "I need bytes 3145728..3211264 of this file"
+   main: HttpClient adapter fetch  →  Range request, auth headers, proxy alias
    main: → transfer the bytes back
  worker: libtiff decodes, packs, transfers the tile out
 ```
 
-Two consequences worth knowing:
+A worker never fetches by itself — that would be a global `fetch` with no JWT,
+no CSRF, no proxy alias and no secureMode policy (§0 rule 3). Every open carries
+the same `transport` options (`index.mjs`), so whichever slide opens first
+creates the pool with the deployment's `decodeWorkers`, `threads` and
+`cacheBudget`. An aborted tile aborts its fetch; closing a slide aborts whatever
+it still has in flight.
 
-- **Byte answers are cached on the main thread** (`byteCacheBytes` per slide), so
-  the second worker that opens the same slide re-reads its header from memory
-  instead of the network.
-- **A slide is opened on at most `workersPerFile` workers** (default 2). It opens
-  on the worker holding the fewest slides and spreads to a second one only when a
-  tile read finds its worker busy. The bundle's pool pins a file to one worker,
-  which serializes a viewport's decode behind a single core; letting every worker
-  open every slide (as this pool used to) multiplied each slide's block cache by
-  the pool size.
+A slide stays on the one worker that opened it — the one holding the fewest
+slides — so its block cache is paid once. A viewport of one slide therefore
+decodes on one core.
 
 ### Memory
 
-What one open slide costs, roughly: `workersPerFile × workerCacheBytes` of decoder
-block cache (8 MB each by default, directory structure pinned on top) plus up to
-`byteCacheBytes` on the main thread. `cacheBudget` bounds all decoder caches
-together, split evenly between workers. Decoded tiles are a separate cost: they
-live in OpenSeadragon's tile cache, which is bounded by tile count, not bytes.
+What one open slide costs, roughly: `workerCacheBytes` of decoder block cache
+(8 MB by default, directory structure pinned on top). `cacheBudget` bounds all
+decoder caches together, split evenly between workers. Decoded tiles are a
+separate cost: they live in OpenSeadragon's tile cache, which is bounded by tile
+count, not bytes.
 
 WebAssembly memory only grows. Closing a slide frees space inside a worker's heap,
-not the heap, so a worker left with no slide open and a heap of at least
-`recycleHeapBytes` is replaced by a fresh one. A worker that crashes is replaced
-too, and its slides reopen on the next read. `pool.stats()` (`decode-pool.mjs`)
-reports each worker's files, cache and heap.
+not the heap, so after the module closes an idle slide it asks the bundle to
+replace every worker left with no slide open and a heap of at least
+`recycleHeapBytes` (`recycleIdleWorkers`). `workerStats()` from
+`dist/web-tiff.mjs` reports each worker's files, cache and heap.
 
 The fetch itself is `HttpClient.createAdapter()`: it routes each URL to the
-client owning it and falls back to plain `fetch` for a URL no protocol claims, so
-this module never has to know which deployment it runs in.
+client owning it, so this module never has to know which deployment it runs in.
 
 ### Upstream
-
-The clean fix is a host-served byte source in web-tiff's own worker protocol, so
-the library's pool — with its file affinity, `cacheBudget`, `workerStats()` and
-`recycleIdleWorkers()` — could be used as shipped (§8, *library fixes belong in
-the library*). Until then `decode-pool.mjs` + `decode.proxy.worker.mjs` are the
-adapter: both built on public API (`Decoder`, `toSource`), neither patching the
-bundle, and the pool ports those memory controls itself.
 
 Requests against the vendored bundle that are still open are written down in
 [`UPSTREAM.md`](../../UPSTREAM.md) at the repo root, not here. `dist/` carries
@@ -123,9 +105,9 @@ high-bit-depth slides they can no longer draw.
 
 `raw-tiff.mjs` provides `rawTiff → gpuTextureSet` and, for a drawer that cannot
 take packed textures, `rawTiff → context2d`; both decode through the same worker
-pool. The bytes are transferred into a worker, opened, read and closed there in
-one round trip — going through the range-reading path would make the worker pull
-back data the main thread already holds.
+pool. The bytes are transferred into a worker as a whole file (`openTiff(bytes)`),
+read at full resolution and closed — going through the range-reading path would
+make the worker pull back data the main thread already holds.
 
 These are converter edges, **not** an ownership claim: the slide, its shaders and
 its metadata still belong to the protocol that served it. Turn them off with
@@ -541,12 +523,10 @@ request, so a cross-origin store must both answer correctly and let the browser
 | `protocolBaseUrl` | `""` | prefix for data ids of that protocol, so sessions can use `"subdir/slide.tif"`; absolute ids are used as-is |
 | `autoWindow` | `"rescue"` | how a measured channel range may seed the shader window — see above |
 | `decodeWorkers` | `0` (auto) | decode workers; auto is half the cores, at most 4 |
-| `workersPerFile` | `2` | most workers one slide is opened on |
-| `workerCacheBytes` | `0` (8 MB) | decoder block cache per worker per slide |
+| `workerCacheBytes` | `0` (8 MB) | decoder block cache per slide |
 | `cacheBudget` | `0` (off) | decoder block cache of the whole pool, split between workers |
 | `recycleHeapBytes` | `67108864` | replace an idle worker whose heap reached this; `0` = never |
 | `blockSize` | `0` (64 KB) | range-request granularity |
-| `byteCacheBytes` | `16777216` | main-thread byte-range cache per open slide |
 | `maxOpenSlides` | `4` | *idle* slides whose decoder handles stay open — see *Slide handles are reused, and bounded* |
 | `preferRGBA8` | `true` | pack as 8-bit when the file needs no more |
 | `forceRGBA16F` | `false` | diagnostic: always pack half-float |
@@ -592,8 +572,8 @@ configures the deprecated `geotiff` module).
 
 - Complex and undefined `SampleFormat` values are refused by the decoder; the
   slide still opens, rendered as an ordinary image.
-- A `rawTiff` tile is a separate decoder open/read/close: the pool's byte cache
-  spans a *file*, not a tile stream, so a WSI-Service TIFF session pays more per
+- A `rawTiff` tile is a separate decoder open/read/close: the block cache spans
+  a *file*, not a tile stream, so a WSI-Service TIFF session pays more per
   tile than a native `tiff`-protocol slide. A persistent per-slide handle keyed by
   tile-source identity would fix it; not done yet.
 - The decoder emits `tiffEncoding_channel_0_of_0` ("no sample encoding … using an

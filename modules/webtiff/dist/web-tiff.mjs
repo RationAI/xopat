@@ -1,4 +1,4 @@
-class S {
+class E {
   /**
    * @param {object} init
    * @param {string} init.code stable identifier; the message may name an index,
@@ -12,8 +12,8 @@ class S {
    * @param {string|null} [init.label=null] a name for that file, for a host
    *   showing several slides at once
    */
-  constructor({ code: e, message: t, severity: r = "warn", file: s = null, label: i = null }) {
-    this.code = e, this.message = t, this.severity = r, this.file = s, this.label = i;
+  constructor({ code: e, message: t, severity: r = "warn", file: i = null, label: s = null }) {
+    this.code = e, this.message = t, this.severity = r, this.file = i, this.label = s;
   }
   toString() {
     return this.message;
@@ -28,76 +28,83 @@ class S {
     };
   }
 }
-function I(n, e, t = "warn", r = {}) {
-  return new S({ code: n, message: e, severity: t, ...r });
+function S(n, e, t = "warn", r = {}) {
+  return new E({ code: n, message: e, severity: t, ...r });
 }
-const O = /* @__PURE__ */ new Set(), Ie = /* @__PURE__ */ new Set(), ge = /* @__PURE__ */ new WeakMap(), pe = /* @__PURE__ */ new WeakMap();
-function we(n, e) {
+const j = /* @__PURE__ */ new Set(), ve = /* @__PURE__ */ new Set(), Se = /* @__PURE__ */ new WeakMap(), Ee = /* @__PURE__ */ new WeakMap();
+function Te(n, e) {
   let t = n.get(e);
   return t === void 0 && (t = /* @__PURE__ */ new Set(), n.set(e, t)), t;
 }
-function Be(n, e) {
+function De(n, e) {
   if (e) {
-    const t = we(ge, e);
+    const t = Te(Se, e);
     return t.add(n), () => t.delete(n);
   }
-  return O.add(n), () => O.delete(n);
+  return j.add(n), () => j.delete(n);
 }
-function z(n, e) {
+function V(n, e) {
   if (typeof e?.report == "function") {
-    e.report(n);
+    W((o) => e.report(o), n);
     return;
   }
-  const t = e ? we(pe, e) : Ie, r = e ? n.code : `${n.file ?? n.label ?? ""} ${n.code}`;
+  const t = e ? Te(Ee, e) : ve, r = e ? n.code : `${n.file ?? n.label ?? ""} ${n.code}`;
   if (t.has(r)) return;
   t.add(r);
-  const i = [...(e ? ge.get(e) : void 0) ?? [], ...O];
-  if (i.length === 0) {
+  const s = [...(e ? Se.get(e) : void 0) ?? [], ...j];
+  if (s.length === 0) {
     console[n.severity === "info" ? "info" : "warn"](n.message);
     return;
   }
-  for (const o of i) o(n);
+  for (const o of s) W(o, n);
 }
-function $e(n) {
-  n && pe.delete(n);
+function W(n, e) {
+  try {
+    n(e);
+  } catch (t) {
+    console.error("[web-tiff] an onWarning listener threw", t);
+  }
 }
-class b extends Error {
+function He(n) {
+  n && Ee.delete(n);
+}
+class _ extends Error {
   constructor(e, t) {
     super(e, t), this.name = "WebTiffError";
   }
 }
-class $ extends b {
-  constructor(e, { status: t = null, statusText: r = "", url: s = null, range: i = null, body: o = null, cause: a } = {}) {
-    super(e, a ? { cause: a } : void 0), this.name = "WebTiffHttpError", this.status = t, this.statusText = r, this.url = s, this.range = i, this.body = o;
+class F extends _ {
+  constructor(e, { status: t = null, statusText: r = "", url: i = null, range: s = null, body: o = null, cause: a } = {}) {
+    super(e, a ? { cause: a } : void 0), this.name = "WebTiffHttpError", this.status = t, this.statusText = r, this.url = i, this.range = s, this.body = o;
   }
 }
-class m extends b {
+class m extends _ {
   constructor(e, { code: t = null, cause: r } = {}) {
     super(e, r ? { cause: r } : void 0), this.name = "WebTiffDecodeError", this.code = t;
   }
 }
-class me extends b {
+class Pe extends _ {
   constructor(e, { code: t = null } = {}) {
     super(e), this.name = "WebTiffUnsupportedError", this.code = t;
   }
 }
-class Me extends b {
+class je extends _ {
   constructor(e = "aborted") {
     super(e), this.name = "AbortError";
   }
 }
-function We(n, e) {
+function Ze(n, e) {
   const t = e || `web-tiff status ${n}`;
   switch (n) {
     case -4:
-      return new me(t, { code: n });
+      return new Pe(t, { code: n });
     case -7:
-      return new Me(t);
+      return new je(t);
     default:
       return new m(t, { code: n });
   }
 }
-const K = 0, Y = 1, ye = 0, be = 1, v = 2, Fe = {
+const q = 0, ee = 1, ke = 0, Ie = 1, Z = 2, Ge = {
   0: Uint8Array,
   1: Uint16Array,
   2: Uint32Array,
@@ -108,17 +115,26 @@ const K = 0, Y = 1, ye = 0, be = 1, v = 2, Fe = {
   // half floats travel as raw bits
   7: Float32Array,
   8: Float64Array
-}, Re = 4294967295, x = 32, X = 32, J = 2, Z = 8, Q = 4096, Ue = 8 * 1024 * 1024, q = 16384;
-class Ne {
+}, Ve = 4294967295, v = 32, te = 32, ne = 2, re = 8, se = 4096, Ke = 8 * 1024 * 1024, ie = 16384, Xe = 256;
+class Ye {
   #e;
-  #t;
-  #n = /* @__PURE__ */ new Map();
+  #n;
+  #r = /* @__PURE__ */ new Map();
   /** Native handle -> the entry it belongs to, for attributing a drained record. */
-  #s = /* @__PURE__ */ new Map();
-  #i = /* @__PURE__ */ new Set();
-  #o = 1;
+  #t = /* @__PURE__ */ new Map();
+  #o = /* @__PURE__ */ new Set();
+  /**
+   * A successful open's own diagnostics, drained but not yet delivered.
+   *
+   * Nobody can be filtering on the new file's id before open() returns it, so
+   * handing these to the listeners then would give them only to other files'
+   * filters, which drop them. flushWarnings() releases them once the caller has
+   * subscribed -- the same contract the pool keeps.
+   */
+  #s = [];
+  #i = 1;
   /** Byte budget across every file open on this decoder; 0 for none. */
-  #r = 0;
+  #a = 0;
   /**
    * @param {object} wasm the instantiated module
    * @param {object} [options]
@@ -129,7 +145,7 @@ class Ne {
    *   it.
    */
   constructor(e, { cacheBudget: t = 0 } = {}) {
-    this.#e = e, this.#r = t > 0 ? t : 0, e._wt_init(0), this.#t = {
+    this.#e = e, this.#a = t > 0 ? t : 0, e._wt_init(0), this.#n = {
       req: e._wt_read_req_size(),
       header: e._wt_result_header_size(),
       band: e._wt_result_band_size(),
@@ -147,9 +163,9 @@ class Ne {
   stats() {
     const e = this.#e, t = [];
     let r = 0;
-    for (const [s, i] of this.#n) {
-      const o = typeof e._wt_cache_bytes == "function" ? e._wt_cache_bytes(i.handle) : 0;
-      r += o, t.push({ id: s, label: i.label, cacheBytes: o });
+    for (const [i, s] of this.#r) {
+      const o = typeof e._wt_cache_bytes == "function" ? e._wt_cache_bytes(s.handle) : 0;
+      r += o, t.push({ id: i, label: s.label, cacheBytes: o });
     }
     return { files: t, cacheBytes: r, heapBytes: e.HEAPU8.length };
   }
@@ -168,39 +184,39 @@ class Ne {
    */
   #l(e) {
     const t = this.#e;
-    if (typeof t._wt_cache_trim != "function" || (e.reading === 0 && t._wt_cache_trim(e.handle), !this.#r || typeof t._wt_cache_bytes != "function")) return;
+    if (typeof t._wt_cache_trim != "function" || (e.reading === 0 && t._wt_cache_trim(e.handle), !this.#a || typeof t._wt_cache_bytes != "function")) return;
     let r = 0;
-    for (const i of this.#n.values()) r += t._wt_cache_bytes(i.handle);
-    if (r <= this.#r) return;
-    const s = this.#r / Math.max(1, this.#n.size);
-    for (const i of this.#n.values())
-      i.reading === 0 && t._wt_cache_trim_to(i.handle, s);
+    for (const s of this.#r.values()) r += t._wt_cache_bytes(s.handle);
+    if (r <= this.#a) return;
+    const i = this.#a / Math.max(1, this.#r.size);
+    for (const s of this.#r.values())
+      s.reading === 0 && t._wt_cache_trim_to(s.handle, i);
   }
   /** Ranges the decoder is waiting on, already block-aligned and coalesced. */
-  #a(e) {
-    const t = this.#e, r = t._wt_wants_count(e), s = t._wt_wants_ptr(e), i = [];
+  #c(e) {
+    const t = this.#e, r = t._wt_wants_count(e), i = t._wt_wants_ptr(e), s = [];
     for (let o = 0; o < r; o++) {
-      const a = s + o * this.#t.range;
-      i.push({
+      const a = i + o * this.#n.range;
+      s.push({
         offset: t.HEAPF64[a / 8],
         length: t.HEAPU32[(a + 8) / 4]
       });
     }
-    return i;
+    return s;
   }
-  async #c(e, t, r) {
-    const s = this.#e;
-    for (const { offset: i, length: o } of this.#a(e)) {
-      const a = await t.read(i, o, r);
+  async #h(e, t, r) {
+    const i = this.#e;
+    for (const { offset: s, length: o } of this.#c(e)) {
+      const a = await t.read(s, o, r);
       if (!a.length) continue;
-      const l = s._wt_cache_reserve(e, i, a.length);
+      const l = i._wt_cache_reserve(e, s, a.length);
       if (l === 0) throw new m("out of memory reserving a block");
-      s.HEAPU8.set(a, l), s._wt_cache_commit(e, i, a.length);
+      i.HEAPU8.set(a, l), i._wt_cache_commit(e, s, a.length);
     }
   }
-  #f(e, t) {
+  #d(e, t) {
     const r = this.#e.UTF8ToString(this.#e._wt_last_error(e));
-    return We(t, r);
+    return Ze(t, r);
   }
   /**
    * A number that grows while an operation is getting somewhere, and stops when
@@ -216,14 +232,14 @@ class Ne {
    * library already ships into: with no counter to read, a round that ends
    * waiting on precisely the ranges it was already waiting on is the stalled one.
    */
-  #u(e) {
+  #p(e) {
     const t = this.#e;
     if (typeof t._wt_progress == "function")
       return () => t._wt_progress(e);
-    let r = 0, s = null;
+    let r = 0, i = null;
     return () => {
-      const i = this.#a(e).map((o) => `${o.offset}:${o.length}`).join(",");
-      return i !== s && (s = i, r++), r;
+      const s = this.#c(e).map((o) => `${o.offset}:${o.length}`).join(",");
+      return s !== i && (i = s, r++), r;
     };
   }
   /**
@@ -232,18 +248,18 @@ class Ne {
    * Returns a `step(progress)` to call once per round with the current progress
    * value; it throws when the operation has stopped resolving.
    */
-  #d(e) {
-    let t = -1, r = 0, s = 0;
-    return (i) => {
-      if (s++, i > t)
-        t = i, r = 0;
-      else if (++r > Z)
+  #f(e) {
+    let t = -1, r = 0, i = 0;
+    return (s) => {
+      if (i++, s > t)
+        t = s, r = 0;
+      else if (++r > re)
         throw new m(
-          `${e} stopped resolving: ${Z} fetches in a row advanced nothing, after ${s} fetches in total. The source is not returning the ranges being asked for.`
+          `${e} stopped resolving: ${re} fetches in a row advanced nothing, after ${i} fetches in total. The source is not returning the ranges being asked for.`
         );
-      if (s > Q)
+      if (i > se)
         throw new m(
-          `${e} did not resolve within ${Q} fetches, which is the runaway limit rather than a budget; the file is deeper than anything this library expects to see.`
+          `${e} did not resolve within ${se} fetches, which is the runaway limit rather than a budget; the file is deeper than anything this library expects to see.`
         );
     };
   }
@@ -255,46 +271,63 @@ class Ne {
    * @param {string|null} [options.label] a name for this file, carried on the
    *   diagnostics it raises
    */
-  async open(e, { blockSize: t = 65536, cacheBytes: r = Ue, signal: s, label: i = null } = {}) {
-    const o = this.#e, a = await e.getSize(), l = o._wt_file_create(a, t, r);
+  async open(e, { blockSize: t = 65536, cacheBytes: r = Ke, signal: i, label: s = null } = {}) {
+    const o = this.#e;
+    if (i?.aborted) throw new DOMException("aborted", "AbortError");
+    const a = await e.getSize(i), l = o._wt_file_create(a, t, r);
     if (l <= 0) throw new m(`cannot open: status ${l}`);
-    const c = this.#o++, h = { id: c, handle: l, source: e, label: i, reading: 0 };
-    this.#s.set(l, h);
+    const c = this.#i++, f = { id: c, handle: l, source: e, label: s, reading: 0 };
+    this.#t.set(l, f);
     try {
-      const u = this.#u(l), f = this.#d("the header");
-      let d = o._wt_open(l);
-      for (; d === Y; )
-        await this.#c(l, e, s), d = o._wt_open(l), f(u());
-      if (d !== K) throw this.#f(l, d);
+      const u = this.#p(l), h = this.#f("the header");
+      let p = o._wt_open(l);
+      for (; p === ee; )
+        await this.#h(l, e, i), p = o._wt_open(l), h(u());
+      if (p !== q) throw this.#d(l, p);
       const g = JSON.parse(o.UTF8ToString(o._wt_meta_json(l)));
-      if (g.abi !== J)
+      if (g.abi !== ne)
         throw new m(
-          `[web-tiff] this build speaks ABI ${J} but the WebAssembly module speaks ${g.abi}. The .mjs and the .wasm are versioned together; re-copy the whole folder rather than one file of it.`
+          `[web-tiff] this build speaks ABI ${ne} but the WebAssembly module speaks ${g.abi}. The .mjs and the .wasm are versioned together; re-copy the whole folder rather than one file of it.`
         );
-      return this.#n.set(c, h), this.#l(h), { id: c, meta: g };
+      return this.#r.set(c, f), this.#l(f), { id: c, meta: g };
     } catch (u) {
-      throw this.#p(), o._wt_file_close(l), this.#s.delete(l), u;
+      if (this.#m(), o._wt_file_close(l), this.#t.delete(l), u !== null && typeof u == "object" && !("fileId" in u))
+        try {
+          Object.defineProperty(u, "fileId", { value: c });
+        } catch {
+        }
+      throw u;
     } finally {
-      this.#p();
+      this.#m(this.#r.get(c) === f ? c : null);
     }
   }
+  /**
+   * Close a file. New reads on it fail at once; reads already in flight are
+   * aborted at their next round trip, and the native handle is released only
+   * once the last of them has unwound. Releasing it earlier would let the next
+   * open reuse the slot while a stale read still commits bytes into it and
+   * decodes from it.
+   */
   close(e) {
-    const t = this.#n.get(e);
-    t && (this.#e._wt_file_close(t.handle), this.#n.delete(e), this.#s.delete(t.handle));
+    const t = this.#r.get(e);
+    t && (this.#r.delete(e), this.#s = this.#s.filter((r) => r.file !== e), t.closed = !0, t.reading === 0 && this.#g(t));
   }
-  #h(e, t) {
-    const r = this.#e, s = r.HEAPU32, i = r.HEAP32, o = r.HEAPF32, a = e / 4;
-    r.HEAPU8.fill(0, e, e + this.#t.req), s[a + 0] = t.dir ?? 0, i[a + 1] = t.subifd ?? -1, s[a + 2] = t.sx0, s[a + 3] = t.sy0, s[a + 4] = t.sx1, s[a + 5] = t.sy1, s[a + 6] = t.outWidth ?? t.sx1 - t.sx0, s[a + 7] = t.outHeight ?? t.sy1 - t.sy0, s[a + 8] = t.resample ?? 0, s[a + 9] = t.interpretation ?? 0, s[a + 10] = t.packFlags ?? 0, s[a + 11] = t.output ?? ye, o[a + 12] = t.padAlpha ?? 1;
+  #g(e) {
+    this.#e._wt_file_close(e.handle), this.#t.delete(e.handle);
+  }
+  #u(e, t) {
+    const r = this.#e, i = r.HEAPU32, s = r.HEAP32, o = r.HEAPF32, a = e / 4;
+    r.HEAPU8.fill(0, e, e + this.#n.req), i[a + 0] = t.dir ?? 0, s[a + 1] = t.subifd ?? -1, i[a + 2] = t.sx0, i[a + 3] = t.sy0, i[a + 4] = t.sx1, i[a + 5] = t.sy1, i[a + 6] = t.outWidth ?? t.sx1 - t.sx0, i[a + 7] = t.outHeight ?? t.sy1 - t.sy0, i[a + 8] = t.resample ?? 0, i[a + 9] = t.interpretation ?? 0, i[a + 10] = t.packFlags ?? 0, i[a + 11] = t.output ?? ke, o[a + 12] = t.padAlpha ?? 1;
     const l = t.channels ?? [];
-    s[a + 13] = Math.min(l.length, x);
-    for (let p = 0; p < x; p++) i[a + 14 + p] = l[p] ?? -1;
-    const c = a + 14 + x;
-    for (let p = 0; p < 4; p++)
-      s[c + p] = t.rgbaChannels?.[p] ?? Re;
-    const h = t.planes ?? [], u = Math.min(h.length, X), f = c + 4, d = f + 1, g = d + X;
-    s[f] = u;
-    for (let p = 0; p < u; p++)
-      s[d + p] = h[p].dir ?? 0, i[g + p] = h[p].subifd ?? -1;
+    i[a + 13] = Math.min(l.length, v);
+    for (let d = 0; d < v; d++) s[a + 14 + d] = l[d] ?? -1;
+    const c = a + 14 + v;
+    for (let d = 0; d < 4; d++)
+      i[c + d] = t.rgbaChannels?.[d] ?? Ve;
+    const f = t.planes ?? [], u = Math.min(f.length, te), h = c + 4, p = h + 1, g = p + te;
+    i[h] = u;
+    for (let d = 0; d < u; d++)
+      i[p + d] = f[d].dir ?? 0, s[g + d] = f[d].subifd ?? -1;
   }
   /**
    * Copy bytes out of the WebAssembly heap into a transferable ArrayBuffer.
@@ -307,12 +340,12 @@ class Ne {
    * This copy is the one irreducible cost of the boundary: a view into the heap
    * cannot be transferred, and the heap itself must not be.
    */
-  #g(e, t) {
+  #w(e, t) {
     const r = new ArrayBuffer(t);
     return new Uint8Array(r).set(this.#e.HEAPU8.subarray(e, e + t)), r;
   }
-  #w(e) {
-    const t = this.#e, r = t.HEAPU32, s = t.HEAP32, i = t.HEAPF64, o = t._wt_result_header_ptr(e) / 4, a = {
+  #b(e) {
+    const t = this.#e, r = t.HEAPU32, i = t.HEAP32, s = t.HEAPF64, o = t._wt_result_header_ptr(e) / 4, a = {
       width: r[o + 0],
       height: r[o + 1],
       mode: r[o + 2] === 0 ? "image" : "data",
@@ -322,65 +355,67 @@ class Ne {
       packCount: r[o + 6],
       bandCount: r[o + 7],
       flags: r[o + 8]
-    }, l = [], c = t._wt_result_bands_ptr(e), h = [];
-    for (let d = 0; d < a.bandCount; d++) {
-      const g = (c + d * this.#t.band) / 4, p = r[g + 0], y = r[g + 1], w = r[g + 2], T = Fe[w] ?? Uint8Array, W = this.#g(p, y);
-      h.push({
-        data: new T(W),
+    }, l = [], c = t._wt_result_bands_ptr(e), f = [];
+    for (let p = 0; p < a.bandCount; p++) {
+      const g = (c + p * this.#n.band) / 4, d = r[g + 0], y = r[g + 1], w = r[g + 2], A = Ge[w] ?? Uint8Array, M = this.#w(d, y);
+      f.push({
+        data: new A(M),
         sampleType: w,
         flags: r[g + 3],
-        channel: s[g + 4]
-      }), l.push(W);
+        channel: i[g + 4]
+      }), l.push(M);
     }
-    const u = t._wt_result_packs_ptr(e), f = [];
-    for (let d = 0; d < a.packCount; d++) {
-      const g = u + d * this.#t.pack, p = g / 4, y = r[p + 0] === 0 ? "RGBA8" : "RGBA16F", w = r[p + 1], T = r[p + 2], W = y === "RGBA8" ? Uint8Array : Uint16Array, H = this.#g(w, T), j = [];
-      for (let A = 0; A < 4; A++) j.push(s[p + 4 + A]);
-      const G = [], V = [];
-      for (let A = 0; A < 4; A++)
-        G.push(i[(g + 32) / 8 + A]), V.push(i[(g + 64) / 8 + A]);
-      f.push({
+    const u = t._wt_result_packs_ptr(e), h = [];
+    for (let p = 0; p < a.packCount; p++) {
+      const g = u + p * this.#n.pack, d = g / 4, y = r[d + 0] === 0 ? "RGBA8" : "RGBA16F", w = r[d + 1], A = r[d + 2], M = y === "RGBA8" ? Uint8Array : Uint16Array, L = this.#w(w, A), Y = [];
+      for (let P = 0; P < 4; P++) Y.push(i[d + 4 + P]);
+      const J = [], Q = [];
+      for (let P = 0; P < 4; P++)
+        J.push(s[(g + 32) / 8 + P]), Q.push(s[(g + 64) / 8 + P]);
+      h.push({
         format: y,
-        data: new W(H),
-        channels: j,
-        normalized: r[p + 3] === 1,
-        scale: G,
-        offset: V
-      }), l.push(H);
+        data: new M(L),
+        channels: Y,
+        normalized: r[d + 3] === 1,
+        scale: J,
+        offset: Q
+      }), l.push(L);
     }
-    return { header: a, bands: h, packs: f, transfer: l };
+    return { header: a, bands: f, packs: h, transfer: l };
   }
   /** Read a window. Fetches whatever the decode needs first. */
   async read(e, t, { signal: r } = {}) {
-    const s = this.#n.get(e);
-    if (!s) throw new m(`unknown file ${e}`);
-    s.reading++;
+    const i = this.#r.get(e);
+    if (!i) throw new m(`unknown file ${e}`);
+    i.reading++;
     try {
-      return await this.#m(s, t, r);
+      return await this.#_(i, t, r);
     } finally {
-      s.reading--, this.#n.get(e) === s && this.#l(s);
+      i.reading--, i.closed ? i.reading === 0 && this.#g(i) : this.#l(i);
     }
   }
-  async #m(e, t, r) {
-    const s = this.#e, i = s._malloc(this.#t.req), o = s._malloc(4);
+  async #_(e, t, r) {
+    const i = this.#e, s = i._malloc(this.#n.req), o = i._malloc(4);
     try {
-      const a = this.#u(e.handle), l = this.#d("the tile");
+      const a = this.#p(e.handle), l = this.#f("the tile");
       for (; ; ) {
         if (r?.aborted) throw new DOMException("aborted", "AbortError");
-        this.#h(i, t), s._wt_plan_region(e.handle, i, 0), await this.#c(e.handle, e.source, r), this.#h(i, t);
-        const h = s._wt_read(e.handle, i, o);
-        if (h === K) break;
-        if (h !== Y) throw this.#f(e.handle, h);
+        if (e.closed) throw new DOMException("file closed", "AbortError");
+        if (this.#u(s, t), i._wt_plan_region(e.handle, s, 0), await this.#h(e.handle, e.source, r), e.closed) throw new DOMException("file closed", "AbortError");
+        this.#u(s, t);
+        const f = i._wt_read(e.handle, s, o);
+        if (f === q) break;
+        if (f !== ee) throw this.#d(e.handle, f);
         l(a());
       }
-      const c = s.HEAPU32[o / 4];
+      const c = i.HEAPU32[o / 4];
       try {
-        return this.#w(c);
+        return this.#b(c);
       } finally {
-        s._wt_result_free(c);
+        i._wt_result_free(c);
       }
     } finally {
-      s._free(i), s._free(o), this.#p();
+      i._free(s), i._free(o), this.#m();
     }
   }
   /**
@@ -393,7 +428,7 @@ class Ne {
    * @returns {() => void}
    */
   onWarning(e) {
-    return this.#i.add(e), () => this.#i.delete(e);
+    return this.#o.add(e), () => this.#o.delete(e);
   }
   /**
    * Deliver whatever is waiting.
@@ -404,7 +439,10 @@ class Ne {
    * found.
    */
   flushWarnings() {
-    this.#p();
+    this.#m();
+    const e = this.#s;
+    this.#s = [];
+    for (const t of e) this.#y(t);
   }
   /**
    * Drain and dispatch.
@@ -419,16 +457,19 @@ class Ne {
    * -- the ring holds 32, closing a file forgets its own, and an overflow is
    * reported rather than silent.
    */
-  #p() {
-    if (this.#i.size === 0) return;
-    let e;
+  #m(e = null) {
+    if (this.#o.size === 0) return;
+    let t;
     try {
-      e = this.drainWarnings();
+      t = this.drainWarnings();
     } catch {
       return;
     }
-    for (const t of e)
-      for (const r of this.#i) r(t);
+    for (const r of t)
+      e !== null && r.file === e ? this.#s.length < Xe && this.#s.push(r) : this.#y(r);
+  }
+  #y(e) {
+    for (const t of this.#o) W(t, e);
   }
   /**
    * Diagnostics accumulated since the last drain, deduplicated by (file, code).
@@ -440,17 +481,17 @@ class Ne {
    * @returns {Diagnostic[]}
    */
   drainWarnings() {
-    const e = this.#e, t = e._malloc(q);
+    const e = this.#e, t = e._malloc(ie);
     try {
-      return e._wt_drain_warnings(t, q) <= 0 ? [] : JSON.parse(e.UTF8ToString(t)).map((i) => {
-        const o = i.file ? this.#s.get(i.file) : void 0;
-        return new S({
-          code: i.code,
-          message: i.message,
+      return e._wt_drain_warnings(t, ie) <= 0 ? [] : JSON.parse(e.UTF8ToString(t)).map((s) => {
+        const o = s.file ? this.#t.get(s.file) : void 0;
+        return new E({
+          code: s.code,
+          message: s.message,
           // Defaulted rather than required: new JavaScript over an old .wasm is
           // a combination this library already ships into, and a diagnostic that
           // arrives without a severity is still worth showing.
-          severity: i.severity ?? "warn",
+          severity: s.severity ?? "warn",
           file: o?.id ?? null,
           label: o?.label ?? null
         });
@@ -460,53 +501,108 @@ class Ne {
     }
   }
 }
-function _e(n, e) {
+function K(n, e) {
   const t = new RegExp(`<(?:\\w+:)?${e}\\b([^>]*)>`, "g"), r = [];
-  for (const s of n.matchAll(t)) r.push(s[1]);
+  for (const i of n.matchAll(t)) r.push(i[1]);
   return r;
 }
-function M(n, e) {
+function B(n, e) {
   const t = new RegExp(`\\b${e}\\s*=\\s*("([^"]*)"|'([^']*)')`).exec(n);
   return t ? t[2] !== void 0 ? t[2] : t[3] : null;
 }
-function xe(n) {
+function Je(n) {
   if (n == null || n === "") return null;
   const e = Number(n);
   return Number.isFinite(e) ? `#${(e >>> 0 >>> 8 & 16777215).toString(16).padStart(6, "0")}` : null;
 }
-function Ce(n) {
-  const e = _e(n, "TiffData"), t = /* @__PURE__ */ new Map();
-  for (const r of e) {
-    const s = M(r, "IFD"), i = M(r, "FirstC");
-    s === null || i === null || t.set(Number(s), Number(i));
-  }
-  return t.size ? t : null;
+function I(n, e, t) {
+  const r = Number(B(n, e));
+  return Number.isInteger(r) && r >= 0 ? r : t;
 }
-function Ae(n) {
+function Me(n) {
+  const e = K(n, "Pixels")[0];
+  if (e === void 0) return null;
+  const t = (B(e, "DimensionOrder") ?? "").toUpperCase(), r = /^XY[CZT]{3}$/.test(t) && new Set(t.slice(2)).size === 3 ? t.slice(2) : "CZT";
+  return {
+    sizeC: Math.max(1, I(e, "SizeC", 1)),
+    sizeZ: Math.max(1, I(e, "SizeZ", 1)),
+    sizeT: Math.max(1, I(e, "SizeT", 1)),
+    order: r
+  };
+}
+function $e(n, e) {
+  if (n >= e.sizeC * e.sizeZ * e.sizeT) return null;
+  const t = { c: 0, z: 0, t: 0 };
+  let r = n;
+  for (const i of e.order) {
+    const s = i.toLowerCase(), o = e[`size${i}`];
+    t[s] = r % o, r = Math.floor(r / o);
+  }
+  return t;
+}
+function Qe(n, e) {
+  let t = 0;
+  for (const r of [...e.order].reverse())
+    t = t * e[`size${r}`] + n[r.toLowerCase()];
+  return t;
+}
+function qe(n, e) {
+  const t = /* @__PURE__ */ new Map();
+  for (const r of K(n, "TiffData")) {
+    const i = B(r, "IFD");
+    if (i === null) continue;
+    const s = Qe(
+      {
+        c: I(r, "FirstC", 0),
+        z: I(r, "FirstZ", 0),
+        t: I(r, "FirstT", 0)
+      },
+      e
+    ), o = Math.max(1, I(r, "PlaneCount", 1));
+    for (let a = 0; a < o; a++) {
+      const l = $e(s + a, e);
+      l && t.set(Number(i) + a, l);
+    }
+  }
+  return t;
+}
+function Be(n) {
   if (typeof n != "string" || !/<(?:\w+:)?OME\b/.test(n)) return null;
   const e = /<(?:\w+:)?Image\b[\s\S]*?(?=<(?:\w+:)?Image\b|$)/.exec(
     n
-  ), t = e ? e[0] : n, r = _e(t, "Channel").map((s) => ({
-    name: M(s, "Name"),
-    color: xe(M(s, "Color")),
-    samplesPerPixel: Number(M(s, "SamplesPerPixel") ?? 1) || 1
+  );
+  return e ? e[0] : n;
+}
+function Ue(n) {
+  const e = Be(n);
+  if (e === null) return null;
+  const t = K(e, "Channel").map((r) => ({
+    name: B(r, "Name"),
+    color: Je(B(r, "Color")),
+    samplesPerPixel: Number(B(r, "SamplesPerPixel") ?? 1) || 1
   }));
-  return r.length ? { scope: t, channels: r } : null;
+  return t.length ? { scope: e, channels: t } : null;
 }
-function Tt(n) {
-  return Ae(n)?.channels ?? null;
+function jt(n) {
+  return Ue(n)?.channels ?? null;
 }
-function Le(n, e) {
-  const t = Ae(n);
+function Ce(n) {
+  const e = Be(n);
+  return e === null ? null : Me(e);
+}
+function et(n, e) {
+  const t = Ue(n);
   if (!t) return null;
-  const r = t.channels, s = Ce(t.scope), i = [];
-  return e.forEach((o, a) => {
-    const l = s?.get(o.index) ?? a, c = r[l] ?? null, h = o.samplesPerPixel || 1;
-    for (let u = 0; u < h; u++)
-      i.push(c ? { name: c.name, color: c.color } : null);
-  }), i;
+  const r = t.channels, i = Me(t.scope) ?? { sizeC: 1, sizeZ: 1, sizeT: 1, order: "CZT" }, s = qe(t.scope, i), o = [];
+  return e.forEach((a, l) => {
+    const c = s.get(a.index) ?? $e(a.index ?? l, i), f = c ? r[c.c] ?? null : null, u = a.samplesPerPixel || 1;
+    for (let h = 0; h < u; h++)
+      o.push(
+        c ? { name: f?.name ?? null, color: f?.color ?? null, omePlane: c } : null
+      );
+  }), o;
 }
-const F = {
+const R = {
   interpretation: "auto",
   channels: null,
   gpu: {
@@ -526,14 +622,14 @@ const F = {
       planeIndex: void 0
     }
   }
-}, ee = 32, te = { r: 0, g: 1, b: 2, a: 3, x: -1 }, ne = 4;
-function D(n, e) {
+}, oe = 32, ae = { r: 0, g: 1, b: 2, a: 3, x: -1 }, le = 4;
+function G(n, e) {
   if (n == null) return null;
   if (typeof n == "string") {
     const t = n.trim().toLowerCase();
     if (t === "all")
-      return z(
-        new S({
+      return V(
+        new E({
           code: "channels_all",
           message: '[web-tiff] format.channels: "all" is accepted as an alias for null (every channel). Prefer null, or omit the option.',
           severity: "info",
@@ -542,62 +638,81 @@ function D(n, e) {
         }),
         e
       ), null;
-    if (t.length === 0 || t.length > ne)
-      throw new b(
-        `[web-tiff] format.channels: a swizzle names 1 to ${ne} lanes; got ${JSON.stringify(n)}. Use an array to name more.`
+    if (t.length === 0 || t.length > le)
+      throw new _(
+        `[web-tiff] format.channels: a swizzle names 1 to ${le} lanes; got ${JSON.stringify(n)}. Use an array to name more.`
       );
     const r = [];
-    for (const s of t) {
-      if (!(s in te))
-        throw new b(
+    for (const i of t) {
+      if (!(i in ae))
+        throw new _(
           `[web-tiff] format.channels: ${JSON.stringify(n)} is not a channel swizzle. Letters are r g b a x (0 1 2 3 padding), or use "all", null, or an array of indices.`
         );
-      r.push(te[s]);
+      r.push(ae[i]);
     }
     return r;
   }
   if (!Array.isArray(n))
-    throw new b(
+    throw new _(
       `[web-tiff] format.channels must be an array of indices, a swizzle string, "all", or null; got ${typeof n}.`
     );
   if (n.length === 0) return null;
-  if (n.length > ee)
-    throw new b(
-      `[web-tiff] format.channels names ${n.length} channels; at most ${ee} can be read in one request.`
+  if (n.length > oe)
+    throw new _(
+      `[web-tiff] format.channels names ${n.length} channels; at most ${oe} can be read in one request.`
     );
   for (let t = 0; t < n.length; t++) {
     const r = n[t];
     if (!Number.isInteger(r) || r < -1)
-      throw new b(
+      throw new _(
         `[web-tiff] format.channels[${t}] must be a channel index, or -1 for a padding lane; got ${JSON.stringify(r)}.`
       );
   }
   return n;
 }
-const Oe = 1;
-function ve(n) {
+function Oe(n) {
+  if (n == null) return null;
+  if (!Array.isArray(n) || n.length < 1 || n.length > 4)
+    throw new _(
+      `[web-tiff] rgbaChannels must be an array of 1 to 4 channel indices, one per RGBA lane, or null; got ${JSON.stringify(n)}.`
+    );
+  for (let e = 0; e < n.length; e++) {
+    const t = n[e];
+    if (!Number.isInteger(t) || t < 0 || t >= 4294967295)
+      throw new _(
+        `[web-tiff] rgbaChannels[${e}] must be a non-negative channel index; got ${JSON.stringify(t)}.`
+      );
+  }
+  return n;
+}
+const tt = /* @__PURE__ */ new Set([2, 5, 6, 8]);
+function nt(n) {
+  return n.hasColorMap || n.photometricInterpretation === 3 || n.bitsPerSample === 1 ? !0 : (n.samplesPerPixel ?? 1) >= 3 && tt.has(n.photometricInterpretation);
+}
+const rt = 1;
+function st(n) {
   const t = ((n?.imageDescription ?? "").split(`
 `)[1] ?? "").toLowerCase();
   return t.includes("macro") || t.includes("label");
 }
-function re(n, e, t) {
+function ce(n, e, t) {
   return {
     min: n / (e + t),
     max: e - t > 0 ? n / (e - t) : 1 / 0
   };
 }
-function De(n, e, t, r, s = Oe) {
-  const i = re(n, t, s), o = re(e, r, s);
-  return i.min <= o.max && o.min <= i.max;
+function it(n, e, t, r, i = rt) {
+  const s = ce(n, t, i), o = ce(e, r, i);
+  return s.min <= o.max && o.min <= s.max;
 }
-function se(n) {
+function fe(n) {
   if (n.length < 2) return !1;
   for (let r = 1; r < n.length; r++)
     if (n[r].width >= n[r - 1].width || n[r].height >= n[r - 1].height) return !1;
   const { width: e, height: t } = n[0];
-  return n.every((r, s) => s === 0 || De(e, t, r.width, r.height));
+  return n.every((r, i) => i === 0 || it(e, t, r.width, r.height));
 }
-function U(n) {
+function N(n) {
   const e = n.height ? n.width / n.height : 0;
   return [
     n.width,
@@ -610,21 +725,21 @@ function U(n) {
     n.sampleFormat ?? 0
   ].join("|");
 }
-function ze(n, e) {
+function ot(n, e) {
   return e.width - n.width;
 }
-function ie(n) {
+function he(n) {
   const e = /* @__PURE__ */ new Set();
-  return [...n].sort(ze).filter((t) => {
+  return [...n].sort(ot).filter((t) => {
     const r = `${t.width}x${t.height}`;
     return e.has(r) ? !1 : (e.add(r), !0);
   });
 }
-const R = 32;
-function He(n, e = {}) {
-  const t = e.pyramid ?? "auto", r = e.planeIndex, s = [];
-  if (e.prefer !== void 0 && s.push(
-    I(
+const D = 32;
+function at(n, e = {}) {
+  const t = e.pyramid ?? "auto", r = e.planeIndex, i = [];
+  if (e.prefer !== void 0 && i.push(
+    S(
       "layout_prefer_removed",
       "layout.prefer was removed: a pyramid and a plane stack are no longer alternatives, so every same-size plane is read as a channel and the pyramid is kept. Use layout.planeIndex to pin a single plane."
     )
@@ -635,53 +750,59 @@ function He(n, e = {}) {
       pinned: !1,
       chosenPlane: null,
       ifdLevels: [],
-      warnings: s
+      warnings: i
     };
-  const i = /* @__PURE__ */ new Map();
+  const s = /* @__PURE__ */ new Map();
   for (const w of n) {
-    const T = U(w);
-    i.has(T) || i.set(T, []), i.get(T).push(w);
+    const A = N(w);
+    s.has(A) || s.set(A, []), s.get(A).push(w);
   }
-  const o = ie(n), a = n.filter((w) => !ve(w)), l = ie(a);
+  const o = he(n), a = n.filter((w) => !st(w)), l = he(a);
   let c = o;
-  l.length !== o.length && se(l) && (c = l);
-  const h = se(c), u = c[0] ?? o[0];
-  let f = i.get(U(u)) ?? [u];
-  const d = n.some((w) => (w.subIFDs?.length ?? 0) > 0);
+  l.length !== o.length && fe(l) && (c = l);
+  const f = fe(c), u = c[0] ?? o[0];
+  let h = s.get(N(u)) ?? [u];
+  const p = n.some((w) => (w.subIFDs?.length ?? 0) > 0);
   let g;
-  t === "ifd" ? g = h ? "ifd" : "single" : t === "subifd" ? (g = d ? "subifd" : "single", d || s.push(
-    I("layout_subifd_none", "subifd requested but the file declares none")
-  )) : g = h ? "ifd" : d ? "subifd" : "single";
-  const p = r != null;
+  t === "ifd" ? g = f ? "ifd" : "single" : t === "subifd" ? (g = p ? "subifd" : "single", p || i.push(
+    S("layout_subifd_none", "subifd requested but the file declares none")
+  )) : g = f ? "ifd" : p ? "subifd" : "single";
+  const d = r != null;
   let y = 0;
-  return p ? (y = Math.min(Math.max(r, 0), f.length - 1), f.length > 1 && s.push(
-    I(
+  return d ? (y = Math.min(Math.max(r, 0), h.length - 1), h.length > 1 && i.push(
+    S(
       "layout_plane_pinned",
-      `layout.planeIndex pinned plane ${y} of ${f.length}; the other planes are not read. Leave it unset to read them as channels.`,
+      `layout.planeIndex pinned plane ${y} of ${h.length}; the other planes are not read. Leave it unset to read them as channels.`,
       "info"
     )
-  ), f = [f[y]]) : f.length > R && (s.push(
-    I(
-      "layout_plane_cap",
-      `the file has ${f.length} same-size directories; only the first ${R} can be read as one stack and the rest are dropped.`
+  ), h = [h[y]]) : h.length > 1 && e.stack === !1 ? h = [h[0]] : h.length > 1 && e.stack !== !0 && nt(h[0]) && (Ce(n[0]?.imageDescription)?.sizeC ?? 1) <= 1 ? (i.push(
+    S(
+      "layout_pages_not_stacked",
+      `${h.length} same-size pages are pictures in their own right (palette, bilevel or colour), so only the first is read. Set layout.stack to true to read them all as channels, or layout.planeIndex to pick another page.`,
+      "info"
     )
-  ), f = f.slice(0, R)), {
+  ), h = [h[0]]) : h.length > D && (i.push(
+    S(
+      "layout_plane_cap",
+      `the file has ${h.length} same-size directories; only the first ${D} can be read as one stack and the rest are dropped.`
+    )
+  ), h = h.slice(0, D)), {
     strategy: g,
-    planes: f,
-    pinned: p,
+    planes: h,
+    pinned: d,
     // Which plane was pinned, kept because an IFD pyramid OF planes has a group
     // at every level and the same plane has to be chosen from each of them. 0
     // when nothing was pinned, where it is unused.
     planeIndex: y,
     // The plane whose SubIFDs and tags describe the level set. Plane 0 of the
     // stack, not a substitute for it.
-    chosenPlane: f[0],
+    chosenPlane: h[0],
     ifdLevels: c,
-    warnings: s
+    warnings: i
   };
 }
-function je(n, e) {
-  const t = [...e.warnings], r = e.planes.length > 1, s = (a, l) => ({
+function lt(n, e) {
+  const t = [...e.warnings], r = e.planes.length > 1, i = (a, l) => ({
     width: a.width,
     height: a.height,
     tileWidth: a.tileWidth || 256,
@@ -696,130 +817,149 @@ function je(n, e) {
     scaleFactor: 1,
     directory: a
   });
-  let i;
+  let s;
   if (e.strategy === "ifd") {
     const a = /* @__PURE__ */ new Map();
-    for (const l of n) {
-      const c = U(l);
-      a.has(c) || a.set(c, []), a.get(c).push(l);
+    for (const f of n) {
+      const u = N(f);
+      a.has(u) || a.set(u, []), a.get(u).push(f);
     }
-    i = e.ifdLevels.map((l) => {
-      const c = a.get(U(l)) ?? [l], h = e.pinned ? [c[Math.min(e.planeIndex, c.length - 1)]] : c.slice(0, R);
-      return s(h[0], h.map((u) => ({ dir: u.index, subifd: -1 })));
-    });
+    const l = e.planes.length;
+    let c = 0;
+    s = e.ifdLevels.flatMap((f) => {
+      const u = a.get(N(f)) ?? [f];
+      if (!e.pinned && u.length < l)
+        return c++, [];
+      const h = e.pinned ? [u[Math.min(e.planeIndex, u.length - 1)]] : u.slice(0, l);
+      return [i(h[0], h.map((p) => ({ dir: p.index, subifd: -1 })))];
+    }), c > 0 && t.push(
+      S(
+        "layout_level_plane_mismatch",
+        `${c} pyramid level(s) were dropped: they have fewer same-size directories than the ${l} plane(s) of the full-size level.`
+      )
+    );
   } else if (e.strategy === "subifd") {
     const a = e.chosenPlane, l = a.subIFDLevels ?? [];
     l.length || t.push(
-      I(
+      S(
         "subifd_levels_unreadable",
         "the file declares SubIFDs but none could be read; using the full-size directory only"
       )
     );
-    const c = (u) => e.planes.map((f) => {
-      const d = (f.subIFDLevels ?? [])[u];
-      return !d || d.width !== l[u].width ? null : { dir: f.index, subifd: u };
+    const c = (u) => e.planes.map((h) => {
+      const p = (h.subIFDLevels ?? [])[u];
+      return !p || p.width !== l[u].width ? null : { dir: h.index, subifd: u };
     });
-    i = [s(a, e.planes.map((u) => ({ dir: u.index, subifd: -1 })))];
-    let h = 0;
-    l.forEach((u, f) => {
-      const d = c(f);
-      if (d.some((g) => g === null)) {
-        h++;
+    s = [i(a, e.planes.map((u) => ({ dir: u.index, subifd: -1 })))];
+    let f = 0;
+    l.forEach((u, h) => {
+      const p = c(h);
+      if (p.some((g) => g === null)) {
+        f++;
         return;
       }
-      i.push(
-        s(
+      s.push(
+        i(
           {
             ...u,
             index: a.index,
             imageDescription: a.imageDescription,
             subIFDs: []
           },
-          d
+          p
         )
       );
-    }), h > 0 && t.push(
-      I(
+    }), f > 0 && t.push(
+      S(
         "subifd_levels_dropped",
-        `${h} SubIFD level(s) were dropped: not every one of the ${e.planes.length} planes has a matching level there.`
+        `${f} SubIFD level(s) were dropped: not every one of the ${e.planes.length} planes has a matching level there.`
       )
     );
   } else
-    i = [
-      s(e.chosenPlane, e.planes.map((a) => ({ dir: a.index, subifd: -1 })))
+    s = [
+      i(e.chosenPlane, e.planes.map((a) => ({ dir: a.index, subifd: -1 })))
     ];
   if (r) {
     const a = e.planes.reduce(
-      (l, c) => l + (c.samplesPerPixel || 1),
+      (c, f) => c + (f.samplesPerPixel || 1),
       0
-    );
-    t.push(
-      I(
+    ), l = Ce(n[0]?.imageDescription);
+    l && (l.sizeZ > 1 || l.sizeT > 1) && t.push(
+      S(
+        "layout_stack_includes_zt",
+        `The OME image has SizeZ=${l.sizeZ} and SizeT=${l.sizeT}; Z slices and time points in the stack are read as channels too. descriptor.encoding.channels[i].omePlane says which plane each one is.`,
+        "info"
+      )
+    ), t.push(
+      S(
         "layout_stack",
         `${e.planes.length} same-size directories are read as a stack of ${a} channel(s). Set layout.planeIndex to read one plane instead.`,
         "info"
       )
     );
   }
-  i.sort((a, l) => a.width - l.width);
-  const o = i.reduce((a, l) => a.width >= l.width ? a : l).directory;
-  return { levels: i, full: o, warnings: t };
+  s.sort((a, l) => a.width - l.width);
+  const o = s.reduce((a, l) => a.width >= l.width ? a : l).directory;
+  return { levels: s, full: o, warnings: t };
 }
-const oe = {
-  gpuTextureSet: ye,
-  tiffRaster: be,
-  rgba8: v,
-  imageBitmap: v
-}, ae = { auto: 0, image: 1, data: 2 }, B = Object.freeze({ auto: 0, nearest: 1, bilinear: 2, box: 3 }), Ge = new Set(Object.values(B));
-function le(n, e) {
-  return n == null ? B.auto : typeof n == "number" && Ge.has(n) ? n : typeof n == "string" && Object.hasOwn(B, n) ? B[n] : (z(
-    new S({
+const ue = {
+  gpuTextureSet: ke,
+  tiffRaster: Ie,
+  rgba8: Z,
+  imageBitmap: Z
+}, de = { auto: 0, image: 1, data: 2 }, $ = Object.freeze({ auto: 0, nearest: 1, bilinear: 2, box: 3 }), ct = new Set(Object.values($));
+function pe(n, e) {
+  return n == null ? $.auto : typeof n == "number" && ct.has(n) ? n : typeof n == "string" && Object.hasOwn($, n) ? $[n] : (V(
+    new E({
       code: "resample_unknown",
-      message: `[web-tiff] resample: ${JSON.stringify(n)} is not a filter; reading with "auto". Use one of ${Object.keys(B).join(", ")} (or 0 to 3).`,
+      message: `[web-tiff] resample: ${JSON.stringify(n)} is not a filter; reading with "auto". Use one of ${Object.keys($).join(", ")} (or 0 to 3).`,
       severity: "warn",
       file: e?.file ?? null,
       label: e?.label ?? null
     }),
     e
-  ), B.auto);
+  ), $.auto);
 }
-function Ee(n) {
+function Fe(n) {
   if (n === null || typeof n != "object" || Object.isFrozen(n)) return n;
-  for (const e of Object.keys(n)) Ee(n[e]);
+  for (const e of Object.keys(n)) Fe(n[e]);
   return Object.freeze(n);
 }
-const Ve = 1, Ke = 2, Ye = 4;
-function ce(n = {}) {
+const ft = 1, ht = 2, ut = 4;
+function ge(n = {}) {
   const e = n.gpu ?? {};
   let t = 0;
-  return e.preferRGBA8 !== !1 && (t |= Ve), e.forceRGBA16F && (t |= Ke), n.image?.strictGray && (t |= Ye), t;
+  return e.preferRGBA8 !== !1 && (t |= ft), e.forceRGBA16F && (t |= ht), n.image?.strictGray && (t |= ut), t;
 }
-class Xe {
+class dt {
   #e;
-  #t;
   #n;
+  #r;
+  #t;
+  #o;
   #s;
   #i;
-  #o;
-  #r;
-  #l = null;
-  #a = /* @__PURE__ */ new Set();
-  constructor({ decoder: e, id: t, meta: r, options: s, diagnostics: i = [] }) {
-    this.#e = e, this.#t = t, this.#n = r, this.#o = s, this.#r = { file: t, label: s.label ?? null };
-    const o = He(r.directories, s.layout), a = je(r.directories, o);
-    this.#s = a.levels, this.#i = [...i, ...a.warnings].map(
-      (l) => new S({ ...l, file: t, label: s.label ?? null })
+  #a = null;
+  #l = /* @__PURE__ */ new Set();
+  constructor({ decoder: e, id: t, meta: r, options: i, diagnostics: s = [] }) {
+    this.#e = e, this.#n = t, this.#r = r, this.#s = i, this.#i = { file: t, label: i.label ?? null };
+    const o = at(r.directories, {
+      ...i.format?.hints?.layout,
+      ...i.layout
+    }), a = lt(r.directories, o);
+    this.#t = a.levels, this.#o = [...s, ...a.warnings].map(
+      (l) => new E({ ...l, file: t, label: i.label ?? null })
     ), this.layout = o.strategy;
   }
   get meta() {
-    return this.#n;
+    return this.#r;
   }
   get directories() {
-    return this.#n.directories;
+    return this.#r.directories;
   }
   /** Ascending: index 0 is the smallest. This is the order viewers index by. */
   get levels() {
-    return this.#s;
+    return this.#t;
   }
   /**
    * What the layout resolver decided, as {@link Diagnostic}s.
@@ -836,7 +976,7 @@ class Xe {
    * @returns {import("./diagnostics.js").Diagnostic[]}
    */
   get warnings() {
-    return this.#i;
+    return this.#o;
   }
   /**
    * Full-resolution geometry and the encoding the samples carry.
@@ -854,11 +994,11 @@ class Xe {
    * holding its own copy. Nothing it is built from changes after open.
    */
   get descriptor() {
-    return this.#l || (this.#l = Ee(this.#c())), this.#l;
+    return this.#a || (this.#a = Fe(this.#c())), this.#a;
   }
   #c() {
-    const e = this.#s[this.#s.length - 1], t = e.directory, r = e.planes.map((l) => this.#n.directories[l.dir]), s = r.length > 1, i = s ? r.flatMap((l) => l.encoding.channels) : t.encoding.channels, o = s ? i.length : t.samplesPerPixel, a = Le(
-      this.#n.directories[0]?.imageDescription,
+    const e = this.#t[this.#t.length - 1], t = e.directory, r = e.planes.map((l) => this.#r.directories[l.dir]), i = r.length > 1, s = i ? r.flatMap((l) => l.encoding.channels) : t.encoding.channels, o = i ? s.length : t.samplesPerPixel, a = et(
+      this.#r.directories[0]?.imageDescription,
       r
     );
     return {
@@ -888,15 +1028,23 @@ class Xe {
        * per tile; the two must agree or a consumer picks a texture format the tile
        * then contradicts.
        */
-      interpretationResolved: s ? "data" : t.interpretationAuto,
+      interpretationResolved: i ? "data" : t.interpretationAuto,
       // A copy, decorated. The metadata is the file's own account of itself and
       // must not be reachable through the descriptor; the copy is frozen with the
       // rest, so no caller can change what the next reader of it sees.
       encoding: {
-        ...s ? { version: t.encoding.version } : t.encoding,
-        channels: i.map(
-          (l, c) => a?.[c] ? { ...l, name: a[c].name, color: a[c].color } : { ...l }
-        )
+        ...i ? { version: t.encoding.version } : t.encoding,
+        channels: s.map((l, c) => {
+          const f = a?.[c];
+          return f ? {
+            ...l,
+            ...f.name !== null ? { name: f.name } : {},
+            ...f.color !== null ? { color: f.color } : {},
+            // Which OME plane this channel is. Distinguishes a channel from a Z
+            // slice or a time point that the stack also carries as a channel.
+            omePlane: f.omePlane
+          } : { ...l };
+        })
       }
     };
   }
@@ -921,33 +1069,44 @@ class Xe {
    * directory that is not its own size. Edge tiles deliberately ask for a window
    * past the image; the decoder zero-fills the overhang.
    */
-  async readTile(e, t, r, s = {}) {
-    const i = this.#s[e];
-    if (!i) throw new RangeError(`no level ${e} (have ${this.#s.length})`);
-    const o = i.scaleFactor, a = {
-      dir: i.dir,
-      subifd: i.subifd,
+  async readTile(e, t, r, i = {}) {
+    const s = this.#t[e];
+    if (!s) throw new RangeError(`no level ${e} (have ${this.#t.length})`);
+    const o = s.scaleFactor, a = {
+      dir: s.dir,
+      subifd: s.subifd,
       // Every directory carrying a channel of this level. One request, not one per
       // plane: the tile data live at N offsets either way, so the bytes cost the
       // same, but a single call avoids N decoder round trips and an N-way merge
       // here.
-      planes: i.planes,
-      sx0: Math.round(t * i.tileWidth * o),
-      sy0: Math.round(r * i.tileHeight * o),
-      sx1: Math.round((t + 1) * i.tileWidth * o),
-      sy1: Math.round((r + 1) * i.tileHeight * o),
-      outWidth: i.tileWidth,
-      outHeight: i.tileHeight,
-      resample: le(s.resample ?? this.#o.resample, this.#r),
-      output: oe[s.output ?? "rgba8"] ?? v,
+      planes: s.planes,
+      sx0: Math.round(t * s.tileWidth * o),
+      sy0: Math.round(r * s.tileHeight * o),
+      sx1: Math.round((t + 1) * s.tileWidth * o),
+      sy1: Math.round((r + 1) * s.tileHeight * o),
+      outWidth: s.tileWidth,
+      outHeight: s.tileHeight,
+      resample: pe(i.resample ?? this.#s.resample, this.#i),
+      output: ue[i.output ?? "rgba8"] ?? Z,
       // A per-read override never passed through mergeFormat, so it is validated
       // here; the file-level default already was.
-      channels: s.channels !== void 0 ? D(s.channels, this.#r) : this.#o.format?.channels ?? void 0,
-      interpretation: ae[s.interpretation ?? this.#o.format?.interpretation ?? "auto"] ?? 0,
-      packFlags: ce(this.#o.format),
-      padAlpha: this.#o.format?.gpu?.padAlpha ?? 1
+      channels: i.channels !== void 0 ? G(i.channels, this.#i) : this.#s.format?.channels ?? void 0,
+      interpretation: de[i.interpretation ?? this.#s.format?.interpretation ?? "auto"] ?? 0,
+      // Which channel each RGBA8 lane shows. Also what makes an RGBA8 read fetch
+      // only those channels. `[c, c, c]` is how a single-channel data file is
+      // shown grey rather than red.
+      rgbaChannels: this.#h(i.rgbaChannels),
+      packFlags: ge(this.#s.format),
+      padAlpha: this.#s.format?.gpu?.padAlpha ?? 1
     };
-    return this.#e.read(this.#t, a, { signal: s.signal });
+    return this.#e.read(this.#n, a, { signal: i.signal });
+  }
+  /**
+   * The RGBA8 lane mapping for one read: the call's own if it gave one -- `null`
+   * meaning "no override", even over a file-level mapping -- else the file's.
+   */
+  #h(e) {
+    return (e !== void 0 ? Oe(e) : this.#s.format?.image?.rgbaChannels) ?? void 0;
   }
   /**
    * Read an arbitrary window of a directory, in that directory's pixel space.
@@ -959,36 +1118,39 @@ class Xe {
     dir: e = 0,
     subifd: t = -1,
     planes: r,
-    x0: s,
-    y0: i,
+    x0: i,
+    y0: s,
     x1: o,
     y1: a,
     outWidth: l,
     outHeight: c,
-    output: h = "tiffRaster",
+    output: f = "tiffRaster",
     signal: u,
-    channels: f,
-    resample: d,
-    interpretation: g
+    channels: h,
+    resample: p,
+    interpretation: g,
+    rgbaChannels: d
   }) {
     return this.#e.read(
-      this.#t,
+      this.#n,
       {
         dir: e,
         subifd: t,
         planes: r,
-        sx0: s,
-        sy0: i,
+        sx0: i,
+        sy0: s,
         sx1: o,
         sy1: a,
-        outWidth: l ?? o - s,
-        outHeight: c ?? a - i,
-        output: oe[h] ?? be,
-        channels: D(f, this.#r),
-        resample: le(d ?? this.#o.resample, this.#r),
-        interpretation: ae[g ?? this.#o.format?.interpretation ?? "auto"] ?? 0,
-        packFlags: ce(this.#o.format),
-        padAlpha: this.#o.format?.gpu?.padAlpha ?? 1
+        outWidth: l ?? o - i,
+        outHeight: c ?? a - s,
+        output: ue[f] ?? Ie,
+        // The file-level selection applies here too, as it does in readTile.
+        channels: h !== void 0 ? G(h, this.#i) : this.#s.format?.channels ?? void 0,
+        resample: pe(p ?? this.#s.resample, this.#i),
+        interpretation: de[g ?? this.#s.format?.interpretation ?? "auto"] ?? 0,
+        rgbaChannels: this.#h(d),
+        packFlags: ge(this.#s.format),
+        padAlpha: this.#s.format?.gpu?.padAlpha ?? 1
       },
       { signal: u }
     );
@@ -1008,25 +1170,25 @@ class Xe {
    * @returns {() => void}
    */
   onWarning(e) {
-    const t = [Be(e, this.#r)];
+    const t = [De(e, this.#i)];
     typeof this.#e.onWarning == "function" && t.push(
-      this.#e.onWarning((s) => {
-        s.file === this.#t && e(s);
+      this.#e.onWarning((i) => {
+        i.file === this.#n && e(i);
       })
     );
     const r = () => {
-      for (const s of t) s();
+      for (const i of t) i();
     };
-    return this.#a.add(r), () => {
-      this.#a.delete(r), r();
+    return this.#l.add(r), () => {
+      this.#l.delete(r), r();
     };
   }
   close() {
-    for (const e of this.#a) e();
-    this.#a.clear(), $e(this.#r), this.#e.close(this.#t);
+    for (const e of this.#l) e();
+    this.#l.clear(), He(this.#i), this.#e.close(this.#n);
   }
 }
-class Je {
+class pt {
   #e;
   constructor(e) {
     this.#e = e instanceof Uint8Array ? e : new Uint8Array(e);
@@ -1035,11 +1197,11 @@ class Je {
     return this.#e.length;
   }
   async read(e, t) {
-    const r = Math.min(e, this.#e.length), s = Math.min(e + t, this.#e.length);
-    return this.#e.subarray(r, s);
+    const r = Math.min(e, this.#e.length), i = Math.min(e + t, this.#e.length);
+    return this.#e.subarray(r, i);
   }
 }
-class Ze {
+class gt {
   #e;
   constructor(e) {
     this.#e = e;
@@ -1049,87 +1211,102 @@ class Ze {
   }
   async read(e, t, r) {
     if (r?.aborted) throw new DOMException("aborted", "AbortError");
-    const s = Math.min(e + t, this.#e.size);
-    if (s <= e) return new Uint8Array(0);
-    const i = await this.#e.slice(e, s).arrayBuffer();
-    return new Uint8Array(i);
+    const i = Math.min(e + t, this.#e.size);
+    if (i <= e) return new Uint8Array(0);
+    const s = await this.#e.slice(e, i).arrayBuffer();
+    return new Uint8Array(s);
   }
 }
-async function Qe(n, e = {}) {
+function X(n) {
+  return n != null && typeof n == "object" && typeof n.getSize == "function" && typeof n.read == "function";
+}
+async function wt(n, e = {}) {
   if (n == null) throw new TypeError("openTiff needs a source");
   if (typeof n == "string" || n instanceof URL) {
-    const { HttpSource: t } = await Promise.resolve().then(() => gt);
+    const { HttpSource: t } = await Promise.resolve().then(() => Ct);
     return new t(n, e);
   }
-  if (typeof Blob < "u" && n instanceof Blob) return new Ze(n);
+  if (typeof Blob < "u" && n instanceof Blob) return new gt(n);
   if (n instanceof Uint8Array || n instanceof ArrayBuffer)
-    return new Je(n);
-  if (typeof n.getSize == "function" && typeof n.read == "function")
-    return n;
+    return new pt(n);
+  if (X(n)) return n;
   throw new TypeError(
     "openTiff needs a url, a Blob, a File, bytes, or an object with getSize() and read()"
   );
 }
-const qe = Se(
+const mt = xe(
   new URL(
     "./",
     import.meta.url
   ).href
 );
-function Se(n) {
+function xe(n) {
   return n.endsWith("/") ? n : `${n}/`;
 }
-function Te(n, e) {
-  const t = e ? Se(String(e)) : qe;
+function Le(n, e) {
+  const t = e ? xe(String(e)) : mt;
   return new URL(`webtiff-${n}.mjs`, t).href;
 }
-function et() {
+function yt() {
   return typeof SharedArrayBuffer == "function" && globalThis.crossOriginIsolated === !0 && typeof Atomics?.waitAsync == "function";
 }
-function ke(n = {}) {
-  return n.threads === !0 && et() ? "mt" : "st";
+function Re(n = {}) {
+  return n.threads === !0 && yt() ? "mt" : "st";
 }
-let C = null, E = null;
-async function tt(n) {
-  if (C && !n.wasmBaseUrl) return C;
-  const e = ke(n), t = Te(e, n.wasmBaseUrl), { default: r } = await import(
+let C = null, O = null, U = null;
+async function we(n) {
+  const e = Re(n), t = Le(e, n.wasmBaseUrl), { default: r } = await import(
     /* @vite-ignore */
     t
-  ), s = await r(), i = new Ne(s, { cacheBudget: n.cacheBudget });
-  return n.wasmBaseUrl || (C = i), i;
+  ), i = await r();
+  return new Ye(i, { cacheBudget: n.cacheBudget });
 }
-function nt(n, e) {
-  return e.fetch ? !1 : typeof n == "string" || n instanceof URL || typeof Blob < "u" && n instanceof Blob || n instanceof Uint8Array || n instanceof ArrayBuffer;
+async function bt(n) {
+  return n.wasmBaseUrl ? we(n) : (C || (C = we(n), C.catch(() => {
+    C = null;
+  })), C);
 }
-async function rt(n, e) {
+function _t(n) {
+  return O || (O = (async () => {
+    const { createDecoderPool: e } = await Promise.resolve().then(() => Ht), { onWarning: t, fetch: r, ...i } = n;
+    return U = await e(i), U;
+  })(), O.catch(() => {
+    O = null;
+  })), O;
+}
+function At(n) {
+  return typeof n == "string" || n instanceof URL || typeof Blob < "u" && n instanceof Blob || n instanceof Uint8Array || n instanceof ArrayBuffer || X(n);
+}
+async function St(n, e) {
   if (e.decoder) return { decoder: e.decoder, viaWorker: !1 };
   if (e.pool) return { decoder: e.pool, viaWorker: !0 };
-  if (e.workers !== !1 && nt(n, e) && typeof Worker < "u") {
-    if (!E) {
-      const { createDecoderPool: t } = await Promise.resolve().then(() => St);
-      E = await t(e);
-    }
-    if (E) return { decoder: E, viaWorker: !0 };
+  if (e.workers !== !1 && At(n) && typeof Worker < "u") {
+    const t = await _t(e);
+    if (t) return { decoder: t, viaWorker: !0 };
   }
-  return { decoder: await tt(e), viaWorker: !1 };
+  return { decoder: await bt(e), viaWorker: !1 };
 }
-async function kt(n) {
-  return E ? E.recycleIdle(n) : 0;
+async function Zt(n) {
+  return U ? U.recycleIdle(n) : 0;
 }
-async function Pt() {
-  return E ? E.stats() : [];
+async function Gt() {
+  return U ? U.stats() : [];
 }
-function st(n, e) {
+function Et(n, e) {
   return n ? {
-    ...F,
+    ...R,
     ...n,
-    channels: D(n.channels, e),
-    gpu: { ...F.gpu, ...n.gpu },
-    image: { ...F.image, ...n.image }
-  } : F;
+    channels: G(n.channels, e),
+    gpu: { ...R.gpu, ...n.gpu },
+    image: {
+      ...R.image,
+      ...n.image,
+      rgbaChannels: Oe(n.image?.rgbaChannels)
+    }
+  } : R;
 }
-async function it(n, e = {}) {
-  const t = e.label ?? ot(n), r = [], s = { file: null, label: t, report: (f) => r.push(f) }, i = st(e.format, s), { decoder: o, viaWorker: a } = await rt(n, e), l = a ? n : await Qe(n, e), { id: c, meta: h } = await o.open(l, {
+async function Tt(n, e = {}) {
+  const t = e.label ?? Pt(n), r = [], i = { file: null, label: t, report: (h) => r.push(h) }, s = Et(e.format, i), { decoder: o, viaWorker: a } = await St(n, e), l = a ? n : await wt(n, e), { id: c, meta: f } = await o.open(l, {
     blockSize: e.blockSize,
     cacheBytes: e.cacheBytes,
     signal: e.signal,
@@ -1137,23 +1314,25 @@ async function it(n, e = {}) {
     headers: e.headers,
     credentials: e.credentials,
     captureErrorBody: e.captureErrorBody,
-    allowFullDownload: e.allowFullDownload
+    allowFullDownload: e.allowFullDownload,
+    // Only a pool reads this: a url with a fetch is served from this thread.
+    fetch: e.fetch
   });
   let u;
   try {
-    u = new Xe({
+    u = new dt({
       decoder: o,
       id: c,
-      meta: h,
-      options: { ...e, label: t, format: i },
+      meta: f,
+      options: { ...e, label: t, format: s },
       diagnostics: r
     });
-  } catch (f) {
-    throw o.close(c), f;
+  } catch (h) {
+    throw o.close(c), h;
   }
-  return e.onWarning && (u.onWarning(e.onWarning), o.flushWarnings?.()), u;
+  return e.onWarning && u.onWarning(e.onWarning), o.flushWarnings?.(), u;
 }
-function ot(n) {
+function Pt(n) {
   if (typeof n == "string" || n instanceof URL)
     try {
       const e = new URL(String(n), "http://localhost/").pathname;
@@ -1163,7 +1342,7 @@ function ot(n) {
     }
   return typeof n?.name == "string" && n.name ? n.name : null;
 }
-const at = 1, k = {
+const kt = 1, k = {
   WhiteIsZero: 0,
   BlackIsZero: 1,
   RGB: 2,
@@ -1172,7 +1351,7 @@ const at = 1, k = {
   CMYK: 5,
   YCbCr: 6,
   CIELab: 8
-}, _ = {
+}, T = {
   UINT: 1,
   INT: 2,
   FLOAT: 3,
@@ -1180,7 +1359,7 @@ const at = 1, k = {
   COMPLEX_INT: 5,
   COMPLEX_FLOAT: 6
 };
-function N(n, e, t) {
+function z(n, e, t) {
   if (n == null) return t;
   if (Array.isArray(n) || ArrayBuffer.isView(n)) {
     if (n.length === 0) return t;
@@ -1189,44 +1368,44 @@ function N(n, e, t) {
   }
   return n;
 }
-function It(n) {
+function Vt(n) {
   const e = n || {}, t = (r) => r == null ? null : Array.isArray(r) ? r.length ? r : null : ArrayBuffer.isView(r) ? r.length ? Array.from(r) : null : [r];
   return {
     sMinSampleValue: t(e.SMinSampleValue),
     sMaxSampleValue: t(e.SMaxSampleValue)
   };
 }
-function L(n, e, t, r) {
-  const s = N(n.sMinSampleValue, e, null), i = N(n.sMaxSampleValue, e, null);
-  if (s === null || i === null) return null;
-  const o = Number(s), a = Number(i);
+function H(n, e, t, r) {
+  const i = z(n.sMinSampleValue, e, null), s = z(n.sMaxSampleValue, e, null);
+  if (i === null || s === null) return null;
+  const o = Number(i), a = Number(s);
   return !Number.isFinite(o) || !Number.isFinite(a) || a <= o || t !== null && (o < t || a > r) ? null : { min: o, max: a };
 }
-function he(n, e) {
+function me(n, e) {
   return e ? [-Math.pow(2, n - 1), Math.pow(2, n - 1) - 1] : [0, Math.pow(2, n) - 1];
 }
-function Bt(n) {
+function Kt(n) {
   const e = n || {}, t = e.bitsPerSample, r = e.sampleFormat;
-  let s = e.samplesPerPixel;
-  s > 0 || (s = Array.isArray(t) || ArrayBuffer.isView(t) ? t.length : 1), s = Math.max(1, s | 0);
-  const i = [];
-  for (let o = 0; o < s; o++) {
-    const a = N(t, o, 8) || 8, l = N(r, o, _.UINT) || _.UINT;
-    let c, h = 0, u = !1;
+  let i = e.samplesPerPixel;
+  i > 0 || (i = Array.isArray(t) || ArrayBuffer.isView(t) ? t.length : 1), i = Math.max(1, i | 0);
+  const s = [];
+  for (let o = 0; o < i; o++) {
+    const a = z(t, o, 8) || 8, l = z(r, o, T.UINT) || T.UINT;
+    let c, f = 0, u = !1;
     switch (l) {
-      case _.UINT: {
-        const f = L(e, o, ...he(a, !1));
-        f ? (c = f.max - f.min, h = f.min) : c = Math.pow(2, a) - 1;
+      case T.UINT: {
+        const h = H(e, o, ...me(a, !1));
+        h ? (c = h.max - h.min, f = h.min) : c = Math.pow(2, a) - 1;
         break;
       }
-      case _.INT: {
-        const f = L(e, o, ...he(a, !0));
-        f ? (c = f.max - f.min, h = f.min) : (c = Math.pow(2, a - 1) - 1, u = !0);
+      case T.INT: {
+        const h = H(e, o, ...me(a, !0));
+        h ? (c = h.max - h.min, f = h.min) : (c = Math.pow(2, a - 1) - 1, u = !0);
         break;
       }
-      case _.FLOAT: {
-        const f = L(e, o, null, null);
-        f ? (c = f.max - f.min, h = f.min) : (c = 1, u = !0);
+      case T.FLOAT: {
+        const h = H(e, o, null, null);
+        h ? (c = h.max - h.min, f = h.min) : (c = 1, u = !0);
         break;
       }
       default:
@@ -1234,77 +1413,77 @@ function Bt(n) {
           `[web-tiff] Unsupported SampleFormat ${l} on channel ${o}; only 1 (unsigned int), 2 (signed int) and 3 (float) are supported.`
         );
     }
-    c > 0 || (c = 1), i.push({ scale: c, offset: h, signed: u, bits: a, sampleFormat: l });
+    c > 0 || (c = 1), s.push({ scale: c, offset: f, signed: u, bits: a, sampleFormat: l });
   }
-  return { version: at, channels: i };
+  return { version: kt, channels: s };
 }
-const fe = Object.freeze({
+const ye = Object.freeze({
   scale: 1,
   offset: 0,
   signed: !1,
   bits: 8,
-  sampleFormat: _.UINT
+  sampleFormat: T.UINT
 });
-function lt(n, e, t) {
-  const r = n && n.channels || [], s = r[e];
-  return s ?? (r.length === 0 || z(
-    new S({
+function It(n, e, t) {
+  const r = n && n.channels || [], i = r[e];
+  return i ?? (r.length === 0 || V(
+    new E({
       code: `encoding_channel_${e}_of_${r.length}`,
       message: `[web-tiff] Channel ${e} has no entry in this read's encoding table, which has ${r.length}; an identity transform was used. For a stacked read that count is every plane's channels combined, not one directory's SamplesPerPixel.`,
       file: t?.file ?? null,
       label: t?.label ?? null
     }),
     t
-  ), fe);
+  ), ye);
 }
-function ct(n, e) {
+function Mt(n, e) {
   if (n == null) return 0;
   const t = Number(n);
   return Number.isNaN(t) ? 0 : (t - e.offset) / e.scale;
 }
-function $t(n, e) {
-  const t = ct(n, e);
+function Xt(n, e) {
+  const t = Mt(n, e);
   return t <= 0 ? 0 : t >= 1 ? 255 : Math.round(t * 255);
 }
-function ht(n) {
-  return n.bits === 8 && (n.sampleFormat === _.UINT || n.sampleFormat === _.INT);
+function $t(n) {
+  return n.bits === 8 && (n.sampleFormat === T.UINT || n.sampleFormat === T.INT);
 }
-function Mt(n) {
-  return n.bits === 8 && n.sampleFormat === _.UINT && n.scale === 255 && n.offset === 0;
+function Yt(n) {
+  return n.bits === 8 && n.sampleFormat === T.UINT && n.scale === 255 && n.offset === 0;
 }
-function Wt(n, e, t) {
-  const r = n || {}, s = r.photometricInterpretation, i = r.encoding;
-  if (s === k.Palette && r.hasColorMap) return "image";
-  const o = r.samplesPerPixel || i && i.channels.length || 1;
-  return (s === k.RGB || s === k.YCbCr || s === k.CMYK || s === k.CIELab || (s === k.BlackIsZero || s === k.WhiteIsZero) && o === 1) && (Array.isArray(e) && e.length ? e.filter((h) => h != null && h >= 0) : i.channels.map((h, u) => u)).every(
-    (h) => ht(lt(i, h, t))
+function Jt(n, e, t) {
+  const r = n || {}, i = r.photometricInterpretation, s = r.encoding;
+  if (i === k.Palette && r.hasColorMap) return "image";
+  const o = r.samplesPerPixel || s && s.channels.length || 1;
+  return (i === k.RGB || i === k.YCbCr || i === k.CMYK || i === k.CIELab || (i === k.BlackIsZero || i === k.WhiteIsZero) && o === 1) && (Array.isArray(e) && e.length ? e.filter((f) => f != null && f >= 0) : s.channels.map((f, u) => u)).every(
+    (f) => $t(It(s, f, t))
   ) ? "image" : "data";
 }
-const Ft = "0.2.0", ue = /\.(tiff?|qptiff|btf|svs|ndpi|scn)(\?|#|$)/i;
-function ft(n, e = {}) {
+const Qt = "0.2.0-beta.0", be = /\.(tiff?|qptiff|btf|svs|ndpi|scn)(\?|#|$)/i;
+function Bt(n, e = {}) {
   let t = 0;
   class r extends n.TileSource {
-    constructor(i, o = {}) {
-      const a = typeof i == "object" && i !== null ? { ...i } : {}, l = typeof i == "string" ? i : a.url ?? i;
+    constructor(s, o = {}) {
+      const a = typeof s == "object" && s !== null ? { ...s } : {}, l = typeof s == "string" ? s : a.url ?? s;
       super(typeof l == "string" ? l : `webtiff://${t}`), this._instance = t++, this._options = { ...e, ...a, ...o }, this._file = null, this.ready = !1;
-      let c, h;
+      let c, f;
       this.promises = {
         ready: {
-          promise: new Promise((u, f) => {
-            c = u, h = f;
+          promise: new Promise((u, h) => {
+            c = u, f = h;
           })
         }
-      }, this.promises.ready.resolve = c, this.promises.ready.reject = h, this.promises.ready.promise.catch(() => {
+      }, this.promises.ready.resolve = c, this.promises.ready.reject = f, this.promises.ready.promise.catch(() => {
       }), this.#e(l);
     }
-    async #e(i) {
+    async #e(s) {
       try {
-        const o = await it(i, this._options);
+        const o = await Tt(s, this._options);
         this._file = o;
         const a = o.levels, l = a[a.length - 1];
         this.width = l.width, this.height = l.height, this.aspectRatio = this.width / this.height, this.dimensions = new n.Point(this.width, this.height), this.tileOverlap = 0, this.minLevel = 0, this.maxLevel = a.length - 1, this.levels = a, this.tileWidth = a[0].tileWidth, this.tileHeight = a[0].tileHeight, this.ready = !0, this._ready = !0, this.promises.ready.resolve(this), this.raiseEvent("ready", { tileSource: this });
       } catch (o) {
-        this.promises.ready.reject(o), this.raiseEvent("open-failed", { message: o.message, source: i });
+        this.promises.ready.reject(o), this.raiseEvent("open-failed", { message: o.message, source: s });
       }
     }
     /**
@@ -1315,20 +1494,20 @@ function ft(n, e = {}) {
      */
     getImageInfo() {
     }
-    supports(i, o) {
-      if (i?.type && /^(web|geo)?tiff$/i.test(i.type) || typeof i == "string" && ue.test(i) || typeof o == "string" && ue.test(o)) return !0;
-      const a = i instanceof ArrayBuffer ? new Uint8Array(i) : ArrayBuffer.isView(i) ? new Uint8Array(i.buffer, i.byteOffset, i.byteLength) : null;
+    supports(s, o) {
+      if (s?.type && /^(web|geo)?tiff$/i.test(s.type) || typeof s == "string" && be.test(s) || typeof o == "string" && be.test(o)) return !0;
+      const a = s instanceof ArrayBuffer ? new Uint8Array(s) : ArrayBuffer.isView(s) ? new Uint8Array(s.buffer, s.byteOffset, s.byteLength) : null;
       if (a && a.length >= 4) {
         const l = a[0] === 73 && a[1] === 73, c = a[0] === 77 && a[1] === 77;
         if (l || c) {
-          const h = l ? a[2] | a[3] << 8 : a[2] << 8 | a[3];
-          return h === 42 || h === 43;
+          const f = l ? a[2] | a[3] << 8 : a[2] << 8 | a[3];
+          return f === 42 || f === 43;
         }
       }
       return !1;
     }
-    configure(i, o) {
-      return typeof i == "string" ? { url: i } : { ...i, url: i.url ?? o };
+    configure(s, o) {
+      return typeof s == "string" ? { url: s } : { ...s, url: s.url ?? o };
     }
     /**
      * OpenSeadragon pyramid level -> index into `this.levels`.
@@ -1343,17 +1522,17 @@ function ft(n, e = {}) {
      * just a level too coarse, which reads as a resampling choice rather than a
      * bug. Every site below goes through here for that reason.
      */
-    _decoderLevel(i) {
-      return this.levels.length - 1 - (this.maxLevel - i);
+    _decoderLevel(s) {
+      return this.levels.length - 1 - (this.maxLevel - s);
     }
-    getTileWidth(i) {
-      return this.levels?.[this._decoderLevel(i)]?.tileWidth;
+    getTileWidth(s) {
+      return this.levels?.[this._decoderLevel(s)]?.tileWidth;
     }
-    getTileHeight(i) {
-      return this.levels?.[this._decoderLevel(i)]?.tileHeight;
+    getTileHeight(s) {
+      return this.levels?.[this._decoderLevel(s)]?.tileHeight;
     }
-    getLevelScale(i) {
-      const o = this.levels, a = this._decoderLevel(i);
+    getLevelScale(s) {
+      const o = this.levels, a = this._decoderLevel(s);
       return o?.[a] ? o[a].width / o[o.length - 1].width : NaN;
     }
     /**
@@ -1363,33 +1542,33 @@ function ft(n, e = {}) {
      * level and the level it displaced are different pictures and must not share
      * a cache entry.
      */
-    getTileHashKey(i, o, a) {
-      return `webtiff${this._instance}_${i}_${o}_${a}`;
+    getTileHashKey(s, o, a) {
+      return `webtiff${this._instance}_${s}_${o}_${a}`;
     }
     /** Never fetched; it is only the identity string for the download request. */
-    getTileUrl(i, o, a) {
-      return `${i}/${o}_${a}`;
+    getTileUrl(s, o, a) {
+      return `${s}/${o}_${a}`;
     }
-    downloadTileStart(i) {
+    downloadTileStart(s) {
       const o = new AbortController();
-      i.userData.abortController = o;
-      const a = i.tile;
+      s.userData.abortController = o;
+      const a = s.tile;
       this._file.readTile(this._decoderLevel(a.level), a.x, a.y, {
         output: "rgba8",
         signal: o.signal
       }).then(async ({ header: l, packs: c }) => {
-        const h = new ImageData(
+        const f = new ImageData(
           new Uint8ClampedArray(c[0].data.buffer),
           l.width,
           l.height
-        ), u = await createImageBitmap(h);
-        i.finish(u, `${i.src}`, "imageBitmap");
+        ), u = await createImageBitmap(f);
+        s.finish(u, `${s.src}`, "imageBitmap");
       }).catch((l) => {
-        l?.name !== "AbortError" && i.fail(l.message, l);
+        l?.name !== "AbortError" && s.fail(l.message, l);
       });
     }
-    downloadTileAbort(i) {
-      i.userData.abortController?.abort();
+    downloadTileAbort(s) {
+      s.userData.abortController?.abort();
     }
     destroy() {
       this._file?.close(), this._file = null;
@@ -1397,7 +1576,7 @@ function ft(n, e = {}) {
   }
   return r;
 }
-function Rt(n, e = {}) {
+function qt(n, e = {}) {
   if (!n?.TileSource)
     throw new TypeError("enableWebTiff needs the OpenSeadragon namespace");
   const t = n.version?.major ?? 0;
@@ -1406,21 +1585,24 @@ function Rt(n, e = {}) {
       `web-tiff needs OpenSeadragon 6 or newer (found ${n.version.versionStr}). Use the geotiff-tilesource package for OpenSeadragon 4 and 5.`
     );
   if (n.WebTiffTileSource) return n.WebTiffTileSource;
-  const r = ft(n, e);
+  const r = Bt(n, e);
   return n.WebTiffTileSource = r, r;
 }
-const ut = /* @__PURE__ */ new Set([408, 429, 500, 502, 503, 504]);
-class dt {
+function We(n) {
+  return n == null ? n : typeof n == "object" && !Array.isArray(n) && !(typeof Headers < "u" && n instanceof Headers) && typeof n[Symbol.iterator] != "function" ? { ...n } : Object.fromEntries(typeof Headers < "u" ? new Headers(n) : n);
+}
+const Ut = /* @__PURE__ */ new Set([408, 429, 500, 502, 503, 504]);
+class Ne {
   #e;
-  #t;
   #n;
-  #s;
-  #i;
+  #r;
+  #t;
   #o;
-  #r = null;
-  #l = null;
+  #s;
+  #i = null;
+  #a = null;
   // set when the server ignored Range and sent everything
-  #a = /* @__PURE__ */ new Map();
+  #l = /* @__PURE__ */ new Map();
   /**
    * @param {string|URL} url
    * @param {object} [options]
@@ -1432,11 +1614,11 @@ class dt {
   constructor(e, {
     fetch: t,
     headers: r = {},
-    credentials: s,
-    captureErrorBody: i = !1,
+    credentials: i,
+    captureErrorBody: s = !1,
     allowFullDownload: o = !1
   } = {}) {
-    this.#e = String(e), this.#t = t ?? globalThis.fetch.bind(globalThis), this.#n = r ?? {}, this.#s = s, this.#i = i, this.#o = typeof o == "number" && o > 0 ? o : 0;
+    this.#e = String(e), this.#n = t ?? globalThis.fetch.bind(globalThis), this.#r = We(r) ?? {}, this.#t = i, this.#o = s, this.#s = typeof o == "number" && o > 0 ? o : 0;
   }
   /**
    * The error for a server that answered a range request with the whole file.
@@ -1450,81 +1632,81 @@ class dt {
       });
     } catch {
     }
-    return new $(
+    return new F(
       `[web-tiff] ${this.#e} ignored the Range header and answered 200 with the whole file${t}. web-tiff reads files in ranges and will not hold a whole slide in memory; enable byte ranges on the server, or pass \`allowFullDownload: <max bytes>\` for a small file.`,
       { status: 200, statusText: e.statusText, url: this.#e, range: { start: 0, end: 65536 } }
     );
   }
   /** Read a body, giving up as soon as it passes `limit` bytes. */
-  async #f(e, t) {
+  async #h(e, t) {
     if (!e.body?.getReader) {
       const l = new Uint8Array(await e.arrayBuffer());
       if (l.length > t) throw this.#c(e, ` (${l.length} bytes)`);
       return l;
     }
-    const r = e.body.getReader(), s = [];
-    let i = 0;
+    const r = e.body.getReader(), i = [];
+    let s = 0;
     for (; ; ) {
       const { done: l, value: c } = await r.read();
       if (l) break;
-      if (i += c.length, i > t)
+      if (s += c.length, s > t)
         throw await r.cancel().catch(() => {
         }), this.#c(e, ` (more than the ${t} bytes allowed)`);
-      s.push(c);
+      i.push(c);
     }
-    const o = new Uint8Array(i);
+    const o = new Uint8Array(s);
     let a = 0;
-    for (const l of s)
+    for (const l of i)
       o.set(l, a), a += l.length;
     return o;
   }
   get url() {
     return this.#e;
   }
-  async #u(e, t) {
-    const r = { ...this.#n };
+  async #d(e, t) {
+    const r = { ...this.#r };
     e && (r.Range = `bytes=${e.start}-${e.end - 1}`);
-    let s;
+    let i;
     try {
-      s = await this.#t(this.#e, {
+      i = await this.#n(this.#e, {
         headers: r,
         signal: t,
-        credentials: this.#s
+        credentials: this.#t
       });
-    } catch (i) {
-      throw i?.name === "AbortError" ? i : new $(`[web-tiff] cannot reach ${this.#e}: ${i.message}`, {
+    } catch (s) {
+      throw s?.name === "AbortError" ? s : new F(`[web-tiff] cannot reach ${this.#e}: ${s.message}`, {
         url: this.#e,
         range: e,
-        cause: i
+        cause: s
       });
     }
-    if (!s.ok) {
-      let i = null;
-      if (this.#i)
+    if (!i.ok) {
+      let s = null;
+      if (this.#o)
         try {
-          const o = await s.clone().text();
-          i = o.replace(/\s+/g, " ").slice(0, 200), o.length > 200 && (i += "...");
+          const o = await i.clone().text();
+          s = o.replace(/\s+/g, " ").slice(0, 200), o.length > 200 && (s += "...");
         } catch {
         }
-      throw new $(
-        `[web-tiff] HTTP ${s.status} for ${this.#e}${i ? `: ${i}` : ""}`,
+      throw new F(
+        `[web-tiff] HTTP ${i.status} for ${this.#e}${s ? `: ${s}` : ""}`,
         {
-          status: s.status,
-          statusText: s.statusText,
+          status: i.status,
+          statusText: i.statusText,
           url: this.#e,
           range: e,
-          body: i
+          body: s
         }
       );
     }
-    return s;
+    return i;
   }
-  async #d(e, t) {
+  async #p(e, t) {
     try {
-      return await this.#u(e, t);
+      return await this.#d(e, t);
     } catch (r) {
-      if (r?.name === "AbortError" || !(r.status == null || ut.has(r.status))) throw r;
-      return await new Promise((i) => setTimeout(i, 250)), this.#u(e, t);
+      if (r?.name === "AbortError" || !(r.status == null || Ut.has(r.status))) throw r;
+      return await new Promise((s) => setTimeout(s, 250)), this.#d(e, t);
     }
   }
   /**
@@ -1535,40 +1717,40 @@ class dt {
    * bytes are exactly the header region that is about to be parsed.
    */
   async getSize(e) {
-    if (this.#r != null) return this.#r;
-    const t = await this.#d({ start: 0, end: 65536 }, e);
+    if (this.#i != null) return this.#i;
+    const t = await this.#p({ start: 0, end: 65536 }, e);
     if (t.status === 200) {
-      const i = this.#o, o = Number(t.headers.get("Content-Length")), a = t.headers.has("Content-Length") && Number.isFinite(o);
-      if (!i)
+      const s = this.#s, o = Number(t.headers.get("Content-Length")), a = t.headers.has("Content-Length") && Number.isFinite(o);
+      if (!s)
         throw this.#c(t, a ? ` (${o} bytes)` : "");
-      if (a && o > i)
+      if (a && o > s)
         throw this.#c(
           t,
-          ` (${o} bytes, more than the ${i} allowed)`
+          ` (${o} bytes, more than the ${s} allowed)`
         );
-      const l = await this.#f(t, i);
-      return this.#l = l, this.#r = l.length, this.#r;
+      const l = await this.#h(t, s);
+      return this.#a = l, this.#i = l.length, this.#i;
     }
-    const r = t.headers.get("Content-Range"), s = r ? Number(r.split("/")[1]) : NaN;
-    if (!Number.isFinite(s))
-      throw new $(
+    const r = t.headers.get("Content-Range"), i = r ? Number(r.split("/")[1]) : NaN;
+    if (!Number.isFinite(i))
+      throw new F(
         `[web-tiff] ${this.#e} answered a range request without a usable Content-Range; the server must support byte ranges`,
         { status: t.status, url: this.#e }
       );
-    return this.#r = s, this.#h = new Uint8Array(await t.arrayBuffer()), s;
+    return this.#i = i, this.#f = new Uint8Array(await t.arrayBuffer()), i;
   }
-  #h = null;
+  #f = null;
   async read(e, t, r) {
-    this.#r == null && await this.getSize(r);
-    const s = Math.min(e, this.#r), i = Math.min(e + t, this.#r);
-    if (i <= s) return new Uint8Array(0);
-    if (this.#l) return this.#l.subarray(s, i);
-    if (this.#h && i <= this.#h.length)
-      return this.#h.subarray(s, i);
+    this.#i == null && await this.getSize(r);
+    const i = Math.min(e, this.#i), s = Math.min(e + t, this.#i);
+    if (s <= i) return new Uint8Array(0);
+    if (this.#a) return this.#a.subarray(i, s);
+    if (this.#f && s <= this.#f.length)
+      return this.#f.subarray(i, s);
     if (r?.aborted) throw new DOMException("aborted", "AbortError");
-    const o = `${s}-${i}`;
-    let a = this.#a.get(o);
-    return (!a || a.controller.signal.aborted) && (a = this.#g(o, s, i)), this.#w(a, r);
+    const o = `${i}-${s}`;
+    let a = this.#l.get(o);
+    return (!a || a.controller.signal.aborted) && (a = this.#g(o, i, s)), this.#u(a, r);
   }
   /**
    * One request for a range, shared by every caller that wants it at once.
@@ -1580,25 +1762,25 @@ class dt {
    * when every caller waiting on it has given up.
    */
   #g(e, t, r) {
-    const s = new AbortController(), i = { controller: s, waiters: 0, promise: null };
-    return i.promise = this.#d({ start: t, end: r }, s.signal).then(async (o) => new Uint8Array(await o.arrayBuffer())).finally(() => {
-      this.#a.get(e) === i && this.#a.delete(e);
-    }), i.promise.catch(() => {
-    }), this.#a.set(e, i), i;
+    const i = new AbortController(), s = { controller: i, waiters: 0, promise: null };
+    return s.promise = this.#p({ start: t, end: r }, i.signal).then(async (o) => new Uint8Array(await o.arrayBuffer())).finally(() => {
+      this.#l.get(e) === s && this.#l.delete(e);
+    }), s.promise.catch(() => {
+    }), this.#l.set(e, s), s;
   }
   /** Wait on a shared request, leaving it early if this caller's signal fires. */
-  #w(e, t) {
-    return e.waiters++, t ? new Promise((r, s) => {
-      let i = !1;
-      const o = () => i ? !1 : (i = !0, e.waiters--, t.removeEventListener("abort", a), !0), a = () => {
-        o() && (e.waiters === 0 && e.controller.abort(), s(new DOMException("aborted", "AbortError")));
+  #u(e, t) {
+    return e.waiters++, t ? new Promise((r, i) => {
+      let s = !1;
+      const o = () => s ? !1 : (s = !0, e.waiters--, t.removeEventListener("abort", a), !0), a = () => {
+        o() && (e.waiters === 0 && e.controller.abort(), i(new DOMException("aborted", "AbortError")));
       };
       t.addEventListener("abort", a, { once: !0 }), e.promise.then(
         (l) => {
           o() && r(l);
         },
         (l) => {
-          o() && s(l);
+          o() && i(l);
         }
       );
     }) : e.promise.finally(() => {
@@ -1606,27 +1788,43 @@ class dt {
     });
   }
 }
-const gt = /* @__PURE__ */ Object.freeze(/* @__PURE__ */ Object.defineProperty({
+const Ct = /* @__PURE__ */ Object.freeze(/* @__PURE__ */ Object.defineProperty({
   __proto__: null,
-  HttpSource: dt
-}, Symbol.toStringTag, { value: "Module" })), P = {
+  HttpSource: Ne
+}, Symbol.toStringTag, { value: "Module" })), b = {
   INIT: "init",
   OPEN: "open",
   READ: "read",
   CLOSE: "close",
   ABORT: "abort",
-  STATS: "stats"
-}, de = {
+  STATS: "stats",
+  /** Host to worker: the bytes (or the error) for one PULL. Not a request. */
+  PUSH: "push"
+}, x = {
   READY: "ready",
-  WARN: "warn"
-};
-function pt(n, e = {}) {
-  if (typeof n == "string" || n instanceof URL)
-    return {
+  WARN: "warn",
+  /** Worker to host: read from a host-side source. See proxy.js. */
+  PULL: "pull",
+  /** Worker to host: the read behind that PULL is no longer wanted. */
+  PULL_ABORT: "pull-abort"
+}, Ot = (n) => typeof n == "string" || n instanceof URL;
+function Ft(n, e = {}) {
+  if (Ot(n))
+    return typeof e.fetch == "function" ? {
+      descriptor: { kind: "proxy", key: null },
+      transfer: [],
+      hostSource: new Ne(Ae(n), {
+        fetch: e.fetch,
+        headers: e.headers,
+        credentials: e.credentials,
+        captureErrorBody: e.captureErrorBody,
+        allowFullDownload: e.allowFullDownload
+      })
+    } : {
       descriptor: {
         kind: "url",
-        url: String(n),
-        headers: e.headers,
+        url: Ae(n),
+        headers: We(e.headers),
         credentials: e.credentials,
         captureErrorBody: e.captureErrorBody,
         allowFullDownload: e.allowFullDownload
@@ -1635,37 +1833,66 @@ function pt(n, e = {}) {
     };
   if (typeof Blob < "u" && n instanceof Blob)
     return { descriptor: { kind: "blob", blob: n }, transfer: [] };
-  if (n instanceof Uint8Array)
+  if (n instanceof Uint8Array) {
+    const r = n.byteOffset === 0 && n.byteLength === n.buffer.byteLength && n.buffer instanceof ArrayBuffer ? n : n.slice();
     return {
-      descriptor: { kind: "bytes", bytes: n },
-      transfer: [n.buffer]
+      descriptor: { kind: "bytes", bytes: r },
+      transfer: [r.buffer]
     };
+  }
   if (n instanceof ArrayBuffer)
     return {
       descriptor: { kind: "bytes", bytes: new Uint8Array(n) },
       transfer: [n]
     };
+  if (X(n))
+    return { descriptor: { kind: "proxy", key: null }, transfer: [], hostSource: n };
   throw new TypeError(
-    "a worker source must be a Blob, a File, or bytes; custom sources only work with an in-process decoder"
+    "openTiff needs a url, a Blob, a File, bytes, or an object with getSize() and read()"
   );
 }
-const wt = "./decode.worker.mjs";
-function mt() {
-  const n = new URL(wt, import.meta.url);
+function _e(n) {
+  return {
+    name: n?.name ?? "Error",
+    message: n?.message ?? String(n),
+    status: n?.status ?? null,
+    url: n?.url ?? null,
+    code: n?.code ?? null,
+    // Set by Decoder.open on failure: the id its diagnostics were raised under.
+    file: n?.fileId ?? null
+  };
+}
+function xt({ name: n, message: e, status: t, url: r, code: i, file: s = null }) {
+  let o;
+  return n === "WebTiffHttpError" ? o = new F(e, { status: t, url: r }) : n === "WebTiffUnsupportedError" ? o = new Pe(e, { code: i }) : n === "AbortError" ? o = new DOMException(e, "AbortError") : o = new m(e, { code: i }), s != null && Object.defineProperty(o, "remoteFile", { value: s }), o;
+}
+function Ae(n) {
+  const e = globalThis.document?.baseURI ?? globalThis.location?.href;
+  try {
+    return e ? new URL(String(n), e).href : String(n);
+  } catch {
+    return String(n);
+  }
+}
+function Lt(n) {
+  const e = n instanceof Uint8Array ? n : n instanceof ArrayBuffer ? new Uint8Array(n) : ArrayBuffer.isView(n) ? new Uint8Array(n.buffer, n.byteOffset, n.byteLength) : null;
+  if (!e) throw new TypeError("a source's read() must return a Uint8Array or ArrayBuffer");
+  return e.slice();
+}
+const Rt = "./decode.worker.mjs";
+function Wt() {
+  const n = new URL(Rt, import.meta.url);
   return new Worker(n, { type: "module" });
 }
-function yt() {
+function Nt() {
   const n = globalThis.navigator?.hardwareConcurrency ?? 4;
   return Math.min(4, Math.max(1, Math.ceil(n / 2)));
 }
-const bt = 32;
-function _t({ name: n, message: e, status: t, url: r, code: s }) {
-  return n === "WebTiffHttpError" ? new $(e, { status: t, url: r }) : n === "WebTiffUnsupportedError" ? new me(e, { code: s }) : n === "AbortError" ? new DOMException(e, "AbortError") : new m(e, { code: s });
-}
-class At {
+const zt = 32;
+class vt {
   #e;
-  #t = /* @__PURE__ */ new Map();
-  #n = 1;
+  #n = /* @__PURE__ */ new Map();
+  #r = 1;
   ready;
   inFlight = 0;
   /** Files open on this worker. A worker with none can be recycled. */
@@ -1684,30 +1911,48 @@ class At {
    * @type {((msg: object) => void) | undefined}
    */
   onWarning;
+  /**
+   * Set by the pool: receives this worker's PULL and PULL_ABORT messages, the
+   * reads of host-side sources. See proxy.js.
+   *
+   * @type {((msg: object) => void) | undefined}
+   */
+  onPull;
+  /** pull id -> AbortController, for the host reads this worker is waiting on. */
+  pulls = /* @__PURE__ */ new Map();
   constructor(e) {
-    this.#e = e, this.ready = new Promise((t) => {
-      const r = (s) => {
-        s.data?.kind === de.READY && (e.removeEventListener("message", r), t());
+    this.#e = e, this.ready = new Promise((t, r) => {
+      const i = () => {
+        e.removeEventListener("message", s), e.removeEventListener("error", o);
+      }, s = (a) => {
+        a.data?.kind === x.READY && (i(), t());
+      }, o = (a) => {
+        i(), r(new m(a?.message || "decode worker failed to start"));
       };
-      e.addEventListener("message", r);
+      e.addEventListener("message", s), e.addEventListener("error", o);
+    }), this.ready.catch(() => {
     }), e.addEventListener("message", (t) => {
       const r = t.data;
-      if (r?.kind === de.WARN) {
+      if (r?.kind === x.WARN) {
         this.onWarning?.(r);
         return;
       }
+      if (r?.kind === x.PULL || r?.kind === x.PULL_ABORT) {
+        this.onPull?.(r);
+        return;
+      }
       if (r?.kind) return;
-      const s = this.#t.get(r.id);
-      s && (this.#s(r.id, s), r.ok ? s.resolve(r.result) : s.reject(_t(r.error)));
+      const i = this.#n.get(r.id);
+      i && (this.#t(r.id, i), r.ok ? i.resolve(r.result) : i.reject(xt(r.error)));
     }), e.addEventListener("error", (t) => {
       const r = new m(t.message ?? "decode worker failed");
-      for (const [s, i] of [...this.#t])
-        this.#s(s, i), i.reject(r);
+      for (const [i, s] of [...this.#n])
+        this.#t(i, s), s.reject(r);
     });
   }
   /** Forget a request: it is answered, failed or abandoned. */
-  #s(e, t) {
-    this.#t.delete(e), this.inFlight--, t.detach?.();
+  #t(e, t) {
+    this.#n.delete(e), this.inFlight--, t.detach?.();
   }
   /**
    * Post a request and wait for its answer.
@@ -1718,41 +1963,116 @@ class At {
    * back afterwards is dropped. The ABORT itself is not a request: it expects no
    * answer and does not count as work in flight.
    */
-  send(e, t = [], { signal: r } = {}) {
+  send(e, t = [], { signal: r, waitForAnswer: i = !1 } = {}) {
     if (r?.aborted)
       return Promise.reject(new DOMException("aborted", "AbortError"));
-    const s = this.#n++;
-    return this.inFlight++, new Promise((i, o) => {
-      const a = { resolve: i, reject: o };
+    const s = this.#r++;
+    return this.inFlight++, new Promise((o, a) => {
+      const l = { resolve: o, reject: a };
       if (r) {
-        const l = () => {
-          this.#t.get(s) === a && (this.#s(s, a), this.#e.postMessage({ op: P.ABORT, target: s }), o(new DOMException("aborted", "AbortError")));
+        const c = () => {
+          this.#n.get(s) === l && (this.#e.postMessage({ op: b.ABORT, target: s }), !i && (this.#t(s, l), a(new DOMException("aborted", "AbortError"))));
         };
-        r.addEventListener("abort", l, { once: !0 }), a.detach = () => r.removeEventListener("abort", l);
+        r.addEventListener("abort", c, { once: !0 }), l.detach = () => r.removeEventListener("abort", c);
       }
-      this.#t.set(s, a), this.#e.postMessage({ ...e, id: s }, t);
+      this.#n.set(s, l);
+      try {
+        this.#e.postMessage({ ...e, id: s }, t);
+      } catch (c) {
+        this.#t(s, l), a(c);
+      }
     });
+  }
+  /** Post something that is not a request. A worker that cannot take it is dead. */
+  post(e, t = []) {
+    try {
+      this.#e.postMessage(e, t);
+    } catch {
+    }
   }
   terminate() {
     this.#e.terminate();
+    for (const t of this.pulls.values()) t.abort();
+    this.pulls.clear();
+    const e = new m("decode worker terminated");
+    for (const [t, r] of [...this.#n])
+      this.#t(t, r), r.reject(e);
   }
 }
-class Pe {
+class ze {
   #e = [];
-  #t = /* @__PURE__ */ new Map();
-  /** `${workerIndex}:${remoteId}` -> the caller's file id. */
   #n = /* @__PURE__ */ new Map();
+  /** `${workerIndex}:${remoteId}` -> the caller's file id. */
+  #r = /* @__PURE__ */ new Map();
   /** Warnings that arrived before that mapping existed, by the same key. */
-  #s = /* @__PURE__ */ new Map();
+  #t = /* @__PURE__ */ new Map();
   /** Mapped, waiting for a subscriber. Released by flushWarnings. */
-  #i = [];
-  #o = 1;
-  #r = /* @__PURE__ */ new Set();
+  #o = [];
+  #s = 1;
+  #i = /* @__PURE__ */ new Set();
   /** How to make a replacement worker; set by createDecoderPool. */
+  #a = null;
+  /** The pool-wide default for a url's `fetch`; see createDecoderPool. */
   #l = null;
-  constructor(e, { spawn: t = null } = {}) {
-    this.#e = e, this.#l = t;
-    for (const r of e) r.onWarning = (s) => this.#a(r, s);
+  /** key -> { source, reads: Set<AbortController> }: host sources workers read. */
+  #c = /* @__PURE__ */ new Map();
+  #h = 1;
+  constructor(e, { spawn: t = null, fetch: r = null } = {}) {
+    this.#e = e, this.#a = t, this.#l = typeof r == "function" ? r : null;
+    for (const i of e) this.#d(i);
+  }
+  /** Route a worker's unsolicited messages to this pool. */
+  #d(e) {
+    e.onWarning = (t) => this.#g(e, t), e.onPull = (t) => this.#p(e, t);
+  }
+  /**
+   * Answer a worker's read of a host-side source.
+   *
+   * The source's own signal is aborted when the worker gives up on the read, when
+   * the file is closed, and when the worker is terminated; an answer to a read
+   * nobody waits for is not sent.
+   */
+  #p(e, t) {
+    if (t.kind === x.PULL_ABORT) {
+      e.pulls.get(t.pull)?.abort(), e.pulls.delete(t.pull);
+      return;
+    }
+    const { pull: r, key: i, what: s, offset: o, length: a } = t, l = this.#c.get(i);
+    if (!l) {
+      e.post({
+        op: b.PUSH,
+        pull: r,
+        ok: !1,
+        error: _e(new m(`[web-tiff] no host source ${i}; was the file closed?`))
+      });
+      return;
+    }
+    const c = new AbortController();
+    e.pulls.set(r, c), l.reads.add(c), (async () => {
+      try {
+        if (s === "size") {
+          const f = await l.source.getSize(c.signal);
+          c.signal.aborted || e.post({ op: b.PUSH, pull: r, ok: !0, result: f });
+        } else {
+          const f = Lt(
+            await l.source.read(o, a, c.signal)
+          );
+          c.signal.aborted || e.post({ op: b.PUSH, pull: r, ok: !0, result: f }, [f.buffer]);
+        }
+      } catch (f) {
+        c.signal.aborted || e.post({ op: b.PUSH, pull: r, ok: !1, error: _e(f) });
+      } finally {
+        e.pulls.delete(r), l.reads.delete(c);
+      }
+    })();
+  }
+  /** Forget a host source, stopping any read of it still running. */
+  #f(e) {
+    const t = this.#c.get(e);
+    if (t) {
+      this.#c.delete(e);
+      for (const r of t.reads) r.abort();
+    }
   }
   /**
    * Subscribe to diagnostics from every file on this pool. Returns an
@@ -1766,20 +2086,24 @@ class Pe {
    * @returns {() => void}
    */
   onWarning(e) {
-    return this.#r.add(e), () => this.#r.delete(e);
+    return this.#i.add(e), () => this.#i.delete(e);
   }
   /** Retranslate a worker-local file id into the one the caller was given. */
-  #a(e, t) {
-    const r = `${this.#e.indexOf(e)}:${t.file}`;
-    if (!this.#n.has(r)) {
-      const s = this.#s.get(r) ?? [];
-      s.length < bt && s.push(t), this.#s.set(r, s);
+  #g(e, t) {
+    if (t.file == null) {
+      this.#u(new E({ ...t, file: null }));
       return;
     }
-    this.#c(new S({ ...t, file: this.#n.get(r) }));
+    const r = `${this.#e.indexOf(e)}:${t.file}`;
+    if (!this.#r.has(r)) {
+      const i = this.#t.get(r) ?? [];
+      i.length < zt && i.push(t), this.#t.set(r, i);
+      return;
+    }
+    this.#u(new E({ ...t, file: this.#r.get(r) }));
   }
-  #c(e) {
-    for (const t of this.#r) t(e);
+  #u(e) {
+    for (const t of this.#i) W(t, e);
   }
   /**
    * Deliver what was raised while opening.
@@ -1789,9 +2113,9 @@ class Pe {
    * delivered before that existed.
    */
   flushWarnings() {
-    const e = this.#i;
-    this.#i = [];
-    for (const t of e) this.#c(t);
+    const e = this.#o;
+    this.#o = [];
+    for (const t of e) this.#u(t);
   }
   /**
    * Where a new file goes: the worker holding the fewest files, then the least
@@ -1799,48 +2123,63 @@ class Pe {
    * spreads both the decode load and the heap growth; a worker left with none
    * can then be recycled.
    */
-  #f() {
+  #w() {
     let e = null;
     for (const t of this.#e)
       t.retiring || (!e || t.files < e.files || t.files === e.files && t.inFlight < e.inFlight) && (e = t);
     return e ?? this.#e[0];
   }
   async open(e, t = {}) {
-    const { signal: r, ...s } = t;
+    const { signal: r, fetch: i, ...s } = t;
     if (r?.aborted) throw new DOMException("aborted", "AbortError");
-    const { descriptor: i, transfer: o } = pt(e, s), a = this.#f();
-    a.files++;
-    let l;
+    const { descriptor: o, transfer: a, hostSource: l } = Ft(e, {
+      ...s,
+      fetch: i ?? this.#l
+    });
+    let c = null;
+    l && (c = this.#h++, o.key = c, this.#c.set(c, { source: l, reads: /* @__PURE__ */ new Set() }));
+    const f = this.#w();
+    f.files++;
+    let u;
     try {
-      l = await a.send({ op: P.OPEN, src: i, options: s }, o);
-    } catch (g) {
-      throw a.files--, g;
+      const w = { blockSize: s.blockSize, cacheBytes: s.cacheBytes, label: s.label };
+      u = await f.send({ op: b.OPEN, src: o, options: w }, a, {
+        signal: r,
+        waitForAnswer: !0
+      });
+    } catch (w) {
+      if (f.files--, c !== null && this.#f(c), w?.remoteFile != null) {
+        const A = `${this.#e.indexOf(f)}:${w.remoteFile}`, M = this.#t.get(A);
+        this.#t.delete(A);
+        for (const L of M ?? []) this.#u(new E({ ...L, file: null }));
+      }
+      throw w;
     }
-    const { id: c, meta: h } = l, u = this.#o++, f = `${this.#e.indexOf(a)}:${c}`;
-    if (this.#t.set(u, { worker: a, remoteId: c }), this.#n.set(f, u), r?.aborted)
-      throw this.close(u), new DOMException("aborted", "AbortError");
-    const d = this.#s.get(f);
-    if (d) {
-      this.#s.delete(f);
-      for (const g of d) this.#i.push(new S({ ...g, file: u }));
+    const { id: h, meta: p } = u, g = this.#s++, d = `${this.#e.indexOf(f)}:${h}`;
+    if (this.#n.set(g, { worker: f, remoteId: h, sourceKey: c }), this.#r.set(d, g), r?.aborted)
+      throw this.close(g), new DOMException("aborted", "AbortError");
+    const y = this.#t.get(d);
+    if (y) {
+      this.#t.delete(d);
+      for (const w of y) this.#o.push(new E({ ...w, file: g }));
     }
-    return { id: u, meta: h };
+    return { id: g, meta: p };
   }
   async read(e, t, { signal: r } = {}) {
-    const s = this.#t.get(e);
-    if (!s) throw new m(`unknown file ${e}`);
-    return s.worker.send({ op: P.READ, file: s.remoteId, req: t }, [], { signal: r });
+    const i = this.#n.get(e);
+    if (!i) throw new m(`unknown file ${e}`);
+    return i.worker.send({ op: b.READ, file: i.remoteId, req: t }, [], { signal: r });
   }
   close(e) {
-    const t = this.#t.get(e);
+    const t = this.#n.get(e);
     if (!t) return;
     const { worker: r } = t;
-    r.files = Math.max(0, r.files - 1), r.send({ op: P.CLOSE, file: t.remoteId }).then((i) => {
-      i?.heapBytes && (r.heapBytes = i.heapBytes);
+    r.files = Math.max(0, r.files - 1), r.send({ op: b.CLOSE, file: t.remoteId }).then((s) => {
+      s?.heapBytes && (r.heapBytes = s.heapBytes);
     }).catch(() => {
-    }), this.#t.delete(e);
-    const s = `${this.#e.indexOf(t.worker)}:${t.remoteId}`;
-    this.#n.delete(s), this.#s.delete(s), this.#i = this.#i.filter((i) => i.file !== e);
+    }), this.#n.delete(e), t.sourceKey != null && this.#f(t.sourceKey);
+    const i = `${this.#e.indexOf(t.worker)}:${t.remoteId}`;
+    this.#r.delete(i), this.#t.delete(i), this.#o = this.#o.filter((s) => s.file !== e);
   }
   /**
    * What each worker holds: its open files, their block-cache bytes, and its heap.
@@ -1850,7 +2189,7 @@ class Pe {
   async stats() {
     return Promise.all(
       this.#e.map(async (e) => {
-        const t = await e.send({ op: P.STATS });
+        const t = await e.send({ op: b.STATS });
         return e.heapBytes = t.heapBytes, { files: t.files.length, cacheBytes: t.cacheBytes, heapBytes: t.heapBytes };
       })
     );
@@ -1870,95 +2209,106 @@ class Pe {
    * @returns {Promise<number>} how many workers were replaced
    */
   async recycleIdle({ minHeapBytes: e = 64 * 1024 * 1024 } = {}) {
-    if (!this.#l) return 0;
+    if (!this.#a) return 0;
     let t = 0;
     return await Promise.all(
-      this.#e.map(async (r, s) => {
+      this.#e.map(async (r, i) => {
         if (r.files > 0 || r.retiring) return;
         try {
-          const o = await r.send({ op: P.STATS });
+          const o = await r.send({ op: b.STATS });
           r.heapBytes = o.heapBytes;
         } catch {
         }
         if (r.files > 0 || r.inFlight > 0 || r.retiring || r.heapBytes < e) return;
         r.retiring = !0;
-        let i;
+        let s;
         try {
-          i = await this.#l();
+          s = await this.#a();
         } catch {
           r.retiring = !1;
           return;
         }
-        i.onWarning = (o) => this.#a(i, o), this.#e[s] = i, r.terminate(), t++;
+        if (r.files > 0 || r.inFlight > 0) {
+          r.retiring = !1, s.terminate();
+          return;
+        }
+        this.#d(s), this.#e[i] = s, r.terminate(), t++;
       })
     ), t;
   }
   terminate() {
     for (const e of this.#e) e.terminate();
-    this.#e = [], this.#t.clear(), this.#n.clear(), this.#s.clear(), this.#i = [], this.#r.clear();
+    this.#e = [];
+    for (const e of [...this.#c.keys()]) this.#f(e);
+    this.#n.clear(), this.#r.clear(), this.#t.clear(), this.#o = [], this.#i.clear();
   }
 }
-async function Et(n = {}) {
+async function Dt(n = {}) {
   if (typeof Worker > "u") return null;
-  const e = ke(n), t = Te(e, n.wasmBaseUrl), r = n.size ?? yt(), s = n.createWorker ?? (n.workerUrl ? () => new Worker(n.workerUrl, { type: "module" }) : mt), i = n.cacheBudget > 0 ? Math.floor(n.cacheBudget / r) : 0, o = async () => {
-    const c = new At(s());
+  const e = Re(n), t = Le(e, n.wasmBaseUrl), r = n.size ?? Nt(), i = n.createWorker ?? (n.workerUrl ? () => new Worker(n.workerUrl, { type: "module" }) : Wt), s = n.cacheBudget > 0 ? Math.floor(n.cacheBudget / r) : 0, o = async () => {
+    const u = new vt(i());
     try {
-      await c.ready, await c.send({ op: P.INIT, wasmUrl: t, cacheBudget: i });
+      await u.ready, await u.send({ op: b.INIT, wasmUrl: t, cacheBudget: s });
     } catch (h) {
-      throw c.terminate(), h;
+      throw u.terminate(), h;
     }
-    return c;
-  }, a = await Promise.all(Array.from({ length: r }, o)), l = new Pe(a, { spawn: o });
-  return n.onWarning && l.onWarning(n.onWarning), l;
+    return u;
+  }, a = await Promise.allSettled(Array.from({ length: r }, o)), l = a.find((u) => u.status === "rejected");
+  if (l) {
+    for (const u of a) u.status === "fulfilled" && u.value.terminate();
+    throw l.reason;
+  }
+  const c = a.map((u) => u.value), f = new ze(c, { spawn: o, fetch: n.fetch });
+  return n.onWarning && f.onWarning(n.onWarning), f;
 }
-const St = /* @__PURE__ */ Object.freeze(/* @__PURE__ */ Object.defineProperty({
+const Ht = /* @__PURE__ */ Object.freeze(/* @__PURE__ */ Object.defineProperty({
   __proto__: null,
-  DecoderPool: Pe,
-  createDecoderPool: Et
+  DecoderPool: ze,
+  createDecoderPool: Dt
 }, Symbol.toStringTag, { value: "Module" }));
 export {
-  Ze as BlobSource,
-  Je as BytesSource,
-  Ue as DEFAULT_CACHE_BYTES,
-  Ne as Decoder,
-  S as Diagnostic,
-  ee as MAX_CHANNELS,
-  R as MAX_PLANES,
+  gt as BlobSource,
+  pt as BytesSource,
+  Ke as DEFAULT_CACHE_BYTES,
+  Ye as Decoder,
+  E as Diagnostic,
+  oe as MAX_CHANNELS,
+  D as MAX_PLANES,
   k as PHOTOMETRIC,
-  B as RESAMPLE,
-  at as SAMPLE_ENCODING_VERSION,
-  _ as SAMPLE_FORMAT,
-  Xe as TiffFile,
-  Ft as VERSION,
-  Me as WebTiffAbortError,
+  $ as RESAMPLE,
+  kt as SAMPLE_ENCODING_VERSION,
+  T as SAMPLE_FORMAT,
+  dt as TiffFile,
+  Qt as VERSION,
+  je as WebTiffAbortError,
   m as WebTiffDecodeError,
-  b as WebTiffError,
-  $ as WebTiffHttpError,
-  me as WebTiffUnsupportedError,
-  je as buildLevels,
-  lt as channelEncodingAt,
-  F as defaultFormat,
-  Rt as enableWebTiff,
-  Wt as inferInterpretation,
-  ve as isCompanionPage,
-  ht as isDisplayReadyChannel,
-  Mt as isIdentityChannel,
-  se as looksLikeIFDPyramid,
-  ft as makeTileSource,
-  D as normalizeChannels,
-  Le as omeChannelsForPlanes,
-  xe as omeColorToHex,
-  Be as onDiagnostic,
-  it as openTiff,
-  Tt as parseOmeChannels,
-  U as planeKey,
-  It as readSampleRangeTags,
-  kt as recycleIdleWorkers,
-  He as resolveLayout,
-  Bt as resolveSampleEncoding,
-  $t as sampleToByte,
-  ct as sampleToUnit,
-  ke as selectBuild,
-  Qe as toSource,
-  Pt as workerStats
+  _ as WebTiffError,
+  F as WebTiffHttpError,
+  Pe as WebTiffUnsupportedError,
+  lt as buildLevels,
+  It as channelEncodingAt,
+  R as defaultFormat,
+  qt as enableWebTiff,
+  Jt as inferInterpretation,
+  st as isCompanionPage,
+  $t as isDisplayReadyChannel,
+  Yt as isIdentityChannel,
+  fe as looksLikeIFDPyramid,
+  Bt as makeTileSource,
+  G as normalizeChannels,
+  et as omeChannelsForPlanes,
+  Je as omeColorToHex,
+  De as onDiagnostic,
+  Tt as openTiff,
+  jt as parseOmeChannels,
+  N as planeKey,
+  Vt as readSampleRangeTags,
+  Zt as recycleIdleWorkers,
+  at as resolveLayout,
+  Kt as resolveSampleEncoding,
+  Xt as sampleToByte,
+  Mt as sampleToUnit,
+  Re as selectBuild,
+  wt as toSource,
+  Gt as workerStats
 };
