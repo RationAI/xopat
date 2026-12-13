@@ -10,6 +10,24 @@ export interface PresetRow {
     slotKey: string | null;
     /** Not preferred in the current context. */
     dimmed: boolean;
+    /** Outside the shown group: listed apart, de-emphasised. */
+    other: boolean;
+}
+
+/** A named set of classes the pickers can be narrowed to. */
+export interface PresetGroup {
+    id: string;
+    name: string;
+    presetIds: string[];
+}
+
+/** Which group of classes the pickers show; the rest are listed apart as "other". */
+export interface PresetScope {
+    groups: PresetGroup[];
+    /** The group shown, null for every group. */
+    selected: string | null;
+    /** The user picked a group (null: all) in a picker. */
+    onSelect?(groupId: string | null): void;
 }
 
 const PALETTE = ["#e53935", "#1e88e5", "#43a047", "#fb8c00", "#8e24aa", "#00acc1", "#fdd835", "#6d4c41", "#d81b60", "#3949ab"];
@@ -24,6 +42,7 @@ export const slotShortcutId = (kind: "select" | "assign", n: number) => `annotat
  */
 export class PresetController {
     private readonly _preferred = new Set<string>();
+    private _scope: PresetScope | null = null;
     private readonly _listeners = new Set<() => void>();
 
     constructor(private readonly host: Host) {
@@ -72,13 +91,21 @@ export class PresetController {
         return this.gl.editingEnabled && this.gl.interactionEnabled && this.gl.visible;
     }
 
+    /** Classes in picker order: those of the shown group first, then the others. Slots follow it. */
+    ordered(): Preset[] {
+        const all = this.all();
+        if (!this._scope) return all;
+        return [...all.filter(p => !this.isOther(p.presetID)), ...all.filter(p => this.isOther(p.presetID))];
+    }
+
     rows(): PresetRow[] {
-        return this.all().map((p, i) => ({
+        return this.ordered().map((p, i) => ({
             id: p.presetID,
             name: this.nameOf(p),
             color: p.color,
             slotKey: i < CLASS_SLOTS ? shortcutLabel(slotShortcutId("select", i + 1)) : null,
             dimmed: this.isUnpreferred(p.presetID),
+            other: this.isOther(p.presetID),
         }));
     }
 
@@ -130,6 +157,36 @@ export class PresetController {
 
     isUnpreferred(id: string): boolean {
         return this._preferred.size > 0 && !this._preferred.has(id);
+    }
+
+    // ------------------------------------------------------------ groups
+
+    get scope(): PresetScope | null {
+        return this._scope;
+    }
+
+    /** Narrow the pickers to a group of classes; null lists every class as one. */
+    setScope(scope: PresetScope | null) {
+        this._scope = scope ? {...scope, groups: scope.groups.filter(g => g && typeof g.id === "string")} : null;
+        this._emit();
+    }
+
+    /** Show another group (null: all of them), as the user's pick. */
+    selectGroup(groupId: string | null) {
+        const scope = this._scope;
+        if (!scope || scope.selected === groupId) return;
+        if (groupId !== null && !scope.groups.some(g => g.id === groupId)) return;
+        scope.selected = groupId;
+        scope.onSelect?.(groupId);
+        this._emit();
+    }
+
+    /** Outside the shown group (or, showing all, outside every group). */
+    isOther(id: string): boolean {
+        const scope = this._scope;
+        if (!scope) return false;
+        const groups = scope.selected === null ? scope.groups : scope.groups.filter(g => g.id === scope.selected);
+        return !groups.some(g => g.presetIds.includes(id));
     }
 
     // ------------------------------------------------------------ vocabulary

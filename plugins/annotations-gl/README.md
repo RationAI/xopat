@@ -98,6 +98,11 @@ does not scale.
 const gui = plugin("gui_annotations_gl");
 gui.showPresets();                               // open the class editor
 gui.setPreferredPresets(["tumor", "stroma"]);    // dim every other class in the pickers
+gui.setPresetScope({                             // pickers show one group, with a switcher and "all";
+    groups: [{id: "set-a", name: "Set A", presetIds: ["tumor", "stroma"]}, …],   // classes outside
+    selected: "set-a",                           // it are listed apart, smaller ("Other classes");
+    onSelect: id => …,                           // the user switched (null: all groups)
+});
 gui.addHandler("render-annotation-presets", e => e.presets.push(myNode));  // add entries to the editor
 gui.addHandler("history-select", e => …);        // the user picked a row: {viewer, id, originalEvent}
 gui.measurements.openPanel(layer, id);

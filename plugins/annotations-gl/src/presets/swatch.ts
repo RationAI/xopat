@@ -14,8 +14,10 @@ export function buildBindList(host: Host, presets: PresetController, options: {m
         disabled: !presets.enabled,
         maxHeight: options.maxHeight,
         empty: options.empty,
+        scope: presets.scope,
         t: key => host.t(key),
         onBind: (id: string, side: Button, explicit: boolean) => { presets.bind(id, side, {toggle: explicit}); },
+        onSelectGroup: groupId => presets.selectGroup(groupId),
     }).create();
 }
 

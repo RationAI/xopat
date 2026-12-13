@@ -1,5 +1,6 @@
 import type {GL, Host} from "./env";
 import {PresetController} from "./presets/controller";
+import type {PresetScope} from "./presets/controller";
 import {PresetEditor, RENDER_EVENT} from "./presets/editor";
 import {AnnotationToolbar} from "./toolbar";
 import {AnnotationShortcuts, normalizeQuickDraw} from "./shortcuts";
@@ -240,6 +241,19 @@ export class AnnotationsGLGui extends (XOpatPlugin as any) implements Host {
 
     isUnpreferredPreset(id: string): boolean {
         return this.presets?.isUnpreferred(id) ?? false;
+    }
+
+    /**
+     * Narrow the class pickers to one group of classes, with a switcher between
+     * the groups and "all"; classes outside the shown group are listed apart.
+     * Null lifts the grouping.
+     */
+    setPresetScope(scope: PresetScope | null) {
+        this.presets?.setScope(scope);
+    }
+
+    get presetScope(): PresetScope | null {
+        return this.presets?.scope ?? null;
     }
 
     /** Name of the plugin event listeners use to add entries to the class editor. */

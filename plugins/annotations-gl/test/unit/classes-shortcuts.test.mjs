@@ -202,6 +202,32 @@ test("rows carry the slot key of the first nine classes and dim what is not pref
     expect(presets.isUnpreferred(rows[0].id)).toBe(false);
 });
 
+test("a group scope lists the shown group first, the rest apart, and slots follow that order", () => {
+    const { host, bound } = makeHost();
+    const presets = new m.PresetController(host);
+    const shortcuts = new m.AnnotationShortcuts(host, presets, { classSlots: true, quickDrawShapes: false, quickDraw: [] });
+    const [a, b, c] = [presets.create(), presets.create(), presets.create()].map(p => p.presetID);
+    const picks = [];
+    presets.setScope({
+        groups: [{ id: "g1", name: "One", presetIds: [a] }, { id: "g2", name: "Two", presetIds: [c] }],
+        selected: "g2",
+        onSelect: id => picks.push(id),
+    });
+    expect(presets.rows().map(r => [r.id, r.other])).toEqual([[c, false], [a, true], [b, true]]);
+    expect(shortcuts.selectSlot(0)).toBe(true);
+    expect(bound.primary).toBe(c);
+
+    presets.selectGroup(null);
+    expect(picks).toEqual([null]);
+    expect(presets.rows().map(r => [r.id, r.other])).toEqual([[a, false], [c, false], [b, true]]);
+    presets.selectGroup("missing");
+    expect(presets.scope.selected).toBeNull();
+
+    presets.setScope(null);
+    expect(presets.rows().map(r => r.id)).toEqual([a, b, c]);
+    expect(presets.rows().some(r => r.other)).toBe(false);
+});
+
 test("a closed vocabulary locks the name and its field of classes that come from it", () => {
     const { host, state, gl } = makeHost();
     const presets = new m.PresetController(host);
