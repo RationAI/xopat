@@ -60,7 +60,9 @@ Job flow
    (shortened; hover for the full text); clicking it fits the ROI. Job History shows the message under a failed job.
 5. On `COMPLETED`, outputs are read from the job (`scope.jobs.get`) using the EAD `io`:
    - `collection` with `items.reference` is decoded by the `empaia` convertor and shown on the overlay.
-   - `collection` without a reference holds values, shown in a "Job Results" window.
+   - `collection` without a reference holds values, shown in a "Job Results" window under the
+     output's `label` from the viewer config (else its EAD key). Numbers keep at most 3 decimals
+     without trailing zeroes; a single value is shown alone, several with their index.
 6. Every job with an id is recorded in the history together with its inputs and ROI bounds, so
    it can be rerun with an editable copy of its inputs and job name (pre-filled with the source
    job's name). A rerun keeps the source job's case and stores

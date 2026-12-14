@@ -399,12 +399,26 @@ class JobHistoryCard extends UI.BaseComponent {
     }
 }
 
-/** One output collection as a heading and an index: value list. */
-function renderOutputValues({ key, items }, headingSize = 'text-sm') {
+/** A value with at most 3 decimals and no trailing zeroes (123, 0.5, 12.346); non-numbers as they are. */
+function formatOutputValue(value) {
+    const n = typeof value === 'number' ? value : Number(value);
+    if (value === null || value === '' || typeof value === 'boolean' || !Number.isFinite(n)) return String(value);
+    // + 0 turns a -0 left by rounding (e.g. -0.0004) into 0
+    const rounded = Math.round(n * 1000) / 1000 + 0;
+    return rounded.toLocaleString('en-US', { maximumFractionDigits: 3, useGrouping: false });
+}
+
+/**
+ * One output collection: its label from the viewer config (else the EAD key) and its values.
+ * A single value is shown alone; several keep their position in the collection.
+ */
+function renderOutputValues({ key, label, items }, headingSize = 'text-sm') {
+    const lines = items.length === 1
+        ? [formatOutputValue(items[0].value)]
+        : items.map((item, idx) => `${idx}: ${formatOutputValue(item.value)}`);
     return div({ class: 'mb-2' },
-        div({ class: `${headingSize} font-medium mb-1` }, key),
-        pre({ class: 'text-xs font-mono opacity-80 whitespace-pre-wrap' },
-            items.map((item, idx) => `${idx}: ${Number(item.value).toFixed(4)}`).join('\n')),
+        div({ class: `${headingSize} font-medium mb-1` }, label || key),
+        pre({ class: 'text-xs font-mono opacity-80 whitespace-pre-wrap' }, lines.join('\n')),
     );
 }
 

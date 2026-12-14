@@ -288,6 +288,18 @@ addPlugin('analyze-dev', class extends XOpatPlugin {
                 return [];
             }
 
+            const config = await this._loadViewerConfig(appId, ead);
+            const resolveOutput = globalThis.EmpationAPI?.V3?.resolveOutput;
+            // A label that cannot be resolved falls back to the EAD key; it never drops the value.
+            const outputLabel = (key) => {
+                if (!config || !resolveOutput) return undefined;
+                try {
+                    return resolveOutput(config, ead, key, 'standalone').label;
+                } catch (e) {
+                    console.warn('[analyze] failed to resolve the label of output', key, e);
+                    return undefined;
+                }
+            };
             const results = [];
             for (const key of valueKeys) {
                 const collectionId = job.outputs[key];
@@ -299,7 +311,7 @@ addPlugin('analyze-dev', class extends XOpatPlugin {
                     if (!result?.items?.length) {
                         continue;
                     }
-                    results.push({ key, items: result.items });
+                    results.push({ key, label: outputLabel(key), items: result.items });
                 } catch (e) {
                     console.warn('[analyze] failed to fetch values for key', key, e);
                 }
@@ -504,19 +516,26 @@ addPlugin('analyze-dev', class extends XOpatPlugin {
      * Returns {} when the app has no config or it cannot be fetched.
      */
     async _resolveViewerInputs(appId, ead, mode) {
+        const config = await this._loadViewerConfig(appId, ead);
+        if (!config) return {};
+        return globalThis.EmpationAPI.V3.resolveModeInputs(config, ead, mode.toLowerCase());
+    }
+
+    /** The app's normalized viewer config, or null when it has none or it cannot be fetched. */
+    async _loadViewerConfig(appId, ead) {
         const lib = globalThis.EmpationAPI?.V3;
         const api = singletonModule('empation-api')?.V3;
-        if (!lib?.normalizeViewerConfig || !api) return {};
+        if (!lib?.normalizeViewerConfig || !api) return null;
         try {
             const raw = await api.rationai?.viewerConfig?.get?.(appId);
             const { config, issues } = lib.normalizeViewerConfig(raw, ead);
             // 'info' issues lose nothing (e.g. annotation outputs that only carry a label)
             const problems = issues.filter(issue => issue.severity !== 'info');
             if (problems.length) console.warn(`[analyze] Viewer config issues for ${appId}:`, problems);
-            return lib.resolveModeInputs(config, ead, mode.toLowerCase());
+            return config;
         } catch (e) {
             console.warn('[analyze] Failed to fetch viewer config for', appId, e);
-            return {};
+            return null;
         }
     }
 
