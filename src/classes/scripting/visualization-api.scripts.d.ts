@@ -242,6 +242,12 @@ export type VisualizationRegionRenderOptions = {
      * the raw slide image only.
      */
     layers?: "active" | "background";
+    /**
+     * Composite onto alpha 0 instead of the viewer backdrop, so the alpha channel reports where
+     * a layer actually painted. Without it every pixel comes back opaque — a region overhanging
+     * the slide edge reads as backdrop-coloured "data". Pass it whenever the pixels are measured.
+     */
+    transparent?: boolean;
     /** World item index the region coordinates refer to. Default 0 (the background image). */
     refIndex?: number;
     /** Pixel-count guard; region canvas default 4096*4096, pixel readback default 1024*1024. */
