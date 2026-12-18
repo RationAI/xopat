@@ -2,7 +2,7 @@
     "id": "annotation-measurements",
     "name": "%meta.name%",
     "description": "%meta.description%",
-    "version": "0.2.0",
+    "version": "0.3.0",
     "includes": [
         "statistics.js",
         "polygon-rasterizer.js",
@@ -12,6 +12,7 @@
         "measurement-engine.js",
         "ui/format.js",
         "ui/picker.js",
+        "ui/inspector.js",
         "ui/workspace.js",
         "ui/popover.js",
         "index.js",

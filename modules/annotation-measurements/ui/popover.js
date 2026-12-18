@@ -93,6 +93,15 @@
                     title: this.t('tissueRatioHint'),
                     onclick: () => this.deriveTissue(),
                 }, span({ class: 'ph-light ph-circles-three' }), this.tissueLabel = span({ class: 'hidden' }, ''));
+                this.inspectBtn = button({
+                    type: 'button',
+                    class: 'btn btn-xs btn-ghost px-1.5',
+                    title: this.t('inspector.openHint'),
+                    onclick: async () => {
+                        if (this.engine.lastDebug?.object !== this._object) await this.measure();
+                        this.module.openInspector();
+                    },
+                }, span({ class: 'ph-light ph-magnifying-glass' }));
                 this.panelBtn = button({
                     type: 'button',
                     class: 'btn btn-xs btn-ghost',
@@ -118,7 +127,7 @@
                     this.pixelRows,
                     this.reasonLine,
                     div({ class: 'flex items-center gap-1 pt-1 min-w-0' },
-                        this.measureBtn, this.tissueBtn, this.panelBtn, this.footer),
+                        this.measureBtn, this.tissueBtn, this.inspectBtn, this.panelBtn, this.footer),
                 );
                 this._window = new UI.FloatingWindow({
                     id: this.windowId,
@@ -145,7 +154,7 @@
             _row(r) {
                 return div({ class: 'flex justify-between gap-3', title: r.help || '' },
                     span({ class: 'opacity-70' }, r.label),
-                    span({ class: `font-mono${r.computed ? '' : ' opacity-40'}` }, r.value));
+                    span({ class: `font-mono${r.computed ? '' : ' opacity-40'}${r.warn ? ' text-warning' : ''}` }, r.value));
             }
 
             // ── render ──────────────────────────────────────────────────────
@@ -167,7 +176,7 @@
                 this.geometryRows.replaceChildren(...rows.filter((r) => r.group === 'geometry').map((r) => this._row(r)));
                 this.pixelRows.replaceChildren(...rows.filter((r) => r.group === 'pixels').map((r) => this._row(r)));
 
-                const sampled = fmt.samplingSummary(this.engine, object, cfg, this.t);
+                const sampled = fmt.samplingSummary(this.engine, object, cfg, this.t, viewer);
                 this.pixelStatus.textContent = sampled || this.t('notSampled');
                 this.pixelStatus.classList.toggle('text-warning', !sampled && !this._busy);
 
@@ -202,7 +211,7 @@
                 this._populate();
                 try {
                     const res = await this.engine.computeForObject(fmt.viewerOf(this.annotations, object), object, {
-                        ...this.module.samplingConfig(), includeComponents: true,
+                        ...this.module.samplingConfig(), includeComponents: true, keepDebug: true,
                     });
                     this._reason = res?.reason || null;
                 } catch (err) {
@@ -223,7 +232,7 @@
                 this._populate();
                 try {
                     const res = await this.module.deriveTissueMask(fmt.viewerOf(this.annotations, object), { subject: object });
-                    this._reason = res?.reason || null;
+                    this._reason = res?.reason || (res?.clippedByView ? 'tissue-clipped' : null);
                 } finally {
                     this._busy = null;
                 }

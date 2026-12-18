@@ -34,7 +34,8 @@
     "percentPositive": "% positive",
     "components": "Objects",
     "density": "Density",
-    "tissueRatio": "Tissue ratio"
+    "tissueRatio": "Tissue ratio",
+    "coverage": "Data coverage"
   },
   "menuRoot": "Measurements",
   "menuMeasurePixels": "Measure pixels",
@@ -49,7 +50,10 @@
     "mean": "Mean intensity (0–255) of the sampled channel over the pixels inside the annotation.",
     "percentPositive": "Share of the sampled pixels at or above the threshold.",
     "components": "Number of separate positive blobs (4-connected) inside the annotation.",
-    "density": "Positive blobs per mm² of annotation area. Needs a µm-calibrated slide."
+    "density": "Positive blobs per mm² of annotation area. Needs a µm-calibrated slide.",
+    "median": "Median intensity (0–255) of the sampled channel over the pixels inside the annotation.",
+    "coverage": "Share of the annotation that held image data. The rest lies outside the slide or where no tile exists, and is left out of every pixel metric.",
+    "tissueRatioClipped": "Annotation area ÷ area of the tissue mask derived around it. The mask ran off the edge of the view when it was derived, so this is the share of the VISIBLE tissue only — zoom out until the whole tissue section is on screen and derive again."
   },
   "sectionGeometry": "Geometry",
   "sectionPixels": "Pixel sampling",
@@ -119,15 +123,15 @@
   "slideInfo": "{{name}} · {{mpp}}",
   "noCalibration": "no µm calibration",
   "reason": {
-    "noApi": "Visualization API isn't reachable from this module. Reload the page; if it keeps failing, the build is missing the visualization-api global bridge.",
+    "noApi": "The visualization API is not available, so regions cannot be rendered off-screen.",
     "noActiveVisualization": "No visualization is active. Enable a visualization layer first, then measure again.",
     "noVisualization": "No visualization is active. Enable a visualization layer first, then measure again.",
     "outOfViewport": "{{count}} annotation(s) are off-screen. Pan/zoom to bring them into view; partial overlaps are sampled automatically.",
-    "tooSmall": "{{count}} annotation(s) are below the 16-pixel minimum after downscaling.",
-    "renderFailed": "Standalone render failed for {{count}} annotation(s). Try toggling the active visualization off and on; check the browser console for details.",
+    "tooSmall": "{{count}} annotation(s) are smaller than 16 pixels even at the slide's full resolution.",
+    "renderFailed": "The off-screen render failed for {{count}} annotation(s). Details are in the application log.",
     "renderEmpty": "Standalone render produced no pixels for {{count}} annotation(s).",
     "noSample": "Sampler returned no data for {{count}} annotation(s).",
-    "noCoverage": "{{count}} annotation(s) cover an unpainted region (no tile loaded there, or a fully transparent overlay). Nothing to measure.",
+    "noCoverage": "{{count}} annotation(s) lie where the slide has no image data (outside the slide, or no tile there). Nothing to measure.",
     "noBackground": "No background image layer is available to sample.",
     "noImage": "No image is open in this viewer.",
     "noDrawer": "This viewer has no renderer able to sample off-screen.",
@@ -144,7 +148,9 @@
     "noPathology": "Tissue derivation needs the pathology module, which is not loaded.",
     "tissueEmpty": "No tissue was detected in this view.",
     "unknown": "{{count}} annotation(s) failed with no specific reason.",
-    "generic": "{{count}} annotation(s) failed ({{- reason}})."
+    "generic": "{{count}} annotation(s) failed ({{- reason}}).",
+    "notArea": "{{count}} annotation(s) are open shapes (ruler, polyline) with no area, so there are no pixels inside to measure.",
+    "tissueClipped": "The tissue mask runs off the edge of the view, so the ratio covers the visible tissue only. Zoom out until the whole section is visible and derive again."
   },
   "swapOperands": "Swap the two sides",
   "swapNotForComposition": "Composition breaks down a single region, so there is nothing to swap",
@@ -164,5 +170,61 @@
   "tissueEmpty": "No tissue was detected in this view.",
   "thresholdNoteAuto": "auto threshold {{value}} · {{- channel}} — computed per annotation, so rows are not comparable",
   "thresholdNoteFixed": "threshold {{value}} · {{- channel}}",
-  "tissueUnavailable": "Tissue mask — needs the pathology module"
+  "tissueUnavailable": "Tissue mask — needs the pathology module",
+  "sampledStale": "Measured under other settings — press Measure to update.",
+  "histogramHint": "Distribution of the sampled channel (0–255) inside the annotation. The line is the threshold; everything right of it counts as positive.",
+  "progressSkipped": "{{done}} / {{total}} · {{skipped}} skipped",
+  "batchCancelled": "Cancelled after {{done}} of {{total}}.",
+  "batchSkipped": "{{measured}} measured, {{skipped}} not:",
+  "csvEmpty": "The table is empty — open it and pick a scope first.",
+  "csvDownloaded": "The clipboard is not available here, so the table was saved as measurements.csv.",
+  "copyFailed": "Could not copy: the clipboard is not available in this window.",
+  "ratioNaNumerator": "Ratio unavailable — the left side is an open shape with no area.",
+  "distanceCrossing": "Boundaries cross — distance 0",
+  "distanceInside": "Inside the target — {{d}} to its boundary",
+  "distanceContains": "Contains the target — {{d}} between boundaries",
+  "clippedMark": "(view)",
+  "inspector": {
+    "title": "Measurement inspector",
+    "openHint": "Inspect what was sampled: the rendered pixels, which of them counted, the threshold cut and the objects found.",
+    "empty": "Nothing to inspect yet. Measure a single annotation from the panel or its popover first.",
+    "ok": "measured",
+    "stageHint": "Which stage of the measurement to show",
+    "stage": {
+      "sampled": "1 · Rendered region",
+      "counted": "2 · Pixels counted",
+      "intensity": "3 · Channel intensity",
+      "positive": "4 · Positive (≥ threshold)",
+      "objects": "5 · Objects"
+    },
+    "onSlide": "Show on slide",
+    "onSlideHint": "Lay the selected stage over the slide where it was sampled, to check that it lines up with the annotation.",
+    "histogramHint": "Histogram of the counted pixels; the line is the threshold.",
+    "remeasure": "Measure again",
+    "remeasureHint": "Sample this annotation again with the current settings.",
+    "copy": "Copy details",
+    "copyHint": "Copy the numbers below as JSON, e.g. for a bug report. No pixels and no slide name are included.",
+    "copied": "Details copied.",
+    "fact": {
+      "settings": "Sampled from",
+      "region": "Region (x, y · size)",
+      "grid": "Sample grid",
+      "resolution": "Resolution",
+      "coverage": "Pixels with data",
+      "threshold": "Threshold",
+      "timing": "Time",
+      "cache": "Result"
+    },
+    "resolutionValue": "{{mpp}} µm/px (set: {{target}})",
+    "resolutionPx": "1 : {{downscale}} of native",
+    "coverageValue": "{{covered}} of {{total}} ({{- pct}})",
+    "thresholdAuto": "{{value}} (auto)",
+    "thresholdFixed": "{{value}} (fixed)",
+    "timingValue": "render {{render}} ms · total {{total}} ms",
+    "cache": {
+      "current": "current",
+      "stale": "out of date — settings, shape or rendering changed",
+      "none": "not stored"
+    }
+  }
 }

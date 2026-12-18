@@ -299,6 +299,12 @@
             fabric.clearAnnotationSelection?.(false);
             return;
         }
+        // One call for the whole set: selecting one by one raises a selection
+        // event — and a full panel refresh — per annotation.
+        if (typeof fabric.selectAnnotations === 'function') {
+            fabric.selectAnnotations(live, { clearPrevious: true });
+            return;
+        }
         live.forEach((o, i) => fabric.selectAnnotation?.(o, false, i === 0));
     }
 

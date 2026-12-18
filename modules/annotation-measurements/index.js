@@ -13,6 +13,7 @@
             super();
             this._workspace = null;
             this._popover = null;
+            this._inspector = null;
 
             // Keep the handle: anything that renders a label must await this. i18next is
             // already initialised by now, so a `t()` before the bundle registers returns
@@ -88,9 +89,20 @@
             return {
                 source: this.getOption('source', 'rendered'),
                 channel: this.getOption('channel', 'V'),
-                threshold: auto ? 'auto' : (Number(this.getOption('threshold', 128)) || 128),
+                threshold: auto ? 'auto' : this.fixedThreshold(),
                 targetMpp: Number(this.getOption('targetMpp', 1)) || 1,
             };
+        }
+
+        /**
+         * The stored fixed threshold. 0 is a legitimate cut ("everything is
+         * positive"), so it must survive the read — `Number(v) || 128` turned it
+         * into 128 while the slider still showed 0.
+         */
+        fixedThreshold() {
+            const raw = this.getOption('threshold', 128);
+            const t = raw === null || raw === '' ? NaN : Number(raw);
+            return Number.isFinite(t) ? Math.min(255, Math.max(0, t)) : 128;
         }
 
         get annotations() {
@@ -117,14 +129,46 @@
             return Number(this.getOption('tissueFactor', 0.25)) || 0.25;
         }
 
-        /** Width of the current viewport in image px — the unit proximity is quoted in. */
+        /**
+         * Width of the current viewport in image px — the unit proximity is quoted
+         * in. Measured along the view's own top edge, so a rotated viewport reports
+         * its width and not the width of its bounding box.
+         */
         _viewportWidthImagePx(viewer) {
             const image = viewer?.scalebar?.getReferencedTiledImage?.() || viewer?.world?.getItemAt?.(0);
-            const bounds = viewer?.viewport?.getBounds?.();
+            const vp = viewer?.viewport;
+            const bounds = vp?.getBoundsNoRotate?.(true) || vp?.getBounds?.(true);
             if (!image || !bounds) return NaN;
             const tl = image.viewportToImageCoordinates(bounds.x, bounds.y);
-            const br = image.viewportToImageCoordinates(bounds.x + bounds.width, bounds.y + bounds.height);
-            return Math.abs(br.x - tl.x);
+            const tr = image.viewportToImageCoordinates(bounds.x + bounds.width, bounds.y);
+            return Math.hypot(tr.x - tl.x, tr.y - tl.y);
+        }
+
+        /**
+         * Does any island reach the edge of what the viewer shows? The mask is
+         * derived from the CURRENT VIEW, so an island running off-screen is cut
+         * there: its area is the visible part only, and a ratio against it changes
+         * with the zoom. Callers surface this instead of presenting the ratio as a
+         * property of the slide.
+         */
+        _clippedByView(viewer, islands) {
+            const NS = global.AnnotationMeasurements;
+            const image = viewer?.scalebar?.getReferencedTiledImage?.() || viewer?.world?.getItemAt?.(0);
+            const view = image ? NS.viewBoundsImagePx(viewer, image) : null;
+            // A rotated view has no axis-aligned edge to compare against: say "cut"
+            // rather than claim a mask is whole when that was not checked.
+            const rotation = viewer?.viewport?.getRotation?.(true) || 0;
+            if (!view) return false;
+            if (Math.abs(rotation % 360) > 1e-6) return true;
+            const tol = Math.max(view.width, view.height) * 0.005;
+            for (const island of islands) {
+                const r = island.getBoundingRect?.(true, true);
+                if (!r) continue;
+                if (r.left <= view.x + tol || r.top <= view.y + tol
+                    || r.left + r.width >= view.x + view.width - tol
+                    || r.top + r.height >= view.y + view.height - tol) return true;
+            }
+            return false;
         }
 
         /**
@@ -185,14 +229,18 @@
          * @param {number} [opts.factor] reach as a fraction of the viewport width
          * @param {*} [opts.presetID] move kept islands into this class
          * @param {string} [opts.driver] pathology tissue driver
+         * The mask is derived from the CURRENT VIEW (that is what the pathology
+         * module segments), so `clippedByView` reports whether an island ran off the
+         * edge of it — in which case the ratio describes the visible tissue only.
+         *
          * @return {Promise<{islands: fabric.Object[], ratio: number, annotationAreaPx: number,
-         *   tissueAreaPx: number, reason: string|null}>} `reason` is a `reason.*` key
+         *   tissueAreaPx: number, clippedByView: boolean, reason: string|null}>} `reason` is a `reason.*` key
          *   (`no-pathology`, `no-image`, `tissue-empty`, or the error message) when
          *   nothing was derived.
          */
         async deriveTissueMask(viewer, opts = {}) {
             const NS = global.AnnotationMeasurements;
-            const none = (reason) => ({ islands: [], ratio: NaN, annotationAreaPx: NaN, tissueAreaPx: NaN, reason });
+            const none = (reason) => ({ islands: [], ratio: NaN, annotationAreaPx: NaN, tissueAreaPx: NaN, clippedByView: false, reason });
             const pathology = this.pathology();
             if (!pathology) return none('no-pathology');
             const annotations = this.annotations;
@@ -205,6 +253,10 @@
             const list = () => NS.ui.format.annotationsIn(annotations, viewer);
             const before = new Set(list().map((o) => o.incrementId));
 
+            // A mask derived for this subject before is replaced, not added to: each
+            // call used to leave another layer of the same polygons on the slide.
+            const previousMask = subject ? this.getEngine().tissueIslandsOf(subject) : [];
+
             let islands = [];
             try {
                 await pathology.annotateTissue(viewer, { driver: opts.driver });
@@ -212,6 +264,9 @@
                 if (!created.length) return none('tissue-empty');
 
                 islands = this._keepIslands(viewer, fabric, subject, created, factor);
+                for (const old of previousMask) {
+                    if (NS.ui.picker.isLive(annotations, old)) fabric.deleteAnnotation(old);
+                }
 
                 // Fabric draws (and hit-tests) the active object on top regardless of
                 // stacking order, so drop the selection before reordering — the same
@@ -231,18 +286,20 @@
             }
 
             let ratio = NaN, annotationAreaPx = NaN, tissueAreaPx = NaN;
+            const clippedByView = this._clippedByView(viewer, islands);
             if (subject) {
                 const r = this.getEngine().areaRatioAgainstSet(viewer, subject, islands) || {};
                 ratio = r.ratio;
                 annotationAreaPx = r.numeratorAreaPx;
                 tissueAreaPx = r.denominatorAreaPx;
                 this.getEngine().setTissueRatio(subject, {
-                    ratio, annotationAreaPx, tissueAreaPx,
+                    ratio, annotationAreaPx, tissueAreaPx, clippedByView,
+                    islands,
                     islandIds: islands.map((o) => o.incrementId),
                     islandCount: islands.length,
                 });
             }
-            return { islands, ratio, annotationAreaPx, tissueAreaPx, reason: null };
+            return { islands, ratio, annotationAreaPx, tissueAreaPx, clippedByView, reason: null };
         }
 
         /**
@@ -270,6 +327,20 @@
             }
             this._popover.showFor(annotation);
             return this._popover;
+        }
+
+        /**
+         * Opens the sample inspector: what the last single measurement actually
+         * read — the rendered pixels, which of them counted, the threshold cut and
+         * the objects found. See `ui/inspector.js`.
+         */
+        async openInspector() {
+            await this.whenLocaleReady();
+            if (!this._inspector) {
+                this._inspector = global.AnnotationMeasurements.ui.createInspector({ module: this });
+            }
+            this._inspector.open();
+            return this._inspector;
         }
 
         _registerUiEntries() {

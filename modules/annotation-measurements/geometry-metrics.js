@@ -144,12 +144,17 @@
 
     /** Summed area of a set, skipping members that cannot be measured. */
     function summedArea(annotations, objects) {
-        let total = 0;
+        return measuredArea(annotations, objects).total;
+    }
+
+    /** {@link summedArea} plus how many members actually had an area. */
+    function measuredArea(annotations, objects) {
+        let total = 0, measured = 0;
         for (const o of objects || []) {
             const a = areaOf(annotations, o);
-            if (Number.isFinite(a)) total += a;
+            if (Number.isFinite(a)) { total += a; measured++; }
         }
-        return total;
+        return { total, measured };
     }
 
     /**
@@ -162,12 +167,18 @@
      *
      * Areas are summed, not unioned — two overlapping members count twice. That is
      * the same convention `areaRatioAgainstSet` has always used for the denominator.
+     *
+     * A side none of whose members has an area (a ruler, a polyline) makes the ratio
+     * unavailable — `reason` says which side. It used to sum to 0 and report "0.0 %",
+     * a number for a question that has no answer.
      */
     function areaRatioBetweenSets(annotations, numeratorObjects, denominatorObjects) {
-        const na = summedArea(annotations, numeratorObjects);
-        const da = summedArea(annotations, denominatorObjects);
-        if (!(da > 0)) return { ratio: NaN, numeratorAreaPx: na, denominatorAreaPx: da };
-        return { ratio: na / da, numeratorAreaPx: na, denominatorAreaPx: da };
+        const n = measuredArea(annotations, numeratorObjects);
+        const d = measuredArea(annotations, denominatorObjects);
+        const out = { ratio: NaN, numeratorAreaPx: n.total, denominatorAreaPx: d.total, reason: null };
+        if (!n.measured) return { ...out, numeratorAreaPx: NaN, reason: 'numerator-no-area' };
+        if (!(d.total > 0)) return { ...out, reason: 'denominator-no-area' };
+        return { ...out, ratio: n.total / d.total };
     }
 
     // ─── preset composition ──────────────────────────────────────────────────
@@ -254,15 +265,83 @@
         return Math.hypot(px - cx, py - cy);
     }
 
-    function ringToRingMinDistance(ringA, ringB) {
+    /**
+     * Walk the segments of an outline. A closed outline has an edge from its last
+     * point back to its first; an open path (polyline, ruler) does not — treating it
+     * as closed measured distances to a chord nobody drew.
+     */
+    function eachSegment(ring, closed, fn) {
+        const n = ring.length;
+        for (let i = closed ? 0 : 1, j = closed ? n - 1 : 0; i < n; j = i++) {
+            if (fn(ring[j], ring[i]) === true) return true;
+        }
+        return false;
+    }
+
+    function ringToRingMinDistance(ringA, ringB, closedB = true) {
         let min = Infinity;
         for (const p of ringA) {
-            for (let i = 0, n = ringB.length, j = n - 1; i < n; j = i++) {
-                const d = pointToSegment(p.x, p.y, ringB[j].x, ringB[j].y, ringB[i].x, ringB[i].y);
+            eachSegment(ringB, closedB, (a, b) => {
+                const d = pointToSegment(p.x, p.y, a.x, a.y, b.x, b.y);
                 if (d < min) min = d;
-            }
+            });
         }
         return min;
+    }
+
+    function orient(a, b, c) {
+        return (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+    }
+
+    function onSegment(a, b, p) {
+        return Math.min(a.x, b.x) <= p.x && p.x <= Math.max(a.x, b.x)
+            && Math.min(a.y, b.y) <= p.y && p.y <= Math.max(a.y, b.y);
+    }
+
+    /** Do segments ab and cd share a point (touching and collinear overlap included)? */
+    function segmentsIntersect(a, b, c, d) {
+        const o1 = orient(a, b, c), o2 = orient(a, b, d), o3 = orient(c, d, a), o4 = orient(c, d, b);
+        if (((o1 > 0 && o2 < 0) || (o1 < 0 && o2 > 0)) && ((o3 > 0 && o4 < 0) || (o3 < 0 && o4 > 0))) return true;
+        return (o1 === 0 && onSegment(a, b, c)) || (o2 === 0 && onSegment(a, b, d))
+            || (o3 === 0 && onSegment(c, d, a)) || (o4 === 0 && onSegment(c, d, b));
+    }
+
+    function ringsCross(ringA, closedA, ringB, closedB) {
+        return eachSegment(ringA, closedA, (a, b) =>
+            eachSegment(ringB, closedB, (c, d) => segmentsIntersect(a, b, c, d)));
+    }
+
+    /**
+     * Closest approach of two outlines and how they relate.
+     *
+     * Vertex-to-edge distance alone is the right answer only when the outlines are
+     * apart: two outlines whose EDGES cross have distance 0, yet every vertex can
+     * be far from every edge of the other (two overlapping squares reported 5 px of
+     * clearance). So crossing is tested first.
+     *
+     * One outline wholly inside the other is NOT zero: this is a boundary distance,
+     * and "how far is the tumour from the edge of the specimen it lies in" is the
+     * margin measurement this exists for. `relation` says which case it was, so a
+     * surface can word the number correctly.
+     *
+     * @return {{distancePx: number, relation: 'apart'|'crossing'|'inside'|'contains'}}
+     */
+    function outlineDistance(ringA, closedA, ringB, closedB) {
+        if (ringsCross(ringA, closedA, ringB, closedB)) return { distancePx: 0, relation: 'crossing' };
+        const distancePx = Math.min(
+            ringToRingMinDistance(ringA, ringB, closedB),
+            ringToRingMinDistance(ringB, ringA, closedA)
+        );
+        // No edges cross, so one vertex decides containment for the whole outline.
+        let relation = 'apart';
+        if (closedB && pointInRing(ringA[0], ringB)) relation = 'inside';
+        else if (closedA && pointInRing(ringB[0], ringA)) relation = 'contains';
+        return { distancePx, relation };
+    }
+
+    /** A shape that encloses an area; its outline has a closing edge. */
+    function isClosed(annotations, object) {
+        return areaOf(annotations, object) > 0;
     }
 
     function nearestDistance(annotations, fromObject, targetObjects) {
@@ -278,20 +357,22 @@
      * contains it still answers about the others.
      */
     function nearestDistanceBetweenSets(annotations, fromObjects, targetObjects) {
-        let best = { distancePx: Infinity, target: null, from: null };
+        let best = { distancePx: Infinity, target: null, from: null, relation: 'apart' };
+        const targets = (targetObjects || []).map((t) => {
+            const rings = ringsForObject(annotations, t);
+            return rings ? { object: t, ring: rings[0], closed: isClosed(annotations, t) } : null;
+        }).filter(Boolean);
         for (const f of fromObjects || []) {
             const fromRings = ringsForObject(annotations, f);
             if (!fromRings) continue;
-            for (const t of targetObjects || []) {
-                if (t === f) continue;
-                const tr = ringsForObject(annotations, t);
-                if (!tr) continue;
-                // Symmetric min over outer rings (holes ignored for margin distance).
-                const d = Math.min(
-                    ringToRingMinDistance(fromRings[0], tr[0]),
-                    ringToRingMinDistance(tr[0], fromRings[0])
-                );
-                if (d < best.distancePx) best = { distancePx: d, target: t, from: f };
+            const fromClosed = isClosed(annotations, f);
+            for (const t of targets) {
+                if (t.object === f) continue;
+                // Outer rings only (holes ignored for margin distance).
+                const d = outlineDistance(fromRings[0], fromClosed, t.ring, t.closed);
+                if (d.distancePx < best.distancePx) {
+                    best = { distancePx: d.distancePx, target: t.object, from: f, relation: d.relation };
+                }
             }
         }
         return Number.isFinite(best.distancePx) ? best : null;
@@ -328,10 +409,8 @@
         const candidateRings = ringsForObject(annotations, candidate);
         if (!subjectRings || !candidateRings) return null;
         if (pointInRing(centroid(subjectRings[0]), candidateRings[0])) return 0;
-        return Math.min(
-            ringToRingMinDistance(subjectRings[0], candidateRings[0]),
-            ringToRingMinDistance(candidateRings[0], subjectRings[0])
-        );
+        return outlineDistance(subjectRings[0], isClosed(annotations, subject),
+            candidateRings[0], isClosed(annotations, candidate)).distancePx;
     }
 
     /**
@@ -371,6 +450,10 @@
         areaRatioAgainstSet,
         areaRatioBetweenSets,
         summedArea,
+        measuredArea,
+        outlineDistance,
+        segmentsIntersect,
+        isClosed,
         presetComposition,
         nearestDistance,
         nearestDistanceBetweenSets,

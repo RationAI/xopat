@@ -34,7 +34,8 @@
     "percentPositive": "% pozitivity",
     "components": "Objekty",
     "density": "Hustota",
-    "tissueRatio": "Podíl tkáně"
+    "tissueRatio": "Podíl tkáně",
+    "coverage": "Pokrytí daty"
   },
   "menuRoot": "Měření",
   "menuMeasurePixels": "Změřit pixely",
@@ -49,7 +50,10 @@
     "mean": "Průměrná intenzita (0–255) vzorkovaného kanálu přes pixely uvnitř anotace.",
     "percentPositive": "Podíl vzorkovaných pixelů na prahu nebo nad ním.",
     "components": "Počet samostatných pozitivních oblastí (4-souvislých) uvnitř anotace.",
-    "density": "Pozitivní oblasti na mm² plochy anotace. Vyžaduje sklíčko kalibrované v µm."
+    "density": "Pozitivní oblasti na mm² plochy anotace. Vyžaduje sklíčko kalibrované v µm.",
+    "median": "Medián intenzity (0–255) vzorkovaného kanálu přes pixely uvnitř anotace.",
+    "coverage": "Podíl anotace, který obsahoval obrazová data. Zbytek leží mimo snímek nebo tam, kde neexistuje dlaždice, a do pixelových metrik se nezapočítává.",
+    "tissueRatioClipped": "Plocha anotace ÷ plocha masky tkáně odvozené kolem ní. Maska při odvození přesahovala okraj pohledu, jde tedy jen o podíl VIDITELNÉ tkáně — oddalte, aby byl vidět celý řez, a odvoďte znovu."
   },
   "sectionGeometry": "Geometrie",
   "sectionPixels": "Vzorkování pixelů",
@@ -119,15 +123,15 @@
   "slideInfo": "{{name}} · {{mpp}}",
   "noCalibration": "bez kalibrace v µm",
   "reason": {
-    "noApi": "Vizualizační API není z tohoto modulu dostupné. Obnovte stránku; pokud chyba přetrvává, v sestavení chybí globální most visualization-api.",
+    "noApi": "API vizualizace není dostupné, oblasti nelze vykreslit mimo obrazovku.",
     "noActiveVisualization": "Není aktivní žádná vizualizace. Nejprve zapněte vizualizační vrstvu a poté měřte znovu.",
     "noVisualization": "Není aktivní žádná vizualizace. Nejprve zapněte vizualizační vrstvu a poté měřte znovu.",
     "outOfViewport": "Anotace mimo obrazovku: {{count}}. Posuňte nebo přibližte pohled, aby byly vidět; částečně viditelné anotace se vzorkují automaticky.",
-    "tooSmall": "Anotace pod minimem 16 pixelů po zmenšení: {{count}}.",
-    "renderFailed": "Samostatné vykreslení selhalo u anotací: {{count}}. Zkuste aktivní vizualizaci vypnout a znovu zapnout; podrobnosti najdete v konzoli prohlížeče.",
+    "tooSmall": "{{count}} anotací je menších než 16 pixelů i v plném rozlišení snímku.",
+    "renderFailed": "Vykreslení mimo obrazovku selhalo u {{count}} anotací. Podrobnosti jsou v logu aplikace.",
     "renderEmpty": "Samostatné vykreslení nevytvořilo žádné pixely u anotací: {{count}}.",
     "noSample": "Vzorkovač nevrátil žádná data u anotací: {{count}}.",
-    "noCoverage": "Anotace pokrývající nevykreslenou oblast (nenačtená dlaždice nebo zcela průhledný překryv): {{count}}. Není co měřit.",
+    "noCoverage": "{{count}} anotací leží tam, kde snímek nemá obrazová data (mimo snímek, nebo tam není dlaždice). Není co měřit.",
     "noBackground": "Není k dispozici žádná obrazová vrstva pozadí ke vzorkování.",
     "noImage": "V tomto prohlížeči není otevřen žádný obraz.",
     "noDrawer": "Tento prohlížeč nemá vykreslovač schopný vzorkovat mimo obrazovku.",
@@ -144,7 +148,9 @@
     "noPathology": "Odvození tkáně vyžaduje modul pathology, který není načten.",
     "tissueEmpty": "V tomto pohledu nebyla rozpoznána žádná tkáň.",
     "unknown": "Anotace, které selhaly bez konkrétního důvodu: {{count}}.",
-    "generic": "Anotace, které selhaly ({{- reason}}): {{count}}."
+    "generic": "Anotace, které selhaly ({{- reason}}): {{count}}.",
+    "notArea": "{{count}} anotací jsou otevřené tvary (pravítko, lomená čára) bez plochy, uvnitř tedy nejsou pixely k měření.",
+    "tissueClipped": "Maska tkáně přesahuje okraj pohledu, poměr tedy pokrývá jen viditelnou tkáň. Oddalte, aby byl vidět celý řez, a odvoďte znovu."
   },
   "swapOperands": "Prohodit obě strany",
   "swapNotForComposition": "Složení rozkládá jedinou oblast, není tedy co prohodit",
@@ -164,5 +170,61 @@
   "tissueEmpty": "V tomto pohledu nebyla rozpoznána žádná tkáň.",
   "thresholdNoteAuto": "automatický práh {{value}} · {{- channel}} — počítán pro každou anotaci zvlášť, řádky proto nejsou srovnatelné",
   "thresholdNoteFixed": "práh {{value}} · {{- channel}}",
-  "tissueUnavailable": "Maska tkáně — vyžaduje modul pathology"
+  "tissueUnavailable": "Maska tkáně — vyžaduje modul pathology",
+  "sampledStale": "Změřeno s jiným nastavením — stiskněte Měřit pro aktualizaci.",
+  "histogramHint": "Rozložení vzorkovaného kanálu (0–255) uvnitř anotace. Čára je práh; vše vpravo od ní se počítá jako pozitivní.",
+  "progressSkipped": "{{done}} / {{total}} · {{skipped}} přeskočeno",
+  "batchCancelled": "Zrušeno po {{done}} z {{total}}.",
+  "batchSkipped": "{{measured}} změřeno, {{skipped}} ne:",
+  "csvEmpty": "Tabulka je prázdná — nejprve ji otevřete a zvolte rozsah.",
+  "csvDownloaded": "Schránka zde není dostupná, tabulka byla uložena jako measurements.csv.",
+  "copyFailed": "Nelze kopírovat: schránka není v tomto okně dostupná.",
+  "ratioNaNumerator": "Poměr není k dispozici — levá strana je otevřený tvar bez plochy.",
+  "distanceCrossing": "Hranice se protínají — vzdálenost 0",
+  "distanceInside": "Uvnitř cíle — {{d}} k jeho hranici",
+  "distanceContains": "Obsahuje cíl — {{d}} mezi hranicemi",
+  "clippedMark": "(pohled)",
+  "inspector": {
+    "title": "Inspektor měření",
+    "openHint": "Prohlédnout, co bylo vzorkováno: vykreslené pixely, které z nich se započítaly, řez prahem a nalezené objekty.",
+    "empty": "Zatím není co prohlížet. Nejprve změřte jednu anotaci z panelu nebo z jejího okna.",
+    "ok": "změřeno",
+    "stageHint": "Který krok měření zobrazit",
+    "stage": {
+      "sampled": "1 · Vykreslená oblast",
+      "counted": "2 · Započítané pixely",
+      "intensity": "3 · Intenzita kanálu",
+      "positive": "4 · Pozitivní (≥ práh)",
+      "objects": "5 · Objekty"
+    },
+    "onSlide": "Zobrazit na snímku",
+    "onSlideHint": "Položit zvolený krok přes snímek v místě vzorkování a ověřit, že lícuje s anotací.",
+    "histogramHint": "Histogram započítaných pixelů; čára je práh.",
+    "remeasure": "Měřit znovu",
+    "remeasureHint": "Znovu vzorkovat tuto anotaci s aktuálním nastavením.",
+    "copy": "Kopírovat detaily",
+    "copyHint": "Zkopírovat níže uvedená čísla jako JSON, např. pro hlášení chyby. Bez pixelů a bez názvu snímku.",
+    "copied": "Detaily zkopírovány.",
+    "fact": {
+      "settings": "Vzorkováno z",
+      "region": "Oblast (x, y · velikost)",
+      "grid": "Vzorkovací mřížka",
+      "resolution": "Rozlišení",
+      "coverage": "Pixely s daty",
+      "threshold": "Práh",
+      "timing": "Čas",
+      "cache": "Výsledek"
+    },
+    "resolutionValue": "{{mpp}} µm/px (nastaveno: {{target}})",
+    "resolutionPx": "1 : {{downscale}} nativního",
+    "coverageValue": "{{covered}} z {{total}} ({{- pct}})",
+    "thresholdAuto": "{{value}} (automatický)",
+    "thresholdFixed": "{{value}} (pevný)",
+    "timingValue": "vykreslení {{render}} ms · celkem {{total}} ms",
+    "cache": {
+      "current": "aktuální",
+      "stale": "neaktuální — změnilo se nastavení, tvar nebo vykreslení",
+      "none": "neuloženo"
+    }
+  }
 }

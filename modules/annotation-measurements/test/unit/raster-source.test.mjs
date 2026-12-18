@@ -1,20 +1,26 @@
 /**
- * What the intensity metrics actually sample.
+ * What the intensity metrics actually sample, and when sampling is refused.
  *
- * The annotation being measured is drawn with a translucent fill. It lives on a
- * fabric 2D overlay, not in the flex renderer, so `renderedConfig` — which builds
- * its layer set from `renderer.getShaderLayerOrder()` — cannot pick it up. That
- * is correct, and completely invisible.
+ * The sampler no longer renders anything itself: it asks core for the region
+ * (`visualization.renderRegionPixels`) and this file pins the question it asks.
+ * Three properties of that request decide whether a measurement is right, and
+ * each was wrong while the module carried its own drawer:
  *
- * If it ever regressed, a red-filled polygon would contribute its own colour to
- * its own measurement: `V = max(RGB)` would run toward 255, mean would climb and
- * % positive would approach 100 — and every number would still look like a
- * plausible reading of a stained region. There is no downstream assertion that
- * would catch it, so it is pinned here.
+ *   - **`transparent: true`.** On the opaque backdrop every pixel reads alpha
+ *     255, so an annotation hanging over the slide edge was measured with the
+ *     backdrop's white as data.
+ *   - **A named layer stack, never a hand-built one.** `active` / `background`
+ *     are resolved by core, by role — the private copy looked layers up by
+ *     config id and found none on an overlaid split.
+ *   - **Completeness is believed, once.** An incomplete render is refused, and a
+ *     stalled one is not retried.
  *
- * The GL sampling itself (`sampleRegion` → `gl.readPixels`) is not covered: no
- * test in this repo drives a WebGL context, and `test/harness/shims.mjs`
- * deliberately returns `null` from `getContext`.
+ * The annotation being measured lives on its own overlay, not in the renderer's
+ * layer stack, so it cannot enter either stack: asking for a named stack is what
+ * keeps a red-filled polygon from contributing its own colour to its own mean.
+ *
+ * The render itself is core's and is covered by the integration lane; no unit
+ * test in this repo drives a WebGL context.
  */
 import { test, expect } from "@xopat/test-harness";
 
@@ -23,58 +29,150 @@ await import("../../raster-sampler.js");
 
 const sampler = globalThis.AnnotationMeasurements.sampler;
 
-/** A viewer whose renderer exposes a known layer set. No GL involved. */
-function viewerWith(layers, order = Object.keys(layers)) {
-    return {
-        drawer: {
-            renderer: {
-                getShaderLayerOrder: () => order,
-                getShaderLayerConfig: (id) => layers[id],
-            },
+let previousContext;
+test.beforeEach(() => { previousContext = globalThis.APPLICATION_CONTEXT; });
+test.afterEach(() => { globalThis.APPLICATION_CONTEXT = previousContext; });
+
+/**
+ * Install a visualization API that records what it is asked and answers with
+ * `answer(request)`. Returns the recorded requests and bound contexts.
+ */
+function installApi(answer) {
+    const requests = [], contexts = [];
+    globalThis.APPLICATION_CONTEXT = {
+        Scripting: {
+            getApi: (name) => (name !== "visualization" ? null : {
+                bindInvocationContext: (ctx) => {
+                    contexts.push(ctx.scriptingContext);
+                    return {
+                        renderRegionPixels: async (request) => {
+                            requests.push(request);
+                            return answer(request);
+                        },
+                    };
+                },
+            }),
         },
+    };
+    return { requests, contexts };
+}
+
+/** A complete render of exactly the size that was asked for. */
+const complete = (request) => ({
+    width: request.size.width, height: request.size.height,
+    data: new Uint8ClampedArray(request.size.width * request.size.height * 4),
+    isComplete: true, stalled: false,
+});
+
+/** A viewer with two world items; the scalebar references the second. */
+function viewer() {
+    const items = [{ name: "overview" }, { name: "slide" }];
+    return {
+        uniqueId: "viewer-1",
+        world: { getItemCount: () => items.length, getItemAt: (i) => items[i] },
+        scalebar: { getReferencedTiledImage: () => items[1] },
     };
 }
 
-test("the rendered source is exactly the renderer's visible shader layers @unit", () => {
-    const layers = {
-        background: { id: "background", visible: 1 },
-        overlay: { id: "overlay", visible: 1 },
-    };
-    const cfg = sampler.renderedConfig(viewerWith(layers));
+const BOX = { x: 1000, y: 2000, width: 400, height: 200 };
 
-    expect(Object.keys(cfg).sort()).toEqual(["background", "overlay"]);
+// ─── the request ──────────────────────────────────────────────────────────────
+
+test("the region is asked for with a real alpha channel @unit", async () => {
+    const { requests } = installApi(complete);
+    await sampler.sampleRegion(viewer(), BOX, { source: "rendered", downscale: 2 });
+
+    expect(requests.length).toBe(1);
+    expect(requests[0].transparent).toBe(true);
+    expect(requests[0].pixelFormat).toBe("typed");
 });
 
-test("an annotation overlay can never enter the sampled composite @unit", () => {
-    // The fabric canvas is not a shader layer, so it is not in the order list.
-    // Assert the set is bounded by that list rather than by a name blocklist:
-    // a blocklist would pass while silently admitting anything newly added.
-    const layers = { background: { id: "background", visible: 1 } };
-    const order = ["background"];
-    const cfg = sampler.renderedConfig(viewerWith(layers, order));
+test("the source names a layer stack core resolves — nothing is hand-picked @unit", async () => {
+    const { requests } = installApi(complete);
+    await sampler.sampleRegion(viewer(), BOX, { source: "rendered" });
+    await sampler.sampleRegion(viewer(), BOX, { source: "background-raw" });
+    await sampler.sampleRegion(viewer(), BOX, {});
 
-    for (const id of Object.keys(cfg)) expect(order).toContain(id);
-    expect(Object.keys(cfg)).not.toContain("annotations");
+    expect(requests.map((r) => r.layers)).toEqual(["active", "background", "background"]);
+    // Only a stack name travels: no shader ids, no configuration object an
+    // annotation overlay (or anything newly added) could be slipped into.
+    for (const r of requests) {
+        expect(Object.keys(r).sort()).toEqual(
+            ["label", "layers", "maxPixels", "pixelFormat", "refIndex", "region", "size", "transparent"]);
+    }
 });
 
-test("hidden and failed layers are excluded — we sample what is shown @unit", () => {
-    const layers = {
-        background: { id: "background", visible: 1 },
-        hiddenBool: { id: "hiddenBool", visible: false },
-        hiddenZero: { id: "hiddenZero", visible: 0 },
-        broken: { id: "broken", visible: 1, error: "shader failed" },
-    };
-    const cfg = sampler.renderedConfig(viewerWith(layers));
+test("a reference-space box is rendered from the referenced image, at the asked resolution @unit", async () => {
+    const { requests, contexts } = installApi(complete);
+    const out = await sampler.sampleRegion(viewer(), BOX, { downscale: 2 });
 
-    expect(Object.keys(cfg)).toEqual(["background"]);
+    expect(requests[0].refIndex).toBe(1);
+    expect(requests[0].region).toEqual(BOX);
+    expect(requests[0].size).toEqual({ width: 200, height: 100 });
+    expect(out.width).toBe(200);
+    expect(out.downscale).toBe(2);
+    // Bound to the viewer the annotation is on — never "the active one".
+    expect(contexts[0].getActiveViewerContextId()).toBe("viewer-1");
+    expect(contexts[0].pixelReadPreapproved).toBe(true);
 });
 
-test("no usable layer yields null rather than an empty measurement @unit", () => {
-    // null makes the sampler report `no-visualization`; an empty object would
-    // render a black frame and be measured as a legitimate all-zero region.
-    expect(sampler.renderedConfig(viewerWith({ a: { id: "a", visible: false } }))).toBe(null);
-    expect(sampler.renderedConfig({})).toBe(null);
-    expect(sampler.renderedConfig(viewerWith({}, []))).toBe(null);
+test("the downscale reported is the one of the grid that came back @unit", async () => {
+    // Core keeps the region's aspect ratio and may round differently.
+    installApi(() => ({ width: 160, height: 80, data: new Uint8ClampedArray(160 * 80 * 4), isComplete: true }));
+    const out = await sampler.sampleRegion(viewer(), BOX, { downscale: 2 });
+    expect(out.width).toBe(160);
+    expect(out.downscale).toBeCloseTo(2.5, 12);
+});
+
+test("a region over the pixel cap is shrunk isotropically @unit", () => {
+    const size = sampler.outputSize({ width: 4000, height: 2000 }, 1, 2_000_000);
+    expect(size.width * size.height).toBeLessThanOrEqual(2_000_000 * 1.01);
+    expect(size.width / size.height).toBeCloseTo(2, 2);
+    expect(sampler.outputSize({ width: 400, height: 200 }, 2, 2_000_000)).toEqual({ width: 200, height: 100 });
+    expect(sampler.outputSize({ width: 3, height: 0.2 }, 4, 100)).toEqual({ width: 1, height: 1 });
+});
+
+// ─── refusals ─────────────────────────────────────────────────────────────────
+
+test("an incomplete render is refused, and a stalled one is not retried @unit", async () => {
+    let api = installApi((r) => ({ ...complete(r), isComplete: false, stalled: false }));
+    expect(await sampler.sampleRegion(viewer(), BOX, {})).toEqual({ rgba: null, reason: "not-fully-loaded" });
+    expect(api.requests.length).toBe(1);
+
+    api = installApi((r) => ({ ...complete(r), isComplete: false, stalled: true }));
+    expect(await sampler.sampleRegion(viewer(), BOX, {})).toEqual({ rgba: null, reason: "render-stalled" });
+    // `stalled` means no further tile can arrive: asking again only costs time.
+    expect(api.requests.length).toBe(1);
+});
+
+test("a region too small to measure is refused before anything is rendered @unit", async () => {
+    const { requests } = installApi(complete);
+    const out = await sampler.sampleRegion(viewer(), { x: 0, y: 0, width: 40, height: 20 }, { downscale: 4, minSide: 16 });
+    expect(out.reason).toBe("too-small");
+    expect(requests.length).toBe(0);
+});
+
+test("a failed render is a reason with its detail, never an exception @unit", async () => {
+    installApi(() => { throw new Error("No background layers are available."); });
+    const out = await sampler.sampleRegion(viewer(), BOX, {});
+    expect(out.reason).toBe("render-failed");
+    expect(out.detail).toBe("No background layers are available.");
+});
+
+test("no visualization API, no image, an empty box: each has its own reason @unit", async () => {
+    globalThis.APPLICATION_CONTEXT = {};
+    expect((await sampler.sampleRegion(viewer(), BOX, {})).reason).toBe("no-api");
+    expect((await sampler.sampleRegion({ world: { getItemAt: () => null } }, BOX, {})).reason).toBe("no-image");
+    expect((await sampler.sampleRegion(viewer(), { x: 0, y: 0, width: 0, height: 5 }, {})).reason).toBe("empty-bbox");
+    expect((await sampler.sampleRegion(null, BOX, {})).reason).toBe("bad-args");
+});
+
+test("a cancelled run renders nothing and reports that it was cancelled @unit", async () => {
+    const { requests } = installApi(complete);
+    const controller = new AbortController();
+    controller.abort();
+    expect((await sampler.sampleRegion(viewer(), BOX, { signal: controller.signal })).reason).toBe("aborted");
+    expect(requests.length).toBe(0);
 });
 
 test("a config reports the channel it actually measured @unit", async () => {
@@ -100,16 +198,6 @@ test("a config reports the channel it actually measured @unit", async () => {
     expect(withDefault).toBe(withValue);
     expect(withDefault).not.toBe(withLuminance);
     expect(engine.lastConfig.channel).toBe("V");
-});
-
-test("the layer config is copied, not aliased into the renderer's state @unit", () => {
-    // The sampler hands this config to a standalone drawer; mutating it must not
-    // reach back into the live renderer and change what the user sees.
-    const live = { id: "background", visible: 1 };
-    const cfg = sampler.renderedConfig(viewerWith({ background: live }));
-
-    cfg.background.visible = 0;
-    expect(live.visible).toBe(1);
 });
 
 // ---------------------------------------------------------------- where it samples
@@ -141,28 +229,33 @@ function splitViewer(regions, view = {}) {
     return viewer;
 }
 
-test("a global bbox is sampled from the region that holds it @unit", () => {
-    const viewer = splitViewer([{ rect: { x: 0, y: 0, w: 1000, h: 1000 } }, { rect: { x: 4000, y: 0, w: 1000, h: 1000 }, dx: 2 }]);
-    const box = sampler.viewportBoxOf(viewer, viewer.world.getItemAt(0), { x: 4100, y: 200, width: 300, height: 100 }, "global");
-    expect(box.x).toBeCloseTo(2.1, 9);
-    expect(box.y).toBeCloseTo(0.2, 9);
-    expect(box.width).toBeCloseTo(0.3, 9);
-    expect(box.height).toBeCloseTo(0.1, 9);
-    expect(sampler.viewportBoxOf(viewer, null, { x: 2000, y: 0, width: 10, height: 10 }, "global")).toEqual({ reason: "not-on-region" });
+const TWO_REGIONS = [{ rect: { x: 0, y: 0, w: 1000, h: 1000 } }, { rect: { x: 4000, y: 0, w: 1000, h: 1000 }, dx: 2 }];
+
+test("a global bbox is rendered from the region that holds it, in that region's own pixels @unit", () => {
+    const viewer = splitViewer(TWO_REGIONS);
+    const target = sampler.renderTargetOf(viewer, null, { x: 4100, y: 200, width: 300, height: 100 }, "global");
+    // The second region starts at global x = 4000: the box is 100 px into it.
+    expect(target.refIndex).toBe(1);
+    expect(target.region).toEqual({ x: 100, y: 200, width: 300, height: 100 });
+    expect(sampler.renderTargetOf(viewer, null, { x: 2000, y: 0, width: 10, height: 10 }, "global")).toEqual({ reason: "not-on-region" });
 });
 
-test("the viewport's own flip or rotation neither refuses nor moves the box @unit", () => {
+test("the viewport's own flip or rotation neither refuses nor moves the target @unit", () => {
     for (const view of [{ flip: true }, { rotated: true }, { flip: true, rotated: true }]) {
-        const viewer = splitViewer([{ rect: { x: 0, y: 0, w: 1000, h: 1000 } }, { rect: { x: 4000, y: 0, w: 1000, h: 1000 }, dx: 2 }], view);
-        const box = sampler.viewportBoxOf(viewer, null, { x: 4100, y: 200, width: 300, height: 100 }, "global");
-        expect(box.x).toBeCloseTo(2.1, 9);
-        expect(box.y).toBeCloseTo(0.2, 9);
-        expect(box.width).toBeCloseTo(0.3, 9);
-        expect(box.height).toBeCloseTo(0.1, 9);
+        const viewer = splitViewer(TWO_REGIONS, view);
+        const target = sampler.renderTargetOf(viewer, null, { x: 4100, y: 200, width: 300, height: 100 }, "global");
+        expect(target.refIndex).toBe(1);
+        expect(target.region).toEqual({ x: 100, y: 200, width: 300, height: 100 });
     }
 });
 
 test("a rotated region is refused, not measured against a turned mask @unit", () => {
     const viewer = splitViewer([{ rect: { x: 0, y: 0, w: 1000, h: 1000 }, rotated: true, dx: 1 }]);
-    expect(sampler.viewportBoxOf(viewer, null, { x: 100, y: 100, width: 50, height: 50 }, "global")).toEqual({ reason: "rotated-region" });
+    expect(sampler.renderTargetOf(viewer, null, { x: 100, y: 100, width: 50, height: 50 }, "global")).toEqual({ reason: "rotated-region" });
+});
+
+test("a reference-space box on an image the viewer does not hold is refused @unit", () => {
+    const v = viewer();
+    expect(sampler.renderTargetOf(v, { name: "stranger" }, BOX, "reference")).toEqual({ reason: "no-image" });
+    expect(sampler.renderTargetOf(v, v.world.getItemAt(0), BOX, "reference").refIndex).toBe(0);
 });

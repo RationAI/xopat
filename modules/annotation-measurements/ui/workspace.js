@@ -57,7 +57,7 @@
                 this.source = module.getOption('source', 'rendered');
                 this.channel = module.getOption('channel', 'V');
                 this.autoThreshold = module.getOption('autoThreshold', true) !== false;
-                this.threshold = Number(module.getOption('threshold', 128)) || 128;
+                this.threshold = module.fixedThreshold();
                 this.targetMpp = Number(module.getOption('targetMpp', 1)) || 1;
                 this.batchScope = module.getOption('batchScope', 'selection');
 
@@ -73,6 +73,14 @@
                 this.rows = [];
                 this._running = false;
                 this._deriving = false;
+                // Why the last measurement of the current subject produced nothing.
+                // State, not a transient DOM write: every refresh re-renders it, so
+                // it survives the refresh that follows the measurement itself.
+                /** @type {{reason: string, count: number}|null} */
+                this._failure = null;
+                /** Outcome line of the last batch run; shown until the next one. */
+                this._batchSummary = '';
+                this._refreshQueued = false;
                 // While set, canvas selection events do not move the subject. The
                 // annotations module selects every annotation it adds (with
                 // `fromCanvas: true`), so a derivation that adds N islands would
@@ -116,7 +124,12 @@
                         title: this.t('workspaceTitle'),
                         icon: 'ph-chart-bar-horizontal',
                         defaultMode: 'floating',
-                        floating: { width: 340, height: 430, resizable: true, closable: true },
+                        floating: {
+                            width: 340, height: 460, resizable: true, closable: true,
+                            // A slot left armed would turn the next canvas click, long
+                            // after the panel is gone, into a pick nobody asked for.
+                            onClose: () => this.picker.disarm(),
+                        },
                     }, this);
                     USER_INTERFACE.addHtml(this.window, this.module.id);
                 }
@@ -145,15 +158,15 @@
                 const a = this.annotations;
                 a.addFabricHandler('annotation-selection-changed', (e) => {
                     // A pick consumes the event: it must not also move the subject.
-                    if (this.picker.consume(e)) { this.refresh(); return; }
+                    if (this.picker.consume(e)) { this.scheduleRefresh(); return; }
                     if (!this.visible) return;
                     this._syncSubjectsFromCanvas(e);
-                    this.refresh();
+                    this.scheduleRefresh();
                 });
                 const invalidate = () => {
                     if (!this.visible) return;
                     this._syncSubjectsFromCanvas();
-                    this.refresh();
+                    this.scheduleRefresh();
                 };
                 for (const evt of ['annotation-create', 'annotation-delete', 'annotation-edit-end',
                     'annotation-preset-change', 'annotation-measurements-updated']) {
@@ -168,7 +181,12 @@
                 const fabric = viewer ? this.annotations?.getFabric?.(viewer) : null;
                 const selected = (fabric?.getSelectedAnnotations?.() || []).filter(Boolean);
                 // Drop annotations deleted since the last event.
-                this.subjects = selected.filter((o) => fabric.isAnnotation?.(o));
+                const next = selected.filter((o) => fabric.isAnnotation?.(o));
+                // A failure belongs to the subject it was reported for.
+                if (next.length !== this.subjects.length || next.some((o, i) => o !== this.subjects[i])) {
+                    this._failure = null;
+                }
+                this.subjects = next;
                 if (!this.aPinned) {
                     this.operandA = this.subjects.length === 1
                         ? { kind: 'annotation', object: this.subjects[0] }
@@ -239,24 +257,42 @@
                         onclick: () => this.subjects.length === 1
                             && pick.focusAnnotation(this.annotations, this.subjects[0]),
                     }, this.subjectSwatch, this.subjectTitle),
-                    this.measureBtn,
+                    this.inspectBtn, this.measureBtn,
                 );
 
                 this.statsList = div({ class: 'mt-1 space-y-0.5' });
                 this.reasonLine = div({ class: 'mt-1 text-xs text-warning hidden' }, '');
+                // Distribution of the sampled channel with the cut drawn in: one
+                // glance says whether the threshold separates two populations or
+                // slices through the middle of one.
+                this.histogram = global.van.tags.canvas({
+                    width: 256, height: 28, class: 'mt-1 bg-base-200 rounded hidden',
+                    style: 'width: 100%; height: 1.75rem;',
+                    title: this.t('histogramHint'),
+                });
+                this.inspectBtn = button({
+                    type: 'button',
+                    class: 'btn btn-xs btn-ghost px-1 shrink-0',
+                    title: this.t('inspector.openHint'),
+                    onclick: () => this._inspect(),
+                }, span({ class: 'ph-light ph-magnifying-glass' }));
 
                 this.emptyHint = div({ class: 'flex items-center gap-1.5 text-xs' },
                     span({ class: 'ph-light ph-crosshair-simple' }), span({}, this.t('pickHint')));
                 this.measureVisibleBtn = button({
                     type: 'button',
                     class: 'btn btn-xs btn-ghost mt-1',
-                    onclick: () => { this.batchScope = 'visible'; this._runBatch(); },
+                    onclick: () => {
+                        this.batchScope = 'visible';
+                        if (this.batchScopeSelect) this.batchScopeSelect.value = 'visible';
+                        this._runBatch();
+                    },
                 }, this.t('measureAllVisible'));
                 this.emptyBlock = div({ class: 'hidden' }, this.emptyHint, this.measureVisibleBtn);
 
                 return div(
                     { class: 'px-2 py-2 border-b border-base-300 shrink-0' },
-                    this.subjectRow, this.statsList, this.reasonLine, this.emptyBlock,
+                    this.subjectRow, this.statsList, this.histogram, this.reasonLine, this.emptyBlock,
                 );
             }
 
@@ -319,6 +355,11 @@
                 }, ...BATCH_SCOPES.map((s) => option({ value: s, selected: s === this.batchScope }, this.t(`scope.${s}`))));
 
                 this.batchProgress = span({ class: 'text-xs opacity-70' }, '');
+                this.batchSummaryLine = div({ class: 'text-xs text-warning hidden' }, '');
+                this.cancelBtn = button({
+                    type: 'button', class: 'btn btn-xs btn-ghost', disabled: true,
+                    onclick: () => this.engine?.cancelActiveRun(),
+                }, this.t('cancel'));
                 this.tableHost = div({ class: 'mt-2 overflow-y-auto', style: 'max-height: 14rem;' });
 
                 const body = div(
@@ -326,9 +367,10 @@
                     div({ class: 'flex items-center gap-1 flex-wrap' },
                         this.batchScopeSelect,
                         button({ type: 'button', class: 'btn btn-xs', onclick: () => this._runBatch() }, this.t('measureAll')),
-                        button({ type: 'button', class: 'btn btn-xs btn-ghost', onclick: () => this.engine?.cancelActiveRun() }, this.t('cancel')),
+                        this.cancelBtn,
                         button({ type: 'button', class: 'btn btn-xs btn-ghost', onclick: () => this._copyCsv() }, this.t('exportCsv')),
                         this.batchProgress),
+                    this.batchSummaryLine,
                     this.tableHost,
                 );
                 this.batchTitle = span({}, this._batchTitleText(0));
@@ -351,7 +393,8 @@
                     type: 'range', min: '0', max: '255', step: '1',
                     value: String(this.threshold), disabled: this.autoThreshold, class: 'range range-xs flex-1',
                     oninput: (e) => {
-                        this.threshold = Number(e.target.value) || 0;
+                        const v = Number(e.target.value);
+                        this.threshold = Number.isFinite(v) ? v : 128;
                         this.module.setOption('threshold', this.threshold);
                         this.thresholdValue.textContent = String(this.threshold);
                     },
@@ -410,6 +453,20 @@
 
             // ── render ──────────────────────────────────────────────────────
 
+            /**
+             * Refresh once per frame however many events asked for it. Restoring
+             * a 2 000-annotation selection, or a batch touching every row, used to
+             * run a full `refresh()` — table included — per event.
+             */
+            scheduleRefresh() {
+                if (this._refreshQueued) return;
+                this._refreshQueued = true;
+                (global.requestAnimationFrame || setTimeout)(() => {
+                    this._refreshQueued = false;
+                    this.refresh();
+                }, 16);
+            }
+
             refresh() {
                 if (!this.statsList) return;   // not created yet
                 this._renderSubject();
@@ -423,7 +480,11 @@
                 this.subjectRow.classList.toggle('hidden', n === 0);
                 this.statsList.classList.toggle('hidden', n === 0);
                 this.emptyBlock.classList.toggle('hidden', n !== 0);
-                this.reasonLine.classList.add('hidden');
+                this.reasonLine.textContent = this._failure
+                    ? fmt.reasonText(this.t, this._failure.reason, this._failure.count) : '';
+                this.reasonLine.classList.toggle('hidden', !this._failure);
+                this.histogram.classList.add('hidden');
+                this.inspectBtn.classList.toggle('hidden', n !== 1);
                 if (n === 0) {
                     const visible = this._collect({ kind: 'visible' }).length;
                     this.measureVisibleBtn.textContent = this.t('measureAllVisible', { count: visible });
@@ -440,9 +501,9 @@
                     this.subjectSwatch.style.background = color || '';
                     this.subjectSwatch.classList.toggle('opacity-0', !color);
                     for (const r of fmt.statRows(this.engine, viewer, o, this.cfg, this.t)) {
-                        this.statsList.appendChild(this._statRow(r.label, r.value, r.computed, r.help));
+                        this.statsList.appendChild(this._statRow(r.label, r.value, r.computed, r.help, r.warn));
                     }
-                    this._appendThresholdNote(o);
+                    this._appendThresholdNote(o, viewer);
                 } else {
                     this.subjectTitle.textContent = this.t('selectedCount', { count: n });
                     this.subjectSwatch.classList.add('opacity-0');
@@ -463,9 +524,20 @@
              * are not comparable. Nothing on screen said so, which makes the number
              * easy to over-read.
              */
-            _appendThresholdNote(object) {
-                const cached = this.engine.getCached(object, this.cfg);
-                if (!cached || !Number.isFinite(cached.threshold)) return;
+            _appendThresholdNote(object, viewer) {
+                const cached = this.engine.getCached(object, this.cfg, viewer);
+                if (!cached || !Number.isFinite(cached.threshold)) {
+                    // Measured before, under other settings or another rendering:
+                    // the old numbers are withheld, and this says why they are gone.
+                    if (this.engine.cacheState(object, this.cfg, viewer) === 'stale') {
+                        this.statsList.appendChild(div({ class: 'text-xs text-warning pt-0.5' }, this.t('sampledStale')));
+                    }
+                    return;
+                }
+                if (cached.histogram && NS.ui.inspector) {
+                    NS.ui.inspector.drawHistogram(this.histogram, cached.histogram, cached.threshold);
+                    this.histogram.classList.remove('hidden');
+                }
                 this.statsList.appendChild(div({ class: 'text-xs opacity-60 pt-0.5' },
                     this.t(cached.thresholdAuto ? 'thresholdNoteAuto' : 'thresholdNoteFixed', {
                         value: Math.round(cached.threshold),
@@ -473,10 +545,10 @@
                     })));
             }
 
-            _statRow(labelText, value, computed, help = '') {
+            _statRow(labelText, value, computed, help = '', warn = false) {
                 return div({ class: 'flex justify-between gap-3', title: help },
                     span({ class: 'opacity-70' }, labelText),
-                    span({ class: `font-mono${computed ? '' : ' opacity-40'}` }, value));
+                    span({ class: `font-mono${computed ? '' : ' opacity-40'}${warn ? ' text-warning' : ''}` }, value));
             }
 
             /** One row of a multi-selection: label + area, hover-highlights, click-focuses. */
@@ -562,11 +634,16 @@
                     const res = this.engine.areaRatioBetweenSets(viewer, sources, targets);
                     this.compareResult.textContent = (res && Number.isFinite(res.ratio))
                         ? this.t('ratioResult', { ratio: res.ratio.toFixed(4), pct: (res.ratio * 100).toFixed(1) })
-                        : this.t('ratioNa');
+                        // An open shape on top has no area to divide: say that, not "0 %".
+                        : this.t(res?.reason === 'numerator-no-area' ? 'ratioNaNumerator' : 'ratioNa');
                 } else {
                     const res = this.engine.nearestDistanceBetweenSets(viewer, sources, targets);
+                    // The number is a boundary distance; how the two regions lie
+                    // decides what it means, so the wording follows `relation`.
+                    const key = { crossing: 'distanceCrossing', inside: 'distanceInside', contains: 'distanceContains' }[res?.relation]
+                        || 'distanceResult';
                     this.compareResult.textContent = res
-                        ? this.t('distanceResult', { d: res.distanceLabel })
+                        ? this.t(key, { d: res.distanceLabel })
                         : this.t('distanceNa');
                 }
             }
@@ -713,6 +790,12 @@
                         const chosen = classPicker.getValue();
                         const factor = Number(factorInput.value);
                         modal.close();
+                        // The reach chosen here is the reach from now on — also for
+                        // the one-click paths, which read the same option.
+                        if (Number.isFinite(factor) && factor > 0) {
+                            this.tissueFactor = factor;
+                            this.module.setOption('tissueFactor', factor);
+                        }
                         this._deriveTissue({
                             slot,
                             presetID: chosen === NEW_CLASS ? this._createTissueClass() : byValue.get(chosen),
@@ -783,9 +866,11 @@
                     this._suspendSubjectSync = false;
                     this._syncSubjectsFromCanvas();
                 }
+                // A mask cut by the view is reported like a failure: the ratio it
+                // yields is the visible tissue's, and must not pass for the slide's.
+                this._failure = res?.reason ? { reason: res.reason, count: 1 }
+                    : (res?.clippedByView ? { reason: 'tissue-clipped', count: 1 } : null);
                 this.refresh();
-                // After refresh: `_renderSubject` hides the reason line first.
-                if (res?.reason) this._showReason(res.reason, 1);
             }
 
             // ── measuring ───────────────────────────────────────────────────
@@ -795,12 +880,16 @@
                 const viewer = this.viewer();
                 this._running = true;
                 this.measureBtn.disabled = true;
+                this.measureBtn.textContent = this.t('measuring');
+                this._failure = null;
                 try {
                     if (this.subjects.length === 1) {
+                        // A single measurement keeps what it sampled, so "why this
+                        // number" can be answered in the inspector afterwards.
                         const res = await this.engine.computeForObject(viewer, this.subjects[0], {
-                            ...this.cfg, includeComponents: true,
+                            ...this.cfg, includeComponents: true, keepDebug: true,
                         });
-                        this._showReason(res?.reason, 1);
+                        if (res?.reason) this._failure = { reason: res.reason, count: 1 };
                     } else {
                         const res = await this.engine.runForScope(viewer, {
                             scope: { kind: 'list', list: this.subjects.slice() },
@@ -809,10 +898,11 @@
                                 this.measureBtn.textContent = this.t('progress', { done, total });
                             },
                         });
-                        this._showReason(res?.errors?.[0]?.reason, res?.errors?.length || 0);
+                        const first = res?.errors?.[0];
+                        if (first) this._failure = { reason: first.reason, count: res.skipped[first.reason] };
                     }
                 } catch (err) {
-                    this._showReason(err?.message || String(err), 1);
+                    this._failure = { reason: err?.message || String(err), count: 1 };
                 } finally {
                     this._running = false;
                     this.measureBtn.disabled = false;
@@ -821,15 +911,12 @@
                 }
             }
 
-            /**
-             * Sampling can legitimately fail (unloaded tiles, transparent overlay,
-             * unsupported shape). Say so in the panel — the old code swallowed this
-             * into console.warn and the user saw an unexplained row of dashes.
-             */
-            _showReason(reason, count) {
-                if (!reason) { this.reasonLine.classList.add('hidden'); return; }
-                this.reasonLine.textContent = fmt.reasonText(this.t, reason, count);
-                this.reasonLine.classList.remove('hidden');
+            /** Open the inspector on the subject, measuring it first when nothing was kept for it. */
+            async _inspect() {
+                const subject = this.subjects[0];
+                if (!subject) return;
+                if (this.engine.lastDebug?.object !== subject) await this._measureSubjects();
+                this.module.openInspector();
             }
 
             // ── batch ───────────────────────────────────────────────────────
@@ -863,18 +950,34 @@
                 const objects = this._batchObjects();
                 if (!objects.length) return;
                 this._running = true;
+                this._batchSummary = '';
+                // Progress and results live in this section; running it while it is
+                // collapsed (the empty-state shortcut does) showed nothing at all.
+                if (this.batchSection) this.batchSection.open = true;
+                this.cancelBtn.disabled = false;
+                this.batchSummaryLine.classList.add('hidden');
                 try {
-                    await this.engine.runForScope(this.viewer(), {
+                    const res = await this.engine.runForScope(this.viewer(), {
                         scope: { kind: 'list', list: objects },
                         includeComponents: true, ...this.cfg,
-                        onProgress: ({ done, total }) => {
-                            this.batchProgress.textContent = this.t('progress', { done, total });
+                        onProgress: ({ done, total, skipped }) => {
+                            this.batchProgress.textContent = skipped
+                                ? this.t('progressSkipped', { done, total, skipped })
+                                : this.t('progress', { done, total });
                         },
                     });
+                    const parts = [];
+                    if (res.aborted) parts.push(this.t('batchCancelled', { done: res.done, total: res.total }));
+                    if (res.errors.length) {
+                        parts.push(this.t('batchSkipped', { measured: res.measured, skipped: res.errors.length }));
+                        parts.push(fmt.skippedSummary(this.t, res.skipped));
+                    }
+                    this._batchSummary = parts.join(' ');
                 } catch (err) {
-                    this._showReason(err?.message || String(err), objects.length);
+                    this._batchSummary = fmt.reasonText(this.t, err?.message || String(err), objects.length);
                 } finally {
                     this._running = false;
+                    this.cancelBtn.disabled = true;
                     this.batchProgress.textContent = '';
                     this.refresh();
                 }
@@ -885,6 +988,8 @@
                 const viewer = this.viewer();
                 const objects = this._batchObjects();
                 this.batchTitle.textContent = this._batchTitleText(objects.length);
+                this.batchSummaryLine.textContent = this._batchSummary;
+                this.batchSummaryLine.classList.toggle('hidden', !this._batchSummary);
                 // Building a row per annotation on every selection change is the
                 // one genuinely expensive thing this panel could do on a slide
                 // with thousands of them. The section is closed by default, so
@@ -917,14 +1022,27 @@
                     table({ class: 'w-full text-xs border-collapse' }, thead({}, head), tbody({}, ...bodyRows)));
             }
 
-            _copyCsv() {
-                if (!this.rows.length) return;
+            /**
+             * Copy the table as CSV. Success is announced only once the clipboard
+             * has actually taken it: the write is asynchronous, is refused in a
+             * sandboxed frame or an unfocused document, and does not exist at all
+             * on an insecure origin. When it cannot be copied it is offered as a
+             * file instead of being lost.
+             */
+            async _copyCsv() {
+                if (!this.rows.length) {
+                    global.Dialogs?.show?.(this.t('csvEmpty'), 3000, global.Dialogs.MSG_INFO);
+                    return;
+                }
                 const csv = fmt.rowsToCsv(this.rows, this.t);
                 try {
-                    navigator.clipboard?.writeText(csv);
+                    await navigator.clipboard.writeText(csv);
                     global.Dialogs?.show?.(this.t('csvCopied'), 3000, global.Dialogs.MSG_INFO);
                 } catch (e) {
                     this.log.warn('csv copy failed', e);
+                    const saved = global.UTILITIES?.downloadAsFile?.('measurements.csv', csv);
+                    global.Dialogs?.show?.(this.t(saved ? 'csvDownloaded' : 'copyFailed'), 4000,
+                        saved ? global.Dialogs.MSG_INFO : global.Dialogs.MSG_WARN);
                 }
             }
 

@@ -8,6 +8,11 @@
     // annotations) so one sample never allocates an unbounded buffer.
     const DEFAULT_MAX_PIXELS = 8 * 1024 * 1024;
     const MIN_USEFUL_SIDE = 16;
+    // Below this many pixels on the longer side a region is sampled finer than the
+    // target resolution (down to native), so a small annotation still has enough
+    // pixels for its statistics to mean something.
+    const MIN_GOOD_SIDE = 64;
+    const CHANNELS = ['V', 'L', 'R', 'G', 'B'];
     const BATCH_YIELD_EVERY = 8;
     // A rendered pixel counts as "covered" (real data) when its alpha exceeds
     // this. Filters out unpainted/transparent regions of the off-screen render.
@@ -79,10 +84,26 @@
      * the engine is multi-viewport-correct (never reads window.VIEWER for
      * domain logic).
      */
+    /**
+     * Everything besides (source, channel) that a result depends on. Two runs
+     * with different keys measured different things, so the older one must not
+     * be shown as the answer to the newer question.
+     */
+    function configKey(cfg) {
+        const threshold = Number.isFinite(cfg?.threshold) ? cfg.threshold : 'auto';
+        const mpp = Number.isFinite(cfg?.targetMpp) ? cfg.targetMpp : DEFAULT_TARGET_MPP;
+        return `${threshold}|${mpp}|${cfg?.minSize | 0}|${cfg?.maxSize | 0}`;
+    }
+
     class MeasurementEngine {
         constructor({ annotations } = {}) {
             this.annotations = annotations || global.OSDAnnotations?.instance?.();
             this._activeController = null;
+            /** @type {WeakMap<object, {at: number, value: number}>} */
+            this._stamps = new WeakMap();
+            /** Set by a `keepDebug` measurement; see {@link _captureDebug}. */
+            this.lastDebug = null;
+            this._notifyPending = false;
             this.lastConfig = {
                 source: 'background-raw',
                 channel: 'V',
@@ -98,27 +119,31 @@
             return this.annotations || (this.annotations = global.OSDAnnotations?.instance?.());
         }
 
-        _notifyUpdated() {
-            try {
-                const wrappers = global.OSDAnnotations?.FabricWrapper?.instances?.() || [];
-                for (const w of wrappers) w?.raiseEvent?.('annotation-measurements-updated');
-            } catch { /* non-fatal */ }
+        /** Channel logger; absent in unit tests, hence every call is optional. */
+        get log() {
+            if (this._log === undefined) {
+                this._log = typeof global.APPLICATION_CONTEXT?.log === 'function'
+                    ? global.APPLICATION_CONTEXT.log('module.annotation-measurements') : null;
+            }
+            return this._log;
         }
 
-        // Force the live viewer to render current tiles once, so the off-screen
-        // standalone drawer has warm textures/tiles to sample. Without this the
-        // first measurement after opening the tool reads an empty frame — the
-        // "must zoom first before anything runs" symptom (a zoom triggers the
-        // same render). Cheap and idempotent; resolves after two frames.
-        async _warmViewer(viewer) {
-            if (!viewer) return;
-            try {
-                viewer.forceRedraw?.();
-                await new Promise((r) => {
-                    const raf = global.requestAnimationFrame || ((f) => setTimeout(f, 16));
-                    raf(() => raf(r));
-                });
-            } catch { /* non-fatal */ }
+        /**
+         * Tell open surfaces that cached results changed — once per frame however
+         * many objects changed in it. A batch used to raise this per annotation on
+         * every fabric wrapper, and each raise rebuilt the whole table.
+         */
+        _notifyUpdated() {
+            if (this._notifyPending) return;
+            this._notifyPending = true;
+            const raf = global.requestAnimationFrame || ((f) => setTimeout(f, 16));
+            raf(() => {
+                this._notifyPending = false;
+                try {
+                    const wrappers = global.OSDAnnotations?.FabricWrapper?.instances?.() || [];
+                    for (const w of wrappers) w?.raiseEvent?.('annotation-measurements-updated');
+                } catch { /* non-fatal */ }
+            });
         }
 
         // ─── geometric metrics (zoom-independent) ─────────────────────────────
@@ -207,26 +232,35 @@
 
         // ─── raster sampling + intensity ──────────────────────────────────────
 
+        /**
+         * Slide px per sampled px. From the target µm/px on a calibrated slide,
+         * but never so coarse that the region has too few pixels to say anything
+         * while the slide itself has more: a 30 µm gland at 1 µm/px is 30 px
+         * across, and its nuclei are a handful of pixels each. So the downscale
+         * is eased toward native until the longer side reaches `MIN_GOOD_SIDE`.
+         */
         _chooseDownscale(viewer, bbox, targetMpp) {
             const imageMpp = NS.sampler.imageMppPerPx(viewer);
-            if (imageMpp && targetMpp && targetMpp > 0) {
-                // downscale = output-px covers this many slide px = targetMpp/imageMpp
-                return Math.max(1, targetMpp / imageMpp);
-            }
-            // No calibration → sample near native, letting the pixel cap shrink
+            // No calibration → sample at native, letting the pixel cap shrink
             // oversized regions inside the sampler.
-            return 1;
+            if (!(imageMpp && targetMpp > 0)) return 1;
+            const wanted = Math.max(1, targetMpp / imageMpp);
+            const longer = Math.max(bbox.width, bbox.height);
+            return Math.max(1, Math.min(wanted, longer / MIN_GOOD_SIDE));
         }
 
         /**
-         * Deterministically sample the region under `object` and build the
-         * polygon mask at the SAME output resolution, so intensity/component
-         * indices align. Returns null on unsupported shape; `{reason}` on a
-         * sampling miss.
+         * Sample the region under `object` off-screen and build the polygon mask
+         * on the SAME grid, so intensity/component indices align. `{reason}` when
+         * nothing can be measured.
          */
         async sampleAndMask(viewer, object, cfg, signal) {
             const bbox = NS.rasterizer.annotationBboxImagePx(object);
             if (!bbox) return { reason: 'unsupported-shape' };
+            // An open path (ruler, polyline, angle) encloses nothing. Its points
+            // still span a polygon, and filling that produced confident statistics
+            // for the area between a curve and its chord.
+            if (!(NS.geometry.areaOf(this._annots(), object) > 0)) return { reason: 'not-area' };
 
             const targetMpp = Number.isFinite(cfg?.targetMpp) ? cfg.targetMpp : this.lastConfig.targetMpp;
             const downscale = this._chooseDownscale(viewer, bbox, targetMpp);
@@ -234,45 +268,46 @@
             const sample = await NS.sampler.sampleRegion(viewer, bbox, {
                 space: this._space(),
                 downscale,
+                minSide: MIN_USEFUL_SIDE,
                 source: cfg?.source || 'background-raw',
                 maxPixels: DEFAULT_MAX_PIXELS,
                 signal,
             });
-            if (!sample || !sample.rgba) return { reason: sample?.reason || 'no-sample' };
+            if (!sample || !sample.rgba) {
+                if (sample?.detail) this.log?.warn('region render failed', sample.detail);
+                return { reason: sample?.reason || 'no-sample' };
+            }
 
             const w = sample.width, h = sample.height;
-            if (Math.max(w, h) < MIN_USEFUL_SIDE) return { reason: 'too-small' };
-
-            // Rasterize the mask at the exact sampled resolution using the
-            // sampler's effective downscale (the sampler may have shrunk to fit
-            // the cap), so mask and pixels are the same grid — no truncation hack.
+            // Rasterize at the grid the render actually produced (it may have been
+            // shrunk to the cap or rounded to the region's aspect ratio).
             const maskResult = NS.rasterizer.rasterizePolygonMaskAt(object, bbox, w, h);
             if (!maskResult) return { reason: 'unsupported-shape' };
 
-            // Gate the mask by the render's alpha: pixels the drawer did NOT
-            // paint (no tile loaded, outside image bounds, transparent overlay)
-            // must not count as intensity-0 — that silently drags mean/median
-            // down and empties the positivity/component thresholds. Only pixels
-            // that are both inside the polygon AND actually rendered are kept.
+            // Gate the mask by the render's alpha: pixels no layer painted (outside
+            // the slide, a tile that does not exist, a transparent overlay) are not
+            // data. The render composites onto alpha 0 precisely so this test means
+            // something — on an opaque backdrop every pixel passed it.
             const rgba = sample.rgba;
             const mask = maskResult.mask;
-            let covered = 0;
+            let covered = 0, inShape = 0;
             for (let i = 0, a = 3; i < mask.length; i++, a += 4) {
-                if (mask[i] && rgba[a] > COVERAGE_ALPHA) covered++;
+                if (!mask[i]) continue;
+                inShape++;
+                if (rgba[a] > COVERAGE_ALPHA) covered++;
                 else mask[i] = 0;
             }
-            if (covered === 0) return { reason: 'no-coverage' };
+            const base = { bbox, width: w, height: h, rgba, shapePixels: inShape, coveredPixels: covered };
+            if (covered === 0) return { ...base, reason: 'no-coverage' };
 
-            const intensities = NS.sampler.projectChannel(rgba, channelOf(cfg));
             return {
-                bbox,
-                width: w,
-                height: h,
+                ...base,
                 effectiveDownscale: sample.downscale,
+                requestedDownscale: downscale,
                 mask,
-                coveredPixels: covered,
-                intensities,
+                intensities: NS.sampler.projectChannel(rgba, channelOf(cfg)),
                 source: sample.source,
+                renderMs: sample.renderMs,
             };
         }
 
@@ -286,19 +321,22 @@
             return Number.isFinite(otsu) ? otsu : 128;
         }
 
-        /** intensity stats (mean/median/%+/histogram) over the masked region. */
-        async computeIntensity(viewer, object, cfg, signal) {
-            const s = await this.sampleAndMask(viewer, object, cfg, signal);
-            if (s.reason) return s;
-            const vals = [];
-            const n = s.mask.length;
-            for (let i = 0; i < n; i++) if (s.mask[i]) vals.push(s.intensities[i]);
-            const arr = Float32Array.from(vals);
+        _maskedValues(s) {
+            const arr = new Float32Array(s.coveredPixels);
+            for (let i = 0, k = 0; i < s.mask.length; i++) if (s.mask[i]) arr[k++] = s.intensities[i];
+            return arr;
+        }
+
+        _intensityFrom(s, cfg) {
+            const arr = this._maskedValues(s);
             const threshold = this._resolveThreshold(cfg, arr);
             return {
                 source: s.source,
                 channel: channelOf(cfg),
                 pixelCount: arr.length,
+                // Share of the shape that had data. Below 1 the region overhangs the
+                // slide or a hole in it — the statistics describe the covered part.
+                coverage: s.shapePixels ? s.coveredPixels / s.shapePixels : NaN,
                 mean: NS.stats.mean(arr),
                 median: NS.stats.median(arr),
                 histogram: NS.stats.histogram(arr, 64, [0, 255]),
@@ -310,55 +348,61 @@
         }
 
         /**
-         * Connected-component metrics with PHYSICAL units. Component areas and
-         * perimeters are converted from raster px (at the effective downscale)
-         * to µm²/µm via the slide MPP; density is components per mm² of the
-         * annotation region.
+         * Connected components of the pixels at or above `threshold`, in PHYSICAL
+         * units: areas and perimeters are converted from raster px (at the
+         * effective downscale) via the slide MPP; density is components per mm²
+         * of the covered region.
          */
-        async computeComponents(viewer, object, cfg, signal) {
-            const s = await this.sampleAndMask(viewer, object, cfg, signal);
-            if (s.reason) return s;
-
-            // Resolve threshold from the masked values (Otsu when auto).
-            const masked = [];
-            for (let i = 0; i < s.mask.length; i++) if (s.mask[i]) masked.push(s.intensities[i]);
-            const threshold = this._resolveThreshold(cfg, Float32Array.from(masked));
-
+        _componentsFrom(viewer, s, cfg, threshold) {
             const total = s.mask.length;
             const bin = new Uint8Array(total);
             for (let i = 0; i < total; i++) {
                 if (s.mask[i] && s.intensities[i] >= threshold) bin[i] = 1;
             }
             const labels = NS.components.labelConnected(bin, s.width, s.height);
-            let stats = NS.components.componentStats(labels);
-            stats = this._applySizeFilter(stats, cfg);
+            const stats = this._applySizeFilter(NS.components.componentStats(labels), cfg);
 
-            // Physical-unit conversion. One raster px covers effectiveDownscale²
-            // slide px²; slide px → µm via MPP.
+            // One raster px covers effectiveDownscale² slide px²; slide px → µm via MPP.
             const imageMpp = NS.sampler.imageMppPerPx(viewer);
             const ds = s.effectiveDownscale || 1;
             const um2PerRasterPx = (imageMpp && imageMpp > 0) ? (imageMpp * ds) * (imageMpp * ds) : NaN;
             const umPerRasterPx = (imageMpp && imageMpp > 0) ? (imageMpp * ds) : NaN;
-
-            const maskedRasterPx = this._countMask(s.mask);
-            const regionMm2 = Number.isFinite(um2PerRasterPx) ? (maskedRasterPx * um2PerRasterPx) / 1e6 : NaN;
+            const regionMm2 = Number.isFinite(um2PerRasterPx) ? (s.coveredPixels * um2PerRasterPx) / 1e6 : NaN;
             const densityPerMm2 = (Number.isFinite(regionMm2) && regionMm2 > 0) ? stats.count / regionMm2 : NaN;
 
             return {
-                source: s.source,
-                channel: channelOf(cfg),
-                threshold,
-                count: stats.count,
-                meanAreaPx: stats.meanArea,
-                medianAreaPx: stats.medianArea,
-                meanAreaUm2: Number.isFinite(um2PerRasterPx) ? stats.meanArea * um2PerRasterPx : NaN,
-                medianAreaUm2: Number.isFinite(um2PerRasterPx) ? stats.medianArea * um2PerRasterPx : NaN,
-                meanPerimeterUm: Number.isFinite(umPerRasterPx) ? this._mean(stats.perimeters) * umPerRasterPx : NaN,
-                circularities: stats.circularities,
-                densityPerMm2,
-                regionMm2,
-                effectiveDownscale: ds,
+                result: {
+                    source: s.source,
+                    channel: channelOf(cfg),
+                    threshold,
+                    count: stats.count,
+                    meanAreaPx: stats.meanArea,
+                    medianAreaPx: stats.medianArea,
+                    meanAreaUm2: Number.isFinite(um2PerRasterPx) ? stats.meanArea * um2PerRasterPx : NaN,
+                    medianAreaUm2: Number.isFinite(um2PerRasterPx) ? stats.medianArea * um2PerRasterPx : NaN,
+                    meanPerimeterUm: Number.isFinite(umPerRasterPx) ? this._mean(stats.perimeters) * umPerRasterPx : NaN,
+                    circularities: stats.circularities,
+                    densityPerMm2,
+                    regionMm2,
+                    effectiveDownscale: ds,
+                },
+                bin,
+                labels,
             };
+        }
+
+        /** intensity stats (mean/median/%+/histogram) over the masked region. */
+        async computeIntensity(viewer, object, cfg, signal) {
+            const s = await this.sampleAndMask(viewer, object, cfg, signal);
+            return s.reason ? { reason: s.reason } : this._intensityFrom(s, cfg);
+        }
+
+        /** Connected-component metrics; see {@link _componentsFrom}. */
+        async computeComponents(viewer, object, cfg, signal) {
+            const s = await this.sampleAndMask(viewer, object, cfg, signal);
+            if (s.reason) return { reason: s.reason };
+            const threshold = this._resolveThreshold(cfg, this._maskedValues(s));
+            return this._componentsFrom(viewer, s, cfg, threshold).result;
         }
 
         _applySizeFilter(stats, cfg) {
@@ -398,48 +442,93 @@
             return s / arr.length;
         }
 
-        _countMask(mask) {
-            let c = 0;
-            for (let i = 0; i < mask.length; i++) if (mask[i]) c++;
-            return c;
-        }
-
         // ─── single-object convenience + cache ────────────────────────────────
 
         /**
-         * Compute the requested metrics for one object with the last-used (or
-         * supplied) config, merge into the on-object cache, and notify boards.
+         * Sample one object ONCE and derive everything from that sample: intensity
+         * statistics and — with `includeComponents` — the positive blobs. The
+         * result replaces the object's cache slot and is also returned, so a
+         * caller that needs "what did THIS call measure" never has to read the
+         * cache back (which can hold an older run when this one was refused).
+         *
          * The one code path used by the popover, workspace, and scripting.
+         *
+         * @param {object} [opts] sampling config, plus:
+         * @param {boolean} [opts.includeComponents]
+         * @param {boolean} [opts.keepDebug] retain the sampled raster and the
+         *        intermediate masks as {@link lastDebug}, for the inspector
+         * @param {boolean} [opts.persistConfig=true] `false` leaves `lastConfig`
+         *        alone — a script's one-off settings are not the user's
+         * @return {Promise<{merged: string[], reason: string|null, stats: object|null}>}
          */
         async computeForObject(viewer, object, opts = {}) {
             const cfg = this._mergeConfig(opts);
-            // Warm once for standalone calls (popover); runForScope warms up-front
-            // and passes _warmed so we don't redraw per object.
-            if (!opts._warmed) await this._warmViewer(viewer);
-            const merge = {};
-            let reason = null;
+            const started = global.performance?.now?.() ?? Date.now();
+            let reason = null, stats = null, sample = null, comp = null;
             try {
-                if (opts.includeComponents) {
-                    const comp = await this.computeComponents(viewer, object, cfg, opts.signal);
-                    if (comp.reason) reason = comp.reason; else merge.components = comp;
-                }
-                const intensity = await this.computeIntensity(viewer, object, cfg, opts.signal);
-                if (intensity.reason) reason = reason || intensity.reason;
+                sample = await this.sampleAndMask(viewer, object, cfg, opts.signal);
+                if (sample.reason) reason = sample.reason;
                 else {
-                    merge.mean = intensity.mean;
-                    merge.median = intensity.median;
-                    merge.percentPositive = intensity.percentPositive;
-                    merge.pixelCount = intensity.pixelCount;
-                    merge.threshold = intensity.threshold;
-                    merge.histogram = intensity.histogram;
+                    const intensity = this._intensityFrom(sample, cfg);
+                    stats = {
+                        mean: intensity.mean,
+                        median: intensity.median,
+                        percentPositive: intensity.percentPositive,
+                        pixelCount: intensity.pixelCount,
+                        coverage: intensity.coverage,
+                        threshold: intensity.threshold,
+                        thresholdAuto: intensity.thresholdAuto,
+                        histogram: intensity.histogram,
+                        effectiveDownscale: intensity.effectiveDownscale,
+                    };
+                    if (opts.includeComponents) {
+                        comp = this._componentsFrom(viewer, sample, cfg, intensity.threshold);
+                        stats.components = comp.result;
+                    }
                 }
             } catch (err) {
                 if (err?.name === 'AbortError') reason = 'aborted';
                 else reason = (err && err.message) || String(err);
             }
-            if (Object.keys(merge).length) this._mergeCache(object, cfg, merge);
-            this._notifyUpdated();
-            return { merged: Object.keys(merge), reason };
+            const totalMs = (global.performance?.now?.() ?? Date.now()) - started;
+            if (stats) this._storeSlot(viewer, object, cfg, stats);
+            if (opts.keepDebug) this._captureDebug(viewer, object, cfg, sample, comp, stats, reason, totalMs);
+            this.log?.debug('measured', {
+                id: object?.incrementId, reason, source: cfg.source, channel: cfg.channel,
+                size: sample?.width ? `${sample.width}x${sample.height}` : null,
+                renderMs: Math.round(sample?.renderMs || 0), totalMs: Math.round(totalMs),
+            });
+            if (!opts._silent) this._notifyUpdated();
+            return { merged: stats ? Object.keys(stats) : [], reason, stats };
+        }
+
+        /**
+         * Everything the last `keepDebug` measurement saw, for the inspector and
+         * for tests: the sampled raster, the mask after the coverage gate, the
+         * thresholded binary, the component labels and the numbers derived from
+         * them. One frame is kept — it can be tens of megabytes.
+         */
+        _captureDebug(viewer, object, cfg, sample, comp, stats, reason, totalMs) {
+            this.lastDebug = {
+                viewer, object, cfg: { ...cfg }, reason, stats,
+                space: this._space(),
+                bbox: sample?.bbox || null,
+                width: sample?.width || 0,
+                height: sample?.height || 0,
+                rgba: sample?.rgba || null,
+                mask: sample?.mask || null,
+                intensities: sample?.intensities || null,
+                binary: comp?.bin || null,
+                labels: comp?.labels?.labels || null,
+                shapePixels: sample?.shapePixels ?? 0,
+                coveredPixels: sample?.coveredPixels ?? 0,
+                effectiveDownscale: sample?.effectiveDownscale ?? NaN,
+                requestedDownscale: sample?.requestedDownscale ?? NaN,
+                imageMpp: NS.sampler.imageMppPerPx(viewer),
+                renderMs: sample?.renderMs ?? NaN,
+                totalMs,
+                at: Date.now(),
+            };
         }
 
         _mergeConfig(opts) {
@@ -447,60 +536,133 @@
                 ? opts.threshold : this.lastConfig.threshold;
             const cfg = {
                 source: opts.source || this.lastConfig.source,
-                channel: opts.channel || this.lastConfig.channel,
+                channel: CHANNELS.includes(opts.channel) ? opts.channel : this.lastConfig.channel,
                 threshold,
-                targetMpp: Number.isFinite(opts.targetMpp) ? opts.targetMpp : this.lastConfig.targetMpp,
+                targetMpp: Number.isFinite(opts.targetMpp) && opts.targetMpp > 0 ? opts.targetMpp : this.lastConfig.targetMpp,
                 minSize: opts.minSize,
                 maxSize: opts.maxSize,
             };
-            this.lastConfig = { ...this.lastConfig, ...cfg };
+            if (opts.persistConfig !== false) this.lastConfig = { ...this.lastConfig, ...cfg };
             return cfg;
         }
 
-        getCached(object, cfg) {
+        /**
+         * What the layers a source reads currently look like, as a short hash:
+         * which shader layers, in what order, visible or not, with which control
+         * values. A measurement of the rendered slide is only current while this
+         * is unchanged — switch the visualization or move a colormap slider and
+         * the cached mean describes a picture that is no longer on screen.
+         * Memoised briefly per viewer: a table asks once per row.
+         */
+        _renderStamp(viewer) {
+            if (!viewer) return 0;
+            const now = global.performance?.now?.() ?? Date.now();
+            const memo = this._stamps.get(viewer);
+            if (memo && now - memo.at < 200) return memo.value;
+            let acc = 2166136261 >>> 0;
+            const mix = (str) => {
+                for (let i = 0; i < str.length; i++) acc = Math.imul(acc ^ str.charCodeAt(i), 16777619) >>> 0;
+            };
+            try {
+                const renderer = viewer.drawer?.renderer;
+                for (const id of renderer?.getShaderLayerOrder?.() || []) {
+                    const c = renderer.getShaderLayerConfig?.(id) || {};
+                    mix(`${id}|${c.type}|${c.visible}|`);
+                    try { mix(JSON.stringify([c.params, c.cache]) || ''); } catch (e) { /* cyclic: id/type/visible still count */ }
+                }
+            } catch (e) { /* no renderer: stamp 0, slots never go stale on it */ }
+            this._stamps.set(viewer, { at: now, value: acc });
+            return acc;
+        }
+
+        /**
+         * `'current'` when `object` has statistics for `cfg` that still describe
+         * it; `'stale'` when it has statistics for this source and channel that
+         * were taken with other settings, another shape or another rendering;
+         * `'none'` otherwise. A stale slot is never reported as a result — the
+         * surfaces use this only to say "measure again" instead of "not measured".
+         */
+        cacheState(object, cfg, viewer) {
             const slot = object?._measurements?.[slotKey(cfg)];
-            if (!slot) return null;
-            if (slot.geomVersion !== geometryVersion(object)) return null;
-            return slot;
+            if (!slot) return 'none';
+            if (slot.geomVersion !== geometryVersion(object)) return 'stale';
+            if (slot.configKey !== configKey(cfg)) return 'stale';
+            if (viewer && slot.renderStamp !== this._renderStamp(viewer)) return 'stale';
+            return 'current';
+        }
+
+        /**
+         * Cached statistics of `object` for exactly `cfg`, or null. Pass `viewer`
+         * to also require that the rendering has not changed since.
+         */
+        getCached(object, cfg, viewer) {
+            return this.cacheState(object, cfg, viewer) === 'current'
+                ? object._measurements[slotKey(cfg)] : null;
         }
 
         /**
          * The tissue ratio last derived for `object` — annotation area over the
          * area of the tissue mask kept around it. Independent of the sampling
-         * slot (it is geometry against a derived mask), so it has its own key;
-         * stale as soon as the annotation's shape changes, like the pixel cache.
+         * slot (it is geometry against a derived mask), so it has its own key.
+         * Stale as soon as either side changes: the annotation's shape, or any
+         * island of the mask being edited or deleted.
          *
          * @return {{ratio: number, annotationAreaPx: number, tissueAreaPx: number,
-         *           islandIds: Array<number|string>, islandCount: number, computedAt: number}|null}
+         *           islandIds: Array<number|string>, islandCount: number,
+         *           clippedByView: boolean, computedAt: number}|null}
          */
         getTissueRatio(object) {
             const slot = object?._measurements?.tissue;
             if (!slot) return null;
             if (slot.geomVersion !== geometryVersion(object)) return null;
+            for (const island of slot.islands || []) {
+                if (!this._isLive(island.object) || geometryVersion(island.object) !== island.geomVersion) return null;
+            }
             return slot;
         }
 
+        /** Is `object` still on an annotation canvas? */
+        _isLive(object) {
+            const isLive = NS.ui?.picker?.isLive;
+            return isLive ? isLive(this._annots(), object) : !!object;
+        }
+
+        /**
+         * @param {object} data ratio fields; `islands` (the mask's annotation
+         *        objects) are remembered with their shape so a later edit is noticed
+         */
         setTissueRatio(object, data) {
             if (!object) return;
             if (!object._measurements) object._measurements = {};
+            const { islands, ...rest } = data || {};
             object._measurements.tissue = {
-                ...data,
+                ...rest,
+                islands: (islands || []).map((o) => ({ object: o, geomVersion: geometryVersion(o) })),
                 geomVersion: geometryVersion(object),
                 computedAt: Date.now(),
             };
             this._notifyUpdated();
         }
 
-        _mergeCache(object, cfg, partial) {
+        /** The mask islands remembered for `object`, whether or not the ratio is still current. */
+        tissueIslandsOf(object) {
+            return (object?._measurements?.tissue?.islands || []).map((i) => i.object).filter(Boolean);
+        }
+
+        /**
+         * Replace the slot, never merge: a slot is one run's result under one
+         * configuration, and mixing runs is how objects counted at an old
+         * threshold ended up beside a % positive at a new one.
+         */
+        _storeSlot(viewer, object, cfg, stats) {
             if (!object) return;
             const key = slotKey(cfg);
             if (!object._measurements) object._measurements = {};
-            const existing = (object._measurements[key]?.geomVersion === geometryVersion(object))
-                ? object._measurements[key] : {};
             object._measurements[key] = {
-                ...existing,
-                ...partial,
+                ...stats,
                 geomVersion: geometryVersion(object),
+                configKey: configKey(cfg),
+                renderStamp: this._renderStamp(viewer),
                 slotKey: key,
                 source: cfg.source,
                 channel: cfg.channel,
@@ -524,7 +686,8 @@
 
         /**
          * Run one metric set over a scope of annotations in a viewer. Returns
-         * { done, total, aborted, errors }. Cancel via {@link cancelActiveRun}.
+         * { done, total, measured, aborted, errors, skipped } — `skipped` counts the
+         * refusals per reason. Cancel via {@link cancelActiveRun}.
          */
         async runForScope(viewer, { scope, includeComponents, source, channel, threshold, targetMpp, minSize, maxSize, onProgress } = {}) {
             if (this._activeController) {
@@ -538,31 +701,41 @@
             const objects = this._collectScope(viewer, scope);
             const total = objects.length;
             const errors = [];
+            /** @type {Object<string, number>} how many annotations each reason refused */
+            const skipped = {};
             let done = 0;
-            await this._warmViewer(viewer);
             try {
                 for (let i = 0; i < total; i++) {
                     if (signal.aborted) break;
                     const obj = objects[i];
+                    let reason = null;
                     try {
                         const res = await this.computeForObject(viewer, obj, {
-                            ...cfg, includeComponents, signal, _warmed: true,
+                            ...cfg, includeComponents, signal, _silent: true,
                         });
-                        if (res.reason && !res.merged.length) errors.push({ object: obj, reason: res.reason });
+                        reason = res.reason;
                     } catch (err) {
-                        errors.push({ object: obj, reason: err?.name === 'AbortError' ? 'aborted' : (err?.message || String(err)) });
+                        reason = err?.name === 'AbortError' ? 'aborted' : (err?.message || String(err));
+                    }
+                    if (reason && reason !== 'aborted') {
+                        errors.push({ object: obj, reason });
+                        skipped[reason] = (skipped[reason] || 0) + 1;
                     }
                     done++;
-                    onProgress?.({ done, total });
+                    onProgress?.({ done, total, skipped: errors.length });
                     if ((i % BATCH_YIELD_EVERY) === BATCH_YIELD_EVERY - 1) {
-                        await new Promise((r) => requestAnimationFrame(r));
+                        this._notifyUpdated();
+                        await new Promise((r) => (global.requestAnimationFrame || setTimeout)(r, 16));
                     }
                 }
             } finally {
                 this._activeController = null;
+                this._notifyUpdated();
             }
-            return { done, total, aborted: signal.aborted, errors };
+            return { done, total, measured: done - errors.length, aborted: signal.aborted, errors, skipped };
         }
+
+        get running() { return !!this._activeController; }
 
         cancelActiveRun() {
             this._activeController?.abort();
@@ -620,18 +793,39 @@
                 if (!r || !v) return true;
                 return !(r.left + r.width < v.x || r.top + r.height < v.y || r.left > v.x + v.width || r.top > v.y + v.height);
             }
-            const vp = viewer?.viewport;
             const image = viewer?.scalebar?.getReferencedTiledImage?.() || viewer?.world?.getItemAt?.(0);
-            if (!vp || !image) return true;
             const r = o.getBoundingRect?.(true, true);
-            if (!r) return true;
-            const tl = image.imageToViewportCoordinates(r.left, r.top);
-            const br = image.imageToViewportCoordinates(r.left + r.width, r.top + r.height);
-            const b = vp.getBounds();
-            return !(br.x < b.x || br.y < b.y || tl.x > b.x + b.width || tl.y > b.y + b.height);
+            const v = image ? viewBoundsImagePx(viewer, image) : null;
+            if (!r || !v) return true;
+            return !(r.left + r.width < v.x || r.top + r.height < v.y || r.left > v.x + v.width || r.top > v.y + v.height);
         }
     }
 
+    /**
+     * What the viewport shows, as an axis-aligned box in `image` pixels. With a
+     * rotated viewport `getBounds()` is a ROTATED rect: its `x/y/width/height` are
+     * not a box, and reading them as one put on-screen annotations outside the
+     * "visible" scope. The box of its four corners is used instead — it
+     * over-covers the corners of a rotated view, which errs toward including.
+     */
+    function viewBoundsImagePx(viewer, image) {
+        const b = viewer?.viewport?.getBounds?.(true);
+        if (!b || !image?.viewportToImageCoordinates) return null;
+        const corners = typeof b.getTopLeft === 'function'
+            ? [b.getTopLeft(), b.getTopRight(), b.getBottomRight(), b.getBottomLeft()]
+            : [{ x: b.x, y: b.y }, { x: b.x + b.width, y: b.y },
+                { x: b.x + b.width, y: b.y + b.height }, { x: b.x, y: b.y + b.height }];
+        let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+        for (const c of corners) {
+            const p = image.viewportToImageCoordinates(c.x, c.y);
+            x0 = Math.min(x0, p.x); x1 = Math.max(x1, p.x);
+            y0 = Math.min(y0, p.y); y1 = Math.max(y1, p.y);
+        }
+        return { x: x0, y: y0, width: x1 - x0, height: y1 - y0 };
+    }
+
+    NS.viewBoundsImagePx = viewBoundsImagePx;
+    NS.configKey = configKey;
     NS.MeasurementEngine = MeasurementEngine;
     NS.geometryVersion = geometryVersion;
     NS.slotKey = slotKey;
