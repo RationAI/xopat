@@ -97,7 +97,7 @@ export interface RegisteredKind extends ShapeKind {
 }
 
 const fin = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
-const MAX_VERTICES = 1_000_000;
+export const MAX_VERTICES = 1_000_000;
 const MAX_PARAMS = 6;
 const ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 

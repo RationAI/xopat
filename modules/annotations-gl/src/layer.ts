@@ -54,9 +54,9 @@ import {
     COUNT_PILL_ICON, ValuePillCache, canvasMeasure, drawLeader, drawPillBitmap, drawToolbar, hasLiveComments, layoutToolbar,
     placeToolbar, tintOf, whenIconFontReady, zoneAt,
 } from "./pill";
-import type {AnnotationComment, AnnotationRecord, Bounds, CommentAuthor, GLAnnotationModel, LockState} from "./types";
-import {Flag, PERSISTENT_FLAGS, Shape} from "./types";
-import {KINDS, containsKind, handlesOfKind, isAreaCode, isMarkerCode, isVertexKind, kindTitle} from "./kinds";
+import type {AnnotationComment, AnnotationRecord, Bounds, ColumnBatch, CommentAuthor, GLAnnotationModel, LockState} from "./types";
+import {COLUMN_TYPES, Flag, PERSISTENT_FLAGS, Shape} from "./types";
+import {KINDS, MAX_VERTICES, containsKind, handlesOfKind, isAreaCode, isMarkerCode, isVertexKind, kindTitle} from "./kinds";
 
 /** What a list row shows of an annotation (see `layer.rowOf`). */
 export interface AnnotationRow {
@@ -2522,7 +2522,8 @@ export class GLAnnotationLayer implements AnnotationLayer {
      * evicted by name. Events carry `origin: "load"`.
      */
     load(records: unknown[] | (GLAnnotationModel & {colorHints?: Record<string, string>}),
-         options: {group?: string} = {}): number[] {
+         options: {group?: string; persist?: boolean} = {}): number[] {
+        if (options.group && options.persist === false) this.groups.setPersisted(this.groups.indexFor(options.group), false);
         // A decoded model (what `formats.decode` returns): its classes come with it.
         if (records && !Array.isArray(records) && typeof records === "object") {
             const model = records as GLAnnotationModel & {colorHints?: Record<string, string>};
@@ -2543,6 +2544,43 @@ export class GLAnnotationLayer implements AnnotationLayer {
         this.store.ensureCapacity(this.store.used + state.size);
         this._applyState(state, "load", true);
         return Array.from(state.keys()).filter(id => this.store.slotOf(id) >= 0);
+    }
+
+    /**
+     * `load` for typed-array sources: many single-ring annotations of one kind
+     * and one class, straight into the column store with no per-annotation
+     * record (see {@link ColumnBatch}). Same contract as `load` — no undo, no
+     * guards, not unsaved, `origin: "load"` — and by default the batch is
+     * read-only reference data that no export carries (`persist: false`).
+     * Returns the ids added.
+     */
+    addColumns(batch: ColumnBatch): number[] {
+        const prevOrigin = this._origin, prevSilent = this._silent;
+        this._origin = "load";
+        this._silent = true;
+        try {
+            return this._addColumnsNow(batch);
+        } finally {
+            this._origin = prevOrigin;
+            this._silent = prevSilent;
+        }
+    }
+
+    private _addColumnsNow(batch: ColumnBatch): number[] {
+        const type = COLUMN_TYPES[batch?.type as keyof typeof COLUMN_TYPES];
+        const coords = batch?.coords;
+        if (!type || !(coords instanceof Float32Array || coords instanceof Float64Array)) return [];
+        const offsets = batch.offsets instanceof Uint32Array || Array.isArray(batch.offsets) ? batch.offsets : null;
+        if (type !== Shape.POINT && !offsets) return [];
+        const gi = this.groups.indexFor(batch.group);
+        if (gi) this.groups.setPersisted(gi, batch.persist === true);
+        const flags = batch.readOnly === false ? 0 : Flag.READ_ONLY;
+        const min = type === Shape.POLYGON ? 3 : type === Shape.POLYLINE ? 2 : 1;
+        const slots = this.store.addColumns(type, coords, type === Shape.POINT ? null : offsets,
+            this.host.presets.indexFor(batch.presetId || undefined), this.layers.indexFor(batch.layerId ?? this.layers.ensureActive().id),
+            flags, gi, min, type === Shape.POINT ? 1 : MAX_VERTICES,
+            type === Shape.POINT ? (x, y) => [x, y] : undefined);
+        return slots.map(s => this.store.rid[s]);
     }
 
     /**
@@ -3763,6 +3801,8 @@ export class GLAnnotationLayer implements AnnotationLayer {
             : st.slotsOrdered();
         for (const s of slots) {
             if (!includePrivate && (st.flags[s] & Flag.PRIVATE)) continue;
+            // Reference data of a non-persisted group belongs to its source, not to this slide's save.
+            if (!this.groups.isPersisted(st.group[s])) continue;
             const r = this.recordOf(s);
             if (!r) continue;
             delete r.group;
@@ -3827,6 +3867,11 @@ export class GLAnnotationLayer implements AnnotationLayer {
                 if (!rec) continue;
                 if (rec.id !== undefined && !this.store.isUnallocated(rec.id)) delete rec.id;
                 if (insertRecord(this.store, presets, this.layers, rec, hints[rec.presetId], this.groups) >= 0) added++;
+            }
+            // Column batches a format decoded (bulk reference data): after the
+            // objects, so a format's own classes are already registered.
+            for (const batch of Array.isArray(model.columns) ? model.columns : []) {
+                added += this._addColumnsNow(batch).length;
             }
         });
         return added;

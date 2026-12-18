@@ -160,7 +160,14 @@ export function bridgeNativeFormat(domain: string, format: NativeFormat, deps: B
             format.encode!(nativeModelOf(model, deps.version, fctx?.options?.exportsPresets !== false), withContext(fctx));
     }
     if (format.decode) {
-        out.decode = async (data: unknown, fctx: any) => decodeNative(await format.decode!(data, withContext(fctx)));
+        out.decode = async (data: unknown, fctx: any) => {
+            const native: any = await format.decode!(data, withContext(fctx));
+            const model: any = decodeNative(native);
+            // Column batches are already this engine's shape (no fabric objects to
+            // convert); `addColumns` validates each one when it is ingested.
+            if (Array.isArray(native?.columns)) model.columns = native.columns;
+            return model;
+        };
     }
     if (format.encodeItem) {
         out.encodeItem = (rec: AnnotationRecord, fctx: any) => format.encodeItem!(encodeNativeObject(rec, itemContext()), withContext(fctx));

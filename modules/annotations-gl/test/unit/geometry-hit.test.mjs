@@ -160,3 +160,26 @@ test("records: invalid geometry is refused, valid normalized", () => {
     expect(records.normalizeRecord({ type: 99, rings: [] })).toBe(null);
     expect(records.normalizeRecord({ type: S.POLYGON, rings: [], evil: "<script>" }).evil).toBeUndefined();
 });
+
+test("tessellation: an unordered single-layer chunk is built largest first, drawn as a size prefix", () => {
+    const { st, chunks } = world();
+    const sq = (x, s) => [x, 0, x + s, 0, x + s, s, x, s];
+    const sizes = [4, 40, 10, 2, 20];
+    sizes.forEach((s, i) => st.add({ type: S.POLYGON, rings: [sq(i * 100, s)] }, 0, 0, 0));
+    const sh = tess.buildShapes(st, chunks.chunks[0], new Uint16Array(256));
+    expect(Array.from(sh.bySize.size)).toEqual([40, 20, 10, 4, 2]);
+    // 2 triangles (6 indices) and 4 segments per square
+    expect(Array.from(sh.bySize.segEnd)).toEqual([4, 8, 12, 16, 20]);
+    const all = { fillCount: sh.fillIdx.length, segCount: sh.segSlot.length, bySize: sh.bySize };
+    expect(tess.drawnCounts(all, 0)).toEqual({ fill: 30, seg: 20 });
+    expect(tess.drawnCounts(all, 10)).toEqual({ fill: 18, seg: 12 });
+    expect(tess.drawnCounts(all, 41)).toEqual({ fill: 0, seg: 0 });
+    // the segments of the prefix are those of the large squares
+    const prefix = new Set(Array.from(sh.segSlot.subarray(0, 8)));
+    expect(prefix.size).toBe(2);
+    for (const slot of prefix) expect([40, 20]).toContain(st.bbox[slot * 4 + 2] - st.bbox[slot * 4]);
+
+    // An explicit stacking order is kept: no prefix, everything is submitted.
+    const ordered = { fillCount: 30, segCount: 20 };
+    expect(tess.drawnCounts(ordered, 10)).toEqual({ fill: 30, seg: 20 });
+});
