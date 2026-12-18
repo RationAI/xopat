@@ -230,6 +230,23 @@ builds its own markup and names the images that actually failed, read from
 `__xopatFaultyBackground` and the per-viewer faulty-source registry
 (`src/classes/app/viewer-demo-overlay.ts`). The field stays for back-compat.
 
+**Content that is on its way is not "nothing requested".** An element that opens
+slides itself after boot (an embedder handshake, a slide list fetched first) takes
+`const release = VIEWER_MANAGER.holdEmptyPage(ownerId, {timeoutMs?})` before the
+first open can complete, and releases it in a `finally`. While any hold is active
+the fullscreen loader stays up (`USER_INTERFACE.Loading.hold`, titled "Opening
+slide…" — one loading from boot through the open, not a second spinner), an empty
+viewer shows no landing page and this event is **not** raised; on the last
+release every viewer still empty gets its normal page (and this event). Failure
+pages are never held. `VIEWER_MANAGER.emptyPageHeld` reports whether a hold is
+active. The hold times out (default 60 s) so a provider that never answers
+degrades to the ordinary page.
+
+Why not `before-open`: it runs inside an open that has already started, for the
+viewers that open plans. Content opened later has no open to hook yet, and making
+the boot open wait for an embedder would hold back every plugin's `pluginReady`
+(which runs after the first open) — including the UI that reports the wait.
+
 Note that an OSD overlay sits under the annotation canvas, so pointer events do
 not reach it: a demo page can inform, but cannot currently offer a button.
 

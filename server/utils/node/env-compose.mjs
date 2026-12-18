@@ -39,7 +39,7 @@
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
-import { parse } from "comment-json";
+const { parse } = createRequire(import.meta.url)("./jsonc.js");
 
 // The server's own deployment validator — one definition of what a deployment
 // may carry, so `up:check` refuses exactly what the server would ignore.
@@ -78,12 +78,12 @@ export const PRESETS_FILE = "env/presets.json";
 
 /**
  * Parse a JSONC file the way the server does (comments stripped, so the result
- * is plain data with no `comment-json` symbols attached). Missing file → `{}`.
+ * is plain data). Missing file → `{}`.
  */
 export function readJsonc(file) {
     const abs = path.isAbsolute(file) ? file : fromRoot(file);
     if (!existsSync(abs)) return {};
-    return parse(readFileSync(abs, "utf8"), undefined, true) ?? {};
+    return parse(readFileSync(abs, "utf8")) ?? {};
 }
 
 const isPlainObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);

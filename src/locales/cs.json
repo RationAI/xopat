@@ -97,6 +97,7 @@
       "invalidDataHtml": "<ul class=\"ml-3\"><li>máte neplatný odkaz, nebo</li><li>data, která se snažíte zobrazit, neexistují, nebo</li><li>nemáte oprávnění tato data zobrazit</li></ul>",
       "demoPage": {
         "title": "xOpat — prohlížeč WSI",
+        "opening": "Otevírám snímek…",
         "demoLead": "Není co zobrazit. Tato relace nepožadovala žádný obrázek, což obvykle znamená:",
         "tagline": "xOpat: webový prohlížeč WSI nezávislý na API, s pokročilým vykreslováním překrývajících se obrázků ve vysokém rozlišení, plně modulární a přizpůsobitelný.",
         "failureTitle": "Toto sklíčko se nepodařilo otevřít",

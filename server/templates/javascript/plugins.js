@@ -1,4 +1,4 @@
-const {parse} = require("comment-json")
+const {parse} = require("../../utils/node/jsonc");
 const {loadModules} = require("./modules");
 const {
     safeScanDir,

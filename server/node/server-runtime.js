@@ -6,7 +6,7 @@ const crypto = require("node:crypto");
 const cluster = require("node:cluster");
 const os = require("node:os");
 const { pathToFileURL } = require("node:url");
-const { parse } = require("comment-json");
+const { parse } = require("../utils/node/jsonc");
 const {installGlobalServerHelpers} = require("./server-helpers");
 const {getServerLogging} = require("./logging");
 const roles = require("./roles");
@@ -664,7 +664,7 @@ class XopatServerRuntime {
      *
      * The bare `scan()` behind an unknown id was the cheapest unauthenticated
      * denial of service in the server: it is a synchronous recursive
-     * `readdirSync` over all of `plugins/` and `modules/` plus a `comment-json`
+     * `readdirSync` over all of `plugins/` and `modules/` plus a JSONC
      * parse of every manifest (~146ms of blocked event loop on a dev checkout),
      * it sat BEFORE the body read and BEFORE the auth gate, and two of them were
      * reachable per request. `POST /__rpc/module/x/y` in a loop was enough to

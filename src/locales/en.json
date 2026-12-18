@@ -103,6 +103,7 @@
       "invalidDataHtml": "<ul class=\"ml-3\"><li>you have an invalid link, or</li><li>the data you are trying to view does not exist, or</li><li>you are not authorized to view the data</li></ul>",
       "demoPage": {
         "title": "xOpat — The WSI Viewer",
+        "opening": "Opening slide…",
         "demoLead": "There is no image to show. This session did not ask for any, which usually means:",
         "tagline": "xOpat: a web based, NO-API oriented WSI Viewer with enhanced rendering of high resolution images overlaid, fully modular and customizable.",
         "failureTitle": "This slide could not be opened",

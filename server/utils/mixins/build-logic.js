@@ -298,7 +298,7 @@ const serverLoader = require("../../node/server-module-loader");
 function readServerDeclaration(itemDirectory) {
     let include = {};
     try {
-        include = require("comment-json").parse(
+        include = require("../node/jsonc").parse(
             fs.readFileSync(path.join(itemDirectory, "include.json"), "utf8"));
     } catch { /* no include.json, or unparseable — the scan reports that already */ }
     const block = include && typeof include.server === "object" ? include.server : {};
@@ -666,7 +666,7 @@ const BuildLogic = {
      * top-level declaration rather than silently miscompile.
      */
     async buildCoreBundle(logger) {
-        const CommentJSON = require("comment-json");
+        const jsonc = require("../node/jsonc");
         const distDir = path.join("src", "dist");
         const outFile = path.join(distDir, "xopat-core.min.js");
         // Remove any prior bundle up front, so every early-exit / failure path
@@ -678,7 +678,7 @@ const BuildLogic = {
 
         const configPath = path.join("src", "config.json");
         if (!fs.existsSync(configPath)) return;
-        const config = CommentJSON.parse(fs.readFileSync(configPath, "utf8"), null, true);
+        const config = jsonc.parse(fs.readFileSync(configPath, "utf8"));
         const src = (config && config.js && config.js.src) || {};
         const ordered = [...(src.loader || []), ...(src.deps || []), ...(src.app || [])];
         if (!ordered.length) { logger.log("[build] core bundle: empty js.src, skipped"); return; }

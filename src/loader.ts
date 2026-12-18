@@ -4912,6 +4912,7 @@ form.submit();
         _singletonsKey: symbol;
         _cellSeq: number;
         _dupWarnedUids: Set<string>;
+        _emptyPageHolds: Map<symbol, string>;
 
         /**
          * Create a ViewerManager.
@@ -4934,6 +4935,9 @@ form.submit();
             this.broadcastEvents = {} as typeof this.broadcastEvents;
             this.active = null;
             this._singletonsKey = Symbol('singletons');
+            // Outstanding `holdEmptyPage` tokens (token -> owner id). Must exist
+            // before the first viewer is added: its empty boot open reads it.
+            this._emptyPageHolds = new Map();
 
             // uniqueIds we have already warned about sharing across viewports.
             // See _warnOnDuplicateUniqueId — keyed by uniqueId, cleared on destroy
@@ -4962,6 +4966,65 @@ form.submit();
             // this.setActive(0, 'initial');
             (window as any).LAYOUT.bindViewerManager?.();
             (window as any).LAYOUT.syncActiveViewerMobile?.();
+        }
+
+        /**
+         * Announce that content is about to be opened, so an empty viewer does not
+         * show the landing page ("No Slide Loaded", `show-demo-page`) in the meantime.
+         *
+         * While any hold is active the fullscreen loader stays up
+         * (`USER_INTERFACE.Loading.hold`, titled "Opening slide…") — the same
+         * loader every open shows, so boot, the wait and the open read as one
+         * loading — and a viewer that opened nothing gets no landing page:
+         * `show-demo-page` is not raised, and a page already shown is taken down.
+         * When the last hold is released, every viewer still waiting gets its
+         * normal page, so the landing page appears only when nothing is coming.
+         * A failure page (images requested, none opened) is never held: it
+         * reports a real error.
+         *
+         * This covers the gap `before-open` cannot: that event runs inside an
+         * open that has already started. Content an element opens later (after
+         * an embedder handshake, a fetched slide list) has no open yet to hook,
+         * and making the boot open wait for it would block every plugin's boot.
+         *
+         * Take the hold before the first open can complete (an element's
+         * constructor) and release it in a `finally`. `timeoutMs` (default 60 s,
+         * 0 = none) releases it automatically, so a provider that never answers
+         * degrades to the ordinary page instead of an endless spinner.
+         *
+         * @param ownerId who holds it, for diagnostics
+         * @returns release function; idempotent
+         */
+        holdEmptyPage(ownerId: string, opts: { timeoutMs?: number } = {}): () => void {
+            const token = Symbol(ownerId);
+            this._emptyPageHolds.set(token, ownerId);
+            const releaseLoader = (window as any).USER_INTERFACE?.Loading?.hold?.($.t("error.demoPage.opening"));
+            for (const v of this.viewers) {
+                if ((v as any).__demoState === "demo") v.toggleDemoPage(true);
+            }
+            const timeoutMs = opts.timeoutMs ?? 60000;
+            let timer: ReturnType<typeof setTimeout> | undefined;
+            const release = () => {
+                if (!this._emptyPageHolds.delete(token)) return;
+                if (timer !== undefined) clearTimeout(timer);
+                releaseLoader?.();
+                if (this._emptyPageHolds.size) return;
+                for (const v of this.viewers) {
+                    if ((v as any).__demoState === "pending") v.toggleDemoPage(true);
+                }
+            };
+            if (timeoutMs > 0) {
+                timer = setTimeout(() => {
+                    console.warn(`holdEmptyPage: '${ownerId}' did not release its hold within ${timeoutMs} ms; showing the empty page.`);
+                    release();
+                }, timeoutMs);
+            }
+            return release;
+        }
+
+        /** True while some element holds the empty page (see `holdEmptyPage`). */
+        get emptyPageHeld(): boolean {
+            return this._emptyPageHolds.size > 0;
         }
 
         _resolveViewer(v: number | string | OpenSeadragon.Viewer | undefined | null) {
@@ -5697,6 +5760,15 @@ form.submit();
 
                 if (enable) {
                     unmountDemoPage();
+                    // Nothing requested, but an element announced content is on
+                    // its way (`holdEmptyPage`): no landing page, no event yet —
+                    // the fullscreen loader it holds says what is happening.
+                    // `holdEmptyPage`'s release calls back here for the real page.
+                    if (!explainErrorHtml && this._emptyPageHolds.size) {
+                        (viewer as any).__demoState = "pending";
+                        return;
+                    }
+                    (viewer as any).__demoState = explainErrorHtml ? "failure" : "demo";
                     // `explainErrorHtml` is the legacy signal for "this is a
                     // failure, not an empty viewer". Its *content* is no longer
                     // rendered — the overlay builds its own structured markup and
@@ -5721,6 +5793,7 @@ form.submit();
 
                     doOverlay(undefined);
                 } else {
+                    (viewer as any).__demoState = undefined;
                     unmountDemoPage();
                     // Legacy path: an older build could leave the page mounted as
                     // a real OSD overlay. Clean that up too, once.

@@ -1,4 +1,4 @@
-const {parse} = require("comment-json");
+const {parse} = require("../node/jsonc");
 const {execSync: exec} = require("child_process");
 const path = require("path");
 const buildLogic = require("../mixins/build-logic");
