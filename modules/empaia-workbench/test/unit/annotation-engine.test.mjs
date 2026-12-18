@@ -78,3 +78,21 @@ test("a dormant engine is not the engine", () => {
         globalThis.singletonModule = prev;
     }
 });
+
+test("the IO owner is the engine's own id, not a literal", () => {
+    // Before the engine rename `annotations` is the fabric engine: claiming the
+    // sink for that id left the WebGL engine's writes unrouted, so a drawn region
+    // was never stored and its quick analysis never started.
+    const prev = globalThis.singletonModule;
+    try {
+        globalThis.singletonModule = id => (id === "annotations" ? { tag: "fabric" }
+            : id === "annotations-gl" ? { layerFor() {}, id: "annotations-gl" } : undefined);
+        expect(E.annotationsOwnerId()).toBe("annotations-gl");
+        globalThis.singletonModule = id => (id === "annotations" ? { layerFor() {}, id: "annotations" } : undefined);
+        expect(E.annotationsOwnerId()).toBe("annotations");
+        globalThis.singletonModule = () => undefined;
+        expect(E.annotationsOwnerId(), "no engine: the post-rename id").toBe("annotations");
+    } finally {
+        globalThis.singletonModule = prev;
+    }
+});

@@ -44,7 +44,7 @@ test("a drawn region is stored upstream; a class change is not a re-post", { tag
     const { wbs, frame } = await boot({ page, xopatServer });
 
     const id = await frame.evaluate(async () => {
-        const gl = window.singletonModule("annotations");
+        const gl = window.singletonModule("annotations-gl");
         const layer = gl.layerFor(window.VIEWER);
         const roi = gl.presets.byId("empaia:roi") ? "empaia:roi" : gl.activePresetId();
         const [created] = layer.add([{ type: gl.constructor.Shape.RECT, rings: [], presetId: roi,
@@ -56,13 +56,13 @@ test("a drawn region is stored upstream; a class change is not a re-post", { tag
     const posted = wbs.callsTo("POST", "/annotations")[0].body;
     expect(posted.type).toBe("rectangle");
     // The service's id becomes the annotation's uid.
-    await expect.poll(() => frame.evaluate((i) => window.singletonModule("annotations").locate(i)?.layer.get(i)?.uid, id), { timeout: 30_000 })
+    await expect.poll(() => frame.evaluate((i) => window.singletonModule("annotations-gl").locate(i)?.layer.get(i)?.uid, id), { timeout: 30_000 })
         .toMatch(/^srv-a-/);
 
     const deletesBefore = wbs.callsTo("DELETE", "/annotations/").length;
     const postsBefore = wbs.callsTo("POST", "/annotations").length;
     await frame.evaluate(async (i) => {
-        const gl = window.singletonModule("annotations");
+        const gl = window.singletonModule("annotations-gl");
         const layer = gl.locate(i).layer;
         const other = gl.presets.all().find(p => p.presetID !== layer.get(i).presetId && p.presetID !== "empaia:roi")
             ?? gl.presets.byId(gl.presets.create("#123456", "Fake class").presetID);

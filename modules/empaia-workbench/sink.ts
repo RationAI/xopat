@@ -34,12 +34,11 @@ import { asRemoteRefusal, describeRemoteError, RemoteRefusal } from "./errors";
 import { isJobCreated } from "./types";
 import type { EmpaiaAnnotation, EmpaiaClass } from "./types";
 import type { Wbs3Client } from "./wbs3-client";
+import { annotationsOwnerId } from "./annotation-engine";
 
 export const ANNOTATIONS_SINK_ID = "empaia-annotations";
 export const APP_STORAGE_SINK_ID = "empaia-app-storage";
 
-/** The annotations module's own id — the only owner the CRUD sink serves. */
-const ANNOTATIONS_OWNER_ID = "annotations";
 
 export interface EmpaiaSinkDeps {
     /** Undefined until the workbench session resolves; every call degrades closed. */
@@ -154,6 +153,8 @@ function serverIdOf(ctx: any, deps: EmpaiaSinkDeps): string | undefined {
 // ── annotations sink ────────────────────────────────────────────────────────
 
 export function makeAnnotationsSink(deps: EmpaiaSinkDeps): any {
+    /** The annotation engine's IO owner — the only owner this sink serves. */
+    const ownerId = annotationsOwnerId();
     /** Common preflight: session ready and this really is our owner's traffic. */
     const ready = (dispatchCtx?: unknown): { client: Wbs3Client; ctx: AnnotationMappingContext } | IOResultLike => {
         const client = deps.getClient();
@@ -305,19 +306,19 @@ export function makeAnnotationsSink(deps: EmpaiaSinkDeps): any {
         // (`io:invalid-binding`) instead of failing on the first user gesture.
         supports: {
             kinds: ["crud", "bundle"],
-            owners: [ANNOTATIONS_OWNER_ID],
+            owners: [ownerId],
             resources: ["annotation"],
         },
         // Bundles travel in the EMPAIA model: the pipeline asks the annotations
         // module for this format when it flushes to us, whatever format the
         // module (or the user's own file export) is otherwise set to.
-        formats: { [ANNOTATIONS_OWNER_ID]: ["empaia"] },
+        formats: { [ownerId]: ["empaia"] },
 
         // Only genuinely runtime conditions belong here — the static routing is
         // declared above. A session that has not resolved yet says so, rather than
         // silently declining and letting the dispatch report "nothing stored".
         accepts(ctx: any): any {
-            if (ctx?.ownerId !== ANNOTATIONS_OWNER_ID) return false;
+            if (ctx?.ownerId !== ownerId) return false;
             if (ctx.resourceName !== undefined && ctx.resourceName !== "annotation") return false;
             if (!deps.getClient() || !deps.getMappingContextFor(ctx)) {
                 return {
@@ -738,7 +739,7 @@ export function makeAppStorageSink(deps: EmpaiaSinkDeps): any {
         // The annotations module has a real home (the sink above); everything
         // else may use this generic slot.
         accepts(ctx: any): boolean {
-            return ctx?.ownerId !== ANNOTATIONS_OWNER_ID;
+            return ctx?.ownerId !== annotationsOwnerId();
         },
 
         async writeBundle(ctx: any, payload: unknown): Promise<IOResultLike> {

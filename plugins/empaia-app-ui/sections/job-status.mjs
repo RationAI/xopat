@@ -24,6 +24,26 @@ export const FILTERS = ["all", "running", "completed", "failed", "pending"];
  */
 export const MODE_FILTERS = ["all", "standalone", "preprocessing", "postprocessing"];
 
+/**
+ * How many jobs fall under each status filter and each mode filter — one pass,
+ * so the two dropdowns and the list can never count differently.
+ *
+ * @returns {{status: Record<string, number>, mode: Record<string, number>}}
+ */
+export function jobCounts(jobs) {
+    const status = Object.fromEntries(FILTERS.map(id => [id, 0]));
+    const mode = Object.fromEntries(MODE_FILTERS.map(id => [id, 0]));
+    for (const job of jobs ?? []) {
+        status.all++;
+        mode.all++;
+        const group = statusGroup(job);
+        if (group in status) status[group]++;
+        const m = modeOf(job);
+        if (m in mode) mode[m]++;
+    }
+    return { status, mode };
+}
+
 /** The EAD mode name of a job, lowercased from the uppercase wire enum. */
 export function modeOf(job) {
     return String(job?.mode ?? "").toLowerCase();

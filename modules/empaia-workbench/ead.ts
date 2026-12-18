@@ -14,7 +14,7 @@
  * and returns an empty answer rather than throwing into the boot path.
  */
 
-export const V3_MODES = ["standalone", "preprocessing", "postprocessing"] as const;
+export const V3_MODES = ["standalone", "preprocessing", "postprocessing", "report"] as const;
 export type EadMode = typeof V3_MODES[number];
 
 /** ROI shapes an app may take as input. Same list the reference UI supports. */
@@ -110,6 +110,17 @@ export function getModes(ead: EadDocument): EadMode[] {
     return Object.keys(modes).filter(m => (V3_MODES as readonly string[]).includes(m)) as EadMode[];
 }
 
+/**
+ * Mode keys the EAD declares that this reader does not know. Reported rather
+ * than silently dropped: an app built for a newer platform would otherwise lose
+ * a mode with nothing in any log to say so.
+ */
+export function unknownModes(ead: EadDocument | undefined): string[] {
+    const modes = ead?.modes;
+    if (!modes || typeof modes !== "object") return [];
+    return Object.keys(modes).filter(m => !(V3_MODES as readonly string[]).includes(m));
+}
+
 export function getInputs(ead: EadDocument, mode: EadMode): string[] {
     const inputs = ead?.modes?.[mode]?.inputs;
     return Array.isArray(inputs) ? inputs.filter(k => typeof k === "string") : [];
@@ -121,9 +132,21 @@ export function getOutputs(ead: EadDocument, mode: EadMode): string[] {
 }
 
 export function isContainerized(ead: EadDocument, mode: EadMode): boolean {
-    // Only postprocessing declares this; every other mode runs containerized.
+    // A report is authored in the app UI and never runs a container: the
+    // platform's EAD validator refuses `containerized: true` on it, and the
+    // workbench accepts scope-written outputs only on a non-containerized job.
+    if (mode === "report") return false;
+    // Only postprocessing may choose; standalone and preprocessing always run a container.
     const declared = ead?.modes?.[mode]?.containerized;
     return typeof declared === "boolean" ? declared : mode !== "postprocessing";
+}
+
+/**
+ * Is `mode` one whose OUTPUTS the app UI writes (a non-containerized job)?
+ * Report always; postprocessing when the app declares `containerized: false`.
+ */
+export function isAuthoredMode(ead: EadDocument | undefined, mode: EadMode): boolean {
+    return !!ead && !isContainerized(ead, mode);
 }
 
 // ── rendering hints ─────────────────────────────────────────────────────────

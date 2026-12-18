@@ -2,7 +2,7 @@
   "meta": {
     "name": "EMPAIA App UI",
     "description": "Spouštějte analýzy EMPAIA z xOpat: vyberte sklíčko, nakreslete oblasti zájmu, odešlete úlohu a prohlédněte si výsledky.",
-    "longDescription": "Uživatelská část integrace EMPAIA Workbench v3. Zobrazuje sklíčka vyšetření, umožňuje patologovi označit oblasti zájmu vlastními anotačními nástroji xOpat, odesílá je aplikaci jako úlohu STANDALONE, sleduje průběh a vykresluje výsledky — anotace, hodnoty tříd, skalární primitiva a překryvy pixelových map. Vyžaduje modul 'empaia-workbench' a klienta workbench, který prohlížeč vkládá."
+    "longDescription": "Uživatelská část integrace EMPAIA Workbench v3. Zobrazuje sklíčka vyšetření, umožňuje patologovi označit oblasti zájmu vlastními anotačními nástroji xOpat, odesílá je aplikaci jako samostatné úlohy či úlohy následného zpracování, zaznamenává zprávy deklarované aplikací, sleduje průběh a vykresluje výsledky — anotace, hodnoty tříd, skalární primitiva a překryvy pixelových map. Vyžaduje modul 'empaia-workbench' a klienta workbench, který prohlížeč vkládá."
   },
   "panel": {
     "title": "Analýza EMPAIA"
@@ -21,7 +21,8 @@
   "slides": {
     "title": "Sklíčka",
     "empty": "Toto vyšetření neobsahuje žádná sklíčka.",
-    "open": "otevřít"
+    "open": "otevřít",
+    "nth": "Sklíčko {{n}}"
   },
   "mode": {
     "label": "Režim",
@@ -32,7 +33,8 @@
     "builtOn": "Navazuje na analýzu",
     "builtOnChange": "Změnit",
     "builtOnPick": "Zobrazte jinou dřívější analýzu, na kterou má tento krok navázat.",
-    "waitingFor": "Čeká se na analýzu {{mode}}"
+    "waitingFor": "Čeká se na analýzu {{mode}}",
+    "report": "Zpráva"
   },
   "roi": {
     "title": "Oblasti zájmu",
@@ -82,7 +84,7 @@
     "notStoredCount": "Oblasti, které se nepodařilo uložit ve workbench: {{count}}.",
     "createJobRoi": "Vytvořit oblast zájmu úlohy",
     "notAccepted": "Oblasti jsou uloženy, ale tato analýza je nemůže přijmout jako vstup.",
-    "large": "Tato oblast má {{width}} × {{height}} px ({{mp}} MP), víc než {{limit}} MP, a proto nebyla hned analyzována. Pokud ji analyzovat chcete, spusťte ji z panelu — může to trvat dlouho."
+    "large": "Oblast má {{width}} × {{height}} px ({{mp}} MP), víc než {{limit}} MP, a proto nebyla hned analyzována. Pokud to tak chcete, spusťte ji z karty Nová analýza — může to trvat dlouho."
   },
   "jobs": {
     "title": "Analýzy",
@@ -91,7 +93,6 @@
     "empty": "Pro toto sklíčko zatím nejsou žádné analýzy.",
     "noMatches": "Hledání neodpovídá žádná analýza.",
     "noSlide": "Není otevřeno žádné sklíčko",
-    "summary": "Analýzy: {{total}} · běží: {{running}} · zobrazeno na sklíčku: {{shown}}.",
     "searchPlaceholder": "Hledat podle ID, aplikace, stavu nebo chyby…",
     "shownCount": "Na sklíčku zobrazeno {{shown}} z {{total}} analýz",
     "capped": "Zobrazeno {{shown}} z {{total}} — pro zobrazení zbytku upřesněte hledání.",
@@ -104,9 +105,7 @@
     "delete": "Smazat analýzu",
     "showOutput": "Zobrazit tuto analýzu na sklíčku (pravé tlačítko: pouze tuto)",
     "hideOutput": "Odebrat tuto analýzu ze sklíčka (pravé tlačítko: pouze tuto)",
-    "soloLatest": "Pouze nejnovější",
     "soloLatestHint": "Zobrazit pouze nejnovější dokončenou analýzu — výchozí zobrazení.",
-    "hideAll": "Skrýt vše",
     "noCompleted": "Zatím nebyla dokončena žádná analýza.",
     "visibilityFailed": "Výsledky analýzy se nepodařilo zobrazit.",
     "runningBadge": "Běžící analýzy: {{count}}",
@@ -153,19 +152,20 @@
     },
     "draft": "příprava",
     "draftHint": "Běh, který sestavujete. Přidejte do něj oblasti a pak jej spusťte.",
-    "showAll": "Zobrazit vše",
     "showAllHint": "Zobrazit všechny analýzy, na které je seznam filtrován, až do limitu zobrazení.",
     "showAllCapped": "Zobrazeno {{shown}} nejnovějších z {{total}} — více najednou by sklíčko učinilo nečitelným.",
     "mode": {
       "all": "Všechny kroky",
       "standalone": "Samostatná",
       "preprocessing": "Předzpracování",
-      "postprocessing": "Následné zpracování"
+      "postprocessing": "Následné zpracování",
+      "report": "Zpráva"
     },
     "modeShort": {
       "standalone": "běh",
       "preprocessing": "před",
-      "postprocessing": "po"
+      "postprocessing": "po",
+      "report": "zpráva"
     },
     "pollFailed": "Seznam analýz se přestal aktualizovat, protože workbench neodpověděl. Jakákoli akce ho znovu spustí.",
     "noInputsToFocus": "Tato analýza nemá na sklíčku žádné oblasti, na které by šlo přejít.",
@@ -173,7 +173,41 @@
     "finished": "Analýza {{id}} skončila.",
     "finishedFailed": "Analýza {{id}}: {{status}}.",
     "openAnalysis": "Otevřít",
-    "focusInputs": "Zobrazit oblasti"
+    "focusInputs": "Zobrazit oblasti",
+    "reportOpen": "otevřená",
+    "reportOpenHint": "Zaznamenáno vámi, nespouští se. Zůstává upravitelná a workbench ji uzavře při uzavření vyšetření.",
+    "reportAdd": "Vložit výsledky této analýzy do zprávy z vyšetření. Uloží se ihned; výsledek se stejným názvem, který už ve zprávě je, se nahradí.",
+    "reportRemove": "Odebrat výsledky této analýzy ze zprávy z vyšetření.",
+    "reportFailed": "Zprávu se nepodařilo aktualizovat.",
+    "hideAllHint": "Skrýt všechny analýzy ze sklíčka.",
+    "filterHint": "Filtrovat analýzy podle stavu",
+    "modeHint": "Filtrovat analýzy podle kroku",
+    "report": {
+      "title": "Zpráva",
+      "draft": "koncept",
+      "draftHint": "Zpráva z vyšetření. Změny se ukládají ihned; workbench zprávu uzavře při uzavření vyšetření.",
+      "filledCount": "vyplněno {{filled}} z {{total}}",
+      "emptySlot": "zatím nevybráno",
+      "fromRun": "z analýzy",
+      "fromElsewhere": "z analýzy, která u tohoto sklíčka není",
+      "locateHint": "Zobrazit tuto analýzu v seznamu",
+      "locateElsewhere": "Tato analýza u tohoto sklíčka není — byla spuštěna na jiném sklíčku.",
+      "removeHint": "Odebrat tento výsledek ze zprávy",
+      "howToAdd": "Na kartě Analýzy zaškrtněte políčko na konci dokončené analýzy a její výsledky se vloží do zprávy.",
+      "summary": "Zpráva: vybráno {{filled}} z {{total}} výsledků.",
+      "entriesTitle": "Vaše položky",
+      "save": "Uložit zprávu",
+      "saved": "Uloženo do zprávy.",
+      "unsaved": "Neuložené změny",
+      "loadFailed": "Uložené položky se nepodařilo načíst; co uložíte teď, je nahradí.",
+      "openTab": "Otevřít zprávu"
+    },
+    "tabs": {
+      "run": "Nová analýza",
+      "analyses": "Analýzy",
+      "report": "Zpráva"
+    },
+    "showAnalyses": "Zobrazit analýzy"
   },
   "results": {
     "title": "Výsledky",
@@ -308,6 +342,12 @@
     "regionReady": "Oblast připravena",
     "stillNeeded": "Ještě chybí: {{names}}",
     "run": "Spustit analýzu",
-    "missingToast": "Počet vstupů analýzy bez hodnoty: {{count}}. Jsou označeny v panelu."
+    "missingToast": "{{count}} vstup(ů) analýzy ještě potřebuje hodnotu. Jsou označeny na kartě Nová analýza.",
+    "hintReport": "Hodnoty, které do zprávy zapisujete sami. Opětovné uložení je nahradí; workbench zprávu uzavře při uzavření vyšetření.",
+    "hintAuthored": "Tento krok aplikace nepočítá — jeho výsledek zaznamenáte zde a odešle se jako výstup kroku.",
+    "outputsTitle": "Výsledky, které zaznamenáte",
+    "saveReport": "Uložit zprávu",
+    "submitResult": "Odeslat výsledek",
+    "titleReportTyped": "Vaše položky"
   }
 }

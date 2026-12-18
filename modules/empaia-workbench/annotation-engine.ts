@@ -23,6 +23,17 @@ export function annotationsEngine(): any {
 }
 
 /**
+ * The IO owner id of the annotation engine — its element id, so `annotations-gl`
+ * until the engine rename and `annotations` after it. Sink routing, binding
+ * claims and format domains must use this, never a literal: a literal
+ * `"annotations"` addresses the fabric engine today, so the WebGL engine's
+ * writes were never routed to the workbench and a drawn region was never stored.
+ */
+export function annotationsOwnerId(): string {
+    return String(annotationsEngine()?.id ?? ANNOTATION_ENGINE_IDS[0]);
+}
+
+/**
  * An annotation as the workbench reads it. A snapshot: build a new one after a
  * change. `incrementId` is the engine's runtime id (unique on the page) under
  * the name the fabric-era code and the app-ui panel use.

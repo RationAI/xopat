@@ -38,12 +38,13 @@ import {
     setAnnotationMappingContextProvider, type AnnotationMappingContext,
 } from "./convertor";
 import {
-    annotationColorMap, classLabel, factoryForRoiType, getAppName, isContainerized, isV3Ead, pixelmapColorMap,
+    annotationColorMap, classLabel, factoryForRoiType, getAppName, isAuthoredMode, isContainerized, isV3Ead,
+    pixelmapColorMap, unknownModes,
     type EadAnnotationType, type EadDocument, type EadMode,
 } from "./ead";
 import {
-    classOptions, formInputs, fromJobInputs, missingSourceKind, modeBlockers, orderedModes,
-    resolveModeInputs, roiInputs, roiMode, type ModeInput,
+    authoredFormOutputs, classOptions, formInputs, fromJobInputs, missingSourceKind, reportSelectableKeys, modeBlockers, orderedModes,
+    resolveModeInputs, roiInputs, roiMode, type ModeInput, reportSlots, type ReportSlot,
     roiTypeForDrawing, sourceModeFor, wsiInputKey,
 } from "./inputs";
 import {
@@ -70,7 +71,7 @@ import { EMPAIA_PROTOCOL_ID, getPixelmapSource, registerEmpaiaProtocol, type Emp
 import { ANNOTATIONS_SINK_ID, makeAnnotationsSink, makeAppStorageSink } from "./sink";
 import { regionRuns } from "./region-status";
 import {
-    annotationsEngine, idsWithAnyProp, nativeOf, unionBounds, viewOf, type AnnotationView,
+    annotationsEngine, annotationsOwnerId, idsWithAnyProp, nativeOf, unionBounds, viewOf, type AnnotationView,
 } from "./annotation-engine";
 import { displayStatus, isJobCreated, isJobTerminal, isJobValidationPending, jobSucceeded } from "./types";
 import type { ExtendedScope, Job, JobStatus, Pixelmap, Slide, SlideInfo } from "./types";
@@ -351,13 +352,33 @@ class EmpaiaWorkbench extends XOpatModuleSingleton {
         // Answered per dispatch: the slide a conversion is about, not the focused one.
         setAnnotationMappingContextProvider((io) => this._mappingContextFor(io));
 
+        // The page boots with an empty session and the first slide arrives only
+        // after the handshake and the slide preparation — seconds later. Until
+        // then the viewer must say "opening", not "No Slide Loaded". Taken here,
+        // before the boot's empty open can complete; released once the boot has
+        // opened its slide or given up. Not when standalone: that page is the
+        // honest one there.
+        const releaseBootHold = (!this.notEmbedded && this.getStaticMeta("autoOpenFirstSlide", true) !== false)
+            ? this._holdEmptyPage(2 * (Number(this.getStaticMeta("handshakeTimeoutMs", 30000)) || 30000) + 30000)
+            : undefined;
+
         this._readyPromise = this._boot().catch((e: any) => {
             this._failure = e?.message ?? String(e);
             console.error("[empaia-workbench] boot failed:", e);
             this.raiseEvent("failed", { reason: this._failure });
             // Do not rethrow: an unhandled rejection here would take the app
             // down for a deployment that merely is not embedded right now.
-        });
+        }).finally(() => releaseBootHold?.());
+    }
+
+    /**
+     * Keep empty viewers on "Opening slide…" instead of the landing page while
+     * we prepare a slide (core `VIEWER_MANAGER.holdEmptyPage`). Returns the
+     * release function; a no-op when the core predates the API.
+     */
+    private _holdEmptyPage(timeoutMs?: number): () => void {
+        const manager = (window as any).VIEWER_MANAGER;
+        return manager?.holdEmptyPage?.(this.id, timeoutMs ? { timeoutMs } : {}) ?? (() => {});
     }
 
     // ── workbench handshake (VACI) ──────────────────────────────────────────
@@ -996,6 +1017,9 @@ class EmpaiaWorkbench extends XOpatModuleSingleton {
         // Held across the preparation below too: a pixel-map registration landing
         // in this window must not re-open the content we are about to replace.
         this._openInFlight = true;
+        // A click from an empty or failed viewer: the preparation below takes
+        // seconds, and the landing page would claim nothing is being opened.
+        const releaseEmptyPage = this._holdEmptyPage();
 
         try {
             // The pixelmap tile source needs the parent pyramid synchronously at
@@ -1043,6 +1067,7 @@ class EmpaiaWorkbench extends XOpatModuleSingleton {
             throw e;
         } finally {
             this._openInFlight = false;
+            releaseEmptyPage();
         }
     }
 
@@ -2271,14 +2296,181 @@ class EmpaiaWorkbench extends XOpatModuleSingleton {
      */
     getInputPlan(mode: EadMode = this._activeMode): {
         inputs: ModeInput[]; regionInputs: ModeInput[]; needsForm: boolean; hasRegionInput: boolean;
+        authored: boolean;
     } {
-        const inputs = formInputs(this._ead, mode);
+        // An authored mode (report, non-containerized postprocessing) asks for
+        // its OUTPUTS in the same form, after the inputs — each carries
+        // `output: true`. One io-key namespace, so one set of form values.
+        const inputs = [...formInputs(this._ead, mode), ...authoredFormOutputs(this._ead, mode)];
         const regionInputs = roiInputs(this._ead, mode);
         return {
             inputs, regionInputs,
             needsForm: needsForm(inputs, this._ead, regionInputs),
             hasRegionInput: regionInputs.length > 0,
+            authored: isAuthoredMode(this._ead, mode),
         };
+    }
+
+    /**
+     * The report being written in this scope, if one exists: the newest REPORT
+     * job still in ASSEMBLY. A report is one job per scope that the user keeps
+     * rewriting until the examination closes, so a save updates it rather than
+     * starting another.
+     */
+    getReportJob(): Job | undefined {
+        // Scope-wide, not per slide: a report without a `wsi` input is filed
+        // under whichever slide was open when the poll saw it.
+        const runner = this._jobRunner;
+        const all = runner.slidesWithJobs().flatMap(slide => runner.jobsFor(slide));
+        return all
+            .filter(job => isJobOfMode(job, "report") && job.status === "ASSEMBLY")
+            .sort((a, b) => Number(b.created_at ?? 0) - Number(a.created_at ?? 0))[0];
+    }
+
+    /** Does the app declare a report the user can fill? */
+    hasReport(): boolean {
+        return this.getReportSlots().length > 0;
+    }
+
+    /** Is this the report job itself (not an analysis)? */
+    isReportJob(job: Job | undefined): boolean {
+        return !!job && isJobOfMode(job, "report");
+    }
+
+    /**
+     * The report's slots and what currently fills each — the report card's
+     * model. A filled `select` slot names the job it came from, so the UI can
+     * point at that run instead of an opaque output id.
+     */
+    getReportSlots(): ReportSlot[] {
+        const runner = this._jobRunner;
+        const jobs = runner
+            ? runner.slidesWithJobs().flatMap(slide => runner.jobsFor(slide)).filter(job => !isJobOfMode(job, "report"))
+            : [];
+        return reportSlots(this._ead, this._currentReport()?.outputs as any, jobs as any);
+    }
+
+    /**
+     * The values currently saved in the report's TYPED slots, by io key — what
+     * the report editor pre-fills. Only primitives (the typed kinds) are read;
+     * a slot whose record cannot be found is left out, not reported as empty.
+     */
+    async readReportEntries(): Promise<Record<string, unknown>> {
+        const typed = this.getReportSlots().filter(slot => slot.kind === "typed" && slot.valueId);
+        const client = this._client;
+        if (!typed.length || !client) return {};
+        const wanted = new Set(typed.map(slot => String(slot.valueId)));
+        // Typed values are stored by this scope, so a creator query finds them.
+        const records = await client.queryPrimitives({ creators: [client.scopeId] });
+        const byId = new Map(records.filter(r => r?.id && wanted.has(String(r.id))).map(r => [String(r.id), r]));
+        const out: Record<string, unknown> = {};
+        for (const slot of typed) {
+            const record = byId.get(String(slot.valueId));
+            if (record) out[slot.key] = (record as any).value;
+        }
+        return out;
+    }
+
+    /** Save the report's typed entries. Queued with the result selections. */
+    saveReportEntries(values: Record<string, unknown>): Promise<Job> {
+        return this.submitAnalysis({ mode: "report", values: values as InputValues });
+    }
+
+    /**
+     * Report outputs this finished job can fill — the keys the report selects
+     * (not types) that the job produced. Empty for an app without a report, a
+     * job that has not completed, and the report job itself.
+     */
+    reportKeysOf(job: Job | undefined): string[] {
+        if (!job || job.status !== "COMPLETED" || isJobOfMode(job, "report")) return [];
+        const outputs = job.outputs ?? {};
+        return reportSelectableKeys(this._ead).filter(key => !!(outputs as any)[key]);
+    }
+
+    /** Is this job's result what the report currently holds, for any of its keys? */
+    isJobInReport(job: Job | undefined): boolean {
+        const report = this._currentReport();
+        if (!report || !job) return false;
+        return this.reportKeysOf(job).some(key => (report.outputs as any)?.[key] === (job.outputs as any)?.[key]);
+    }
+
+    private _reportQueue: Promise<unknown> = Promise.resolve();
+
+    /**
+     * Put a finished job's results into the report, or take them out.
+     *
+     * One value per report key, so including a job REPLACES whatever another
+     * job had put under the same key. Writes are queued: two quick toggles
+     * must not both see "no report yet" and create two report jobs.
+     */
+    setJobInReport(job: Job, include: boolean): Promise<Job | undefined> {
+        return this._writeReport(report => {
+            const keys = this.reportKeysOf(job);
+            if (!keys.length) throw new Error($.t("report.nothingToInclude", { ns: "empaia-workbench" }));
+            const changes: Record<string, string | null> = {};
+            for (const key of keys) {
+                const id = String((job.outputs as any)[key]);
+                if (include) changes[key] = id;
+                else if ((report?.outputs as any)?.[key] === id) changes[key] = null;
+            }
+            return changes;
+        });
+    }
+
+    /** Empty one report slot, whichever job filled it. */
+    removeFromReport(key: string): Promise<Job | undefined> {
+        return this._writeReport(report => {
+            if (!report || !(report.outputs as any)?.[key]) return {};
+            return { [key]: null };
+        });
+    }
+
+    /**
+     * Queued report write: two quick changes must not both see "no report yet"
+     * and create two report jobs. `changesFor` runs inside the queue, against
+     * the report as it is after every earlier write.
+     */
+    private _writeReport(changesFor: (report: Job | undefined) => Record<string, string | null>): Promise<Job | undefined> {
+        return this._enqueueReport(async () => {
+            const report = this._currentReport();
+            const changes = changesFor(report);
+            // Nothing to change: never create a report job just to leave it empty.
+            if (!Object.keys(changes).length) return report;
+            return this._reportWritten(await this._jobRunner.setReportOutputs(changes, report));
+        });
+    }
+
+    /** Serialize report writes (see {@link _writeReport}). */
+    private _enqueueReport<T>(run: () => Promise<T>): Promise<T> {
+        const next = this._reportQueue.then(run, run);
+        this._reportQueue = next.catch(() => undefined);
+        return next;
+    }
+
+    /** Remember our own write — the poll lags it — and tell the UI. */
+    private _reportWritten(updated: Job): Job {
+        this._pendingReport = { job: updated, at: Date.now() };
+        this.raiseEvent("report-changed", { job: updated });
+        return updated;
+    }
+
+    private _pendingReport?: { job: Job; at: number };
+
+    /**
+     * The report as last written by us when that is fresher than the poll: the
+     * same job (the poll may still show its old outputs), or a job just created
+     * that the poll has not listed yet. A report gone from the poll for longer
+     * than that was deleted or finalized — then there is none.
+     */
+    private _currentReport(): Job | undefined {
+        const polled = this.getReportJob();
+        const pending = this._pendingReport;
+        // Polls tick every few seconds; past this window the poll has seen the write.
+        if (!pending || Date.now() - pending.at > 15000) {
+            this._pendingReport = undefined;
+            return polled;
+        }
+        return !polled || polled.id === pending.job.id ? pending.job : polled;
     }
 
     /** Classes a region input accepts (its EAD constraint), with display names. */
@@ -2371,6 +2563,22 @@ class EmpaiaWorkbench extends XOpatModuleSingleton {
     }, options: { autoRun?: boolean } = {}): Promise<Job> {
         const mode = request.mode ?? this._activeMode;
         const values = await this._validatedValues(mode, request.values ?? {});
+        if (isAuthoredMode(this._ead, mode)) {
+            const write = (existing?: Job) => this._jobRunner.submitAuthored({
+                mode, values,
+                roiIds: request.roiIds ?? [],
+                roiType: request.roiType ?? roiTypeForDrawing(this._ead, mode),
+                existing,
+            });
+            // Nothing to run: this viewer writes the outputs itself. The report
+            // goes through the same queue and cache as the selections — a typed
+            // save racing a tick must not create a second report, and the card
+            // must show the save before the poll does.
+            if (mode === "report") {
+                return this._enqueueReport(async () => this._reportWritten(await write(this._currentReport())));
+            }
+            return write();
+        }
         return this._jobRunner.runStandalone({
             roiIds: request.roiIds ?? [],
             roiType: request.roiType ?? roiTypeForDrawing(this._ead, mode),
@@ -2751,7 +2959,7 @@ class EmpaiaWorkbench extends XOpatModuleSingleton {
         // The registry hands back the engine's own model whatever model the codec speaks.
         const { model } = await (globalThis as any).IO_PIPELINE.formats.decode(domain, EMPAIA_CONVERTOR_FORMAT,
             JSON.stringify({ items: fresh }), {
-                io: { direction: "import", ownerId: "annotations", viewerId: layer?.viewer?.uniqueId, meta: {} },
+                io: { direction: "import", ownerId: annotationsOwnerId(), viewerId: layer?.viewer?.uniqueId, meta: {} },
             });
         layer.load(model, jobId ? { group: `empaia-job:${jobId}` } : {});
         this._indexHydratedAnnotations(layer);
@@ -3085,6 +3293,11 @@ class EmpaiaWorkbench extends XOpatModuleSingleton {
             throw new Error($.t("error.notV3App", { ns: "empaia-workbench" }));
         }
         this._ead = ead as EadDocument;
+        const unknown = unknownModes(this._ead);
+        if (unknown.length) {
+            APPLICATION_CONTEXT.log("module.empaia-workbench")
+                .warn(`EAD declares modes this viewer does not know: ${unknown.join(", ")}`);
+        }
         // Prefer a mode the user can actually start; `getAvailableModes` is
         // already ordered standalone → postprocessing → preprocessing, so the
         // first runnable one is the right landing place. An app that is all
@@ -3202,10 +3415,12 @@ class EmpaiaWorkbench extends XOpatModuleSingleton {
             );
             return;
         }
+        // The engine's own owner id (`annotations-gl` before the rename).
+        const owner = annotationsOwnerId();
         this._bindingClaims = [
-            pipeline.claimBinding("annotations", "crud:annotation", [ANNOTATIONS_SINK_ID], this.uid),
-            pipeline.claimBinding("annotations", "bundle-export", [ANNOTATIONS_SINK_ID], this.uid),
-            pipeline.claimBinding("annotations", "bundle-import", [ANNOTATIONS_SINK_ID], this.uid),
+            pipeline.claimBinding(owner, "crud:annotation", [ANNOTATIONS_SINK_ID], this.uid),
+            pipeline.claimBinding(owner, "bundle-export", [ANNOTATIONS_SINK_ID], this.uid),
+            pipeline.claimBinding(owner, "bundle-import", [ANNOTATIONS_SINK_ID], this.uid),
         ];
         this._registerShapeGuard(pipeline);
     }

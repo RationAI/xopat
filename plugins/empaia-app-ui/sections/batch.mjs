@@ -220,8 +220,8 @@ export function createBatchSection(plugin) {
                     button({
                         type: "button",
                         class: "btn btn-ghost btn-xs",
-                        onclick: () => plugin.showJobsWindow(),
-                    }, t("jobs.openManager")),
+                        onclick: () => plugin.showJobsWindow(undefined, undefined, "analyses"),
+                    }, t("jobs.showAnalyses")),
                 )
                 : null,
         );
