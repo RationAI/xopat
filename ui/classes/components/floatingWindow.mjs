@@ -96,6 +96,15 @@ function parseDimension(value, fallback) {
  *      - onSave?: (value: string) => void
  *  }
  */
+/**
+ * The in-page window currently mounted under each id. A closed window stays in
+ * the document, hidden, so that `open()` can show it again; a NEW instance
+ * mounted under the same id (the usual "build a window per open" pattern)
+ * replaces it instead of leaving a hidden twin with a duplicate id.
+ * @type {Map<string, FloatingWindow>}
+ */
+const mountedById = new Map();
+
 export class FloatingWindow extends BaseComponent {
     static getExternal(id) {
         const instance = registeredInstances[id];
@@ -306,7 +315,7 @@ export class FloatingWindow extends BaseComponent {
         if (this._external) {
             return isWindowOpened(this._childWindow);
         }
-        return !!document.getElementById(this.id);
+        return !this._hidden && !!this._rootEl?.isConnected;
     }
 
     open() {
@@ -315,7 +324,17 @@ export class FloatingWindow extends BaseComponent {
             return;
         }
 
-        if (!this._bodyEl) {
+        if (this._hidden && this._rootEl?.isConnected) {
+            // Closed windows stay in the document, hidden (see `close()`).
+            this._hidden = false;
+            this._rootEl.style.display = "";
+            if (this._fmToken) {
+                UI.Services.FloatingManager.bringToFront(this._fmToken);
+                UI.Services.FloatingManager.clampNow(this._fmToken);
+            }
+            return;
+        }
+        if (!this._rootEl?.isConnected) {
             this.attachTo(document.body);
         } else {
             this.focus();
@@ -343,7 +362,19 @@ export class FloatingWindow extends BaseComponent {
         }
 
         this.options.onClose?.();
-        this.remove();
+        // Hide, do not remove. The content is reused on the next open() — the
+        // children are rendered once (`BaseComponent.children` caches them) — and
+        // van permanently drops every binding whose node is disconnected when its
+        // state changes, so a removed window came back frozen: the EMPAIA analyses
+        // list kept saying "no analyses" after jobs had arrived. A hidden subtree
+        // costs no layout or paint; `remove()` still takes the window away for good.
+        if (this._rootEl?.isConnected) {
+            this._hidden = true;
+            this._rootEl.style.display = "none";
+        } else {
+            // Never put in the document: nothing to hide.
+            this.remove();
+        }
     }
 
     _persist() {
@@ -692,6 +723,19 @@ export class FloatingWindow extends BaseComponent {
     }
 
     create() {
+        const previous = mountedById.get(this.id);
+        if (previous && previous !== this) {
+            previous.remove();
+        } else if (this._rootEl?.isConnected) {
+            // Mounted again (`attachTo` on an instance that is already in the
+            // document, shown or hidden): one root, not two.
+            if (this._fmToken) UI.Services.FloatingManager.unregister(this._fmToken);
+            this._fmToken = null;
+            this._rootEl.remove();
+        }
+        mountedById.set(this.id, this);
+        this._hidden = false;
+
         const root = div({
                 ...this.commonProperties,
                 style: `
@@ -706,8 +750,10 @@ export class FloatingWindow extends BaseComponent {
             this._resizeHandle
         );
 
+        this._rootEl = root;
         queueMicrotask(() => {
-            this._rootEl = document.getElementById(this.id);
+            // Replaced or removed before mounting, or never put in the document.
+            if (this._rootEl !== root || !root.isConnected) return;
             const headerEl = document.getElementById(this._header.id) || this._rootEl.firstChild;
             if (headerEl && headerEl.style) headerEl.style.touchAction = "none";
             const resizeEl = this._resizeHandle || null;
@@ -754,6 +800,15 @@ export class FloatingWindow extends BaseComponent {
 
     remove() {
         try { this._rootEl?.__fw_cleanup?.(); } catch {}
-        super.remove();
+        if (this._fmToken) UI.Services.FloatingManager.unregister(this._fmToken);
+        this._fmToken = null;
+        if (mountedById.get(this.id) === this) mountedById.delete(this.id);
+        // Our own root, not "whatever has this id": after a replacement the id
+        // belongs to the new instance.
+        if (this._rootEl) this._rootEl.remove();
+        else super.remove();
+        this._rootEl = null;
+        this._bodyEl = null;
+        this._hidden = false;
     }
 }

@@ -472,13 +472,12 @@ class DockableWindow extends BaseComponent {
 
     /** @private */
     _openFloatingWindow() {
+        // `open()` mounts the window the first time and shows it again after a
+        // close (closed windows are hidden, not removed — see FloatingWindow.close).
         const fw = this._ensureFloating();
-        if (typeof fw.isOpened === "function" && !fw.isOpened()) {
-            fw.attachTo(document.body);
-        } else {
-            fw.open?.();
-            fw.focus?.();
-        }
+        const wasOpen = typeof fw.isOpened === "function" && fw.isOpened();
+        fw.open?.();
+        if (wasOpen) fw.focus?.();
     }
 
     /** @private */

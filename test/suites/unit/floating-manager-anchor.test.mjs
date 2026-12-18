@@ -68,3 +68,19 @@ test("the floor survives bringToFront and renormalisation @unit", () => {
     expect(Number(other.style.zIndex)).toBeLessThan(900);
     expect(Number(lifted.style.zIndex)).toBe(1000);
 });
+
+test("Escape and outside clicks skip a hidden (closed) window @unit", () => {
+    // A closed FloatingWindow stays in the document with display:none, so its
+    // reused content keeps working when it reopens — it must not swallow Escape.
+    const fm = new FloatingManager();
+    const calls = [];
+    const shown = { ...panel(), isConnected: true, contains: () => false };
+    const hidden = { ...panel(), isConnected: true, contains: () => false };
+    fm.register({ el: shown, onEscape: () => calls.push("shown"), onOutsideClick: () => calls.push("shown-out") });
+    fm.register({ el: hidden, onEscape: () => calls.push("hidden"), onOutsideClick: () => calls.push("hidden-out") });
+    hidden.style.display = "none";
+
+    fm._handleKey({ key: "Escape" });
+    fm._handleOutside({ target: {} });
+    expect(calls).toEqual(["shown", "shown-out"]);
+});

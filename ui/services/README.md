@@ -29,6 +29,7 @@ used by other plugins, modules, and parts of the viewer to add and control diffe
 
 - **`FloatingManager`**
   Handles z-index ordering and focus state for floating panels (e.g. `FloatingWindow` components). It ensures that multiple floating UI windows properly overlap and the newly focused window always comes to the front.
+  A closed `FloatingWindow` is **hidden, not removed**: its content (rendered once and reused) stays connected, because van permanently drops bindings on nodes that are detached when their state changes — a removed window reopened frozen. `open()` shows it again; a new instance mounted under the same id replaces the hidden one; `remove()` takes it away for good. The manager ignores hidden elements for Escape and outside clicks.
 
 - **`FullscreenMenus`**
   Manages full-screen overlay menus (e.g., settings, data panels). Ensures that only one fullscreen menu is visible at a time and provides API to toggle or switch them.
