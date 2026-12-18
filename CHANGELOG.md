@@ -26,6 +26,37 @@ deployment setup and multi-plane DZI.
 * **Multi-plane DZI** — a focal-plane z-stack can be served as static DeepZoom files
   (`ZStackDziTileSource`, `src/ZSTACK.md`); `data/synthetic-zstack` needs no module.
 * **UI** — `ToolbarItem` can be a switch (`toggle`, `setPressed`).
+* **Faster one-shot inference** — `runVisionInference` / `runTranscription` admission budgets are
+  operator config (`inference.vision|transcription.{maxConcurrency,queueLimit}`, default 4 / 16);
+  `jsonMode` now actually reaches OpenAI (Responses and Chat) and openai-compatible endpoints;
+  callers may request a reasoning effort or OpenAI service tier from an operator allow-list
+  (`modules/vercel-ai-chat-sdk/README.md`).
+* **`priority: "interactive"`** — a request-scheduler lane for work the user waits on (admitted
+  while fewer than 4 scheduled requests per origin are in flight, 3 while tiles load), between
+  urgent and bulk background. Report submits that fan out
+  inference calls should use it instead of `"normal"` (`src/HTTP_CLIENT.md` → *Scheduling priority*).
+* **WebSockets** — one transport family for HTTP and WebSocket, browser and server
+  (`src/TRANSPORT.md`): `SocketClient` / `APPLICATION_CONTEXT.socketClient` in the browser,
+  `XOPAT_SERVER.http()` and `XOPAT_SERVER.socket()` for server code (SSRF-guarded), and element
+  socket routes (`registerSocketRoute`, opened with `this.openServerSocket(name)`) authorized like
+  RPC methods. A proxy alias forwards WebSockets when it sets `websocket: true`. A reverse proxy in
+  front of the viewer must forward `Upgrade` / `Connection` (`server/README.md` → *WebSockets*).
+* **Element upstream clients** — a plugin or module declares `upstreams` in `include.json` and
+  calls `this.httpClient()` / `this.socketClient()`; the client is bound to the element's auth
+  context and the context is declared for it. `HttpClient.forContext` / `SocketClient.forContext`
+  do the same outside an element (`src/HTTP_CLIENT.md` §0).
+* **`npm run net-audit`** — fails the build on native `fetch` / `XMLHttpRequest` / `WebSocket` in
+  browser code and on unguarded `fetch` / `WebSocket` in server code. Tile sources, the library
+  fetch adapter and the session relay no longer fall back to the native `fetch`: without a
+  per-source client they use the application's client, and without any client the request fails.
+  Vega charts in menu pages load same-origin data only, and no remote data in secure mode.
+* **Live dictation preview** — provisional text while the user is still speaking
+  (`speech-to-text` `realtime.enabled`, off by default; needs `chat-openai`). The transcript is
+  unchanged; consumers get `onLiveText` / `transcription-live` and the chat event `voice-partial`.
+* **Batched WSI-Service tiles** — tiles of layers on the same WSI-Service load in one
+  `/v3/files/batch/` request (any slide, level and position) instead of one request per layer and
+  tile; each overlay stays its own layer. Services without the endpoint fall back after the first 404
+  (`modules/rationai-wsi-tile-source/README.md` → *Tile batching*).
 
 **Breaking changes**:
 
@@ -40,6 +71,13 @@ deployment setup and multi-plane DZI.
 
 **Bugfixes**:
 
+* Measurements (both engines): an annotation over the slide edge no longer counts the backdrop as
+  data (`renderRegionPixels({transparent})`; a coverage row says how much was measured); a cached
+  number is shown only for the settings, shape and rendering it was measured with; crossing
+  outlines are at distance 0; open shapes are not filled; refusals stay visible with their reason;
+  scripting returns the call's own result and leaves the panel's settings alone. New measurement
+  inspector (sampled render, mask, threshold, objects, histogram, overlay on the slide) and
+  `modules/annotation-measurements/TESTING.md`.
 * Storage: an update or delete queued behind a refused create is dropped (`io:dropped`) instead of
   leaving an item that can be neither saved nor deleted.
 * Split slides: every background item is awaited before the split view opens; split errors reach

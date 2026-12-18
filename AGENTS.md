@@ -45,6 +45,8 @@ Do not edit minified files or files that are ignored by git or otherwise not tra
 
 Try to avoid patches in general and prefer clean rewrites and API improvements. Instead of hardcoding conditional scenarios, strive for generic and reusable solutions. Prefer coupling similar low-level details together — for example, avoid shader-level specifics outside the flex-renderer, as shader types can change and the specific helpers should be encapsulated in the shader-renderer. Apply this approach across the codebase.
 
+Touching raw browser API is 99% bad idea. Use `HTTPClient` instead of `fetch`. Use xOpat element's `.cache` getter or IO pipeline (persistent data) instead of `localStorage`. Do not modify history state, use the xopat session. Proxied browser APIs are configurable and routable.
+
 ## 2. Modules, Plugins, and Packages
 
 ### Architecture

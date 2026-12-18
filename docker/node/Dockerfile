@@ -65,7 +65,7 @@ ENV CYPRESS_INSTALL_BINARY=0
 # deployment sets client.production: true, so this is safe for dev images too.
 #
 # node_modules is deliberately NOT pruned to production: the server still needs
-# `esbuild` and `ws` (devDependencies) at runtime, and the server
+# `esbuild` (a devDependency) at runtime, and the server
 # bundle freshness key hashes node_modules/.package-lock.json — pruning would
 # mark every prebuilt `.server-dist` bundle stale.
 #
