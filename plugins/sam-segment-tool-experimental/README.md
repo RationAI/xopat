@@ -67,6 +67,6 @@ Two mitigations are in place:
 A deployment with a strict supply-chain requirement should set `remoteHost` and serve
 reviewed, pinned artifacts from it.
 
-> `include.json` is parsed as **JSONC** — `comment-json` in the Node backend, a comment-aware
+> `include.json` is parsed as **JSONC** — `server/utils/node/jsonc.js` in the Node backend, a comment-aware
 > decoder in the PHP one — so `//` comments are legal in the manifest (the shipped `servers`
 > block uses them). Substantial configuration examples still belong here in the README.

@@ -361,23 +361,25 @@ addPlugin("nav-tracker", class extends XOpatPlugin {
         this._globalKey = APPLICATION_CONTEXT.sessionName;
 
         const animate = this.getOption("animate", this.animates);
-        if (!animate) {
-            // Nodes, not an HTML string: the menu sanitizes strings, which
-            // strips both the button and its inline handler. Labels are read
-            // only once the plugin's locale bundle is registered.
-            this.loadLocale().catch(() => this.loadLocale('en')).catch(() => {}).then(() => {
-                const { div, h3, button } = globalThis.van.tags;
-                USER_INTERFACE.AppBar.Plugins.setMenu(this.id, "navigator-export", this.t("io.menuTitle"),
-                    div(
-                        h3({ class: "text-lg font-light mb-2" }, this.t("io.heading")),
-                        button({
-                            type: "button",
-                            class: "btn",
-                            onclick: () => this.exportToFile(),
-                        }, this.t("io.download")),
-                    ));
-            });
-        } else {
+
+        // Export is independent of the overlay: the trail is recorded either way.
+        // Nodes, not an HTML string: the menu sanitizes strings, which
+        // strips both the button and its inline handler. Labels are read
+        // only once the plugin's locale bundle is registered.
+        this.loadLocale().catch(() => this.loadLocale('en')).catch(() => {}).then(() => {
+            const { div, h3, button } = globalThis.van.tags;
+            USER_INTERFACE.AppBar.Plugins.setMenu(this.id, "navigator-export", this.t("io.menuTitle"),
+                div(
+                    h3({ class: "text-lg font-light mb-2" }, this.t("io.heading")),
+                    button({
+                        type: "button",
+                        class: "btn",
+                        onclick: () => this.exportToFile(),
+                    }, this.t("io.download")),
+                ));
+        });
+
+        if (animate) {
             VIEWER_MANAGER.broadcastHandler("animation-finish", (e) => {
                 this.handleViewportUpdate(e.eventSource);
             });
