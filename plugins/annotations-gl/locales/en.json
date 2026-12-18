@@ -36,6 +36,7 @@
     "deleteField": "Delete field",
     "fields": "Fields",
     "unnamed": "Unnamed class",
+    "otherClasses": "Other classes",
     "emptyState": "No classes yet. Use \"Add new class\" to create one.",
     "noFilterResults": "No classes match your filter.",
     "vocabularyPick": "Add a class from the list…",

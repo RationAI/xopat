@@ -85,7 +85,14 @@ export class PresetBindList extends (UI.BaseComponent as any) {
         if (!o.rows.length) {
             if (o.empty) root.append(o.empty);
         } else {
-            for (const row of o.rows) root.append(this._row(row));
+            // Rows come preferred first; the rest get a heading when both parts are present.
+            const split = o.rows.findIndex(row => row.dimmed);
+            o.rows.forEach((row, index) => {
+                if (index === split && split > 0) {
+                    root.append(div({class: "text-[10px] uppercase font-bold opacity-40 pt-1 px-1.5"}, o.t("presets.otherClasses")));
+                }
+                root.append(this._row(row));
+            });
         }
         this.root = root;
         return root;

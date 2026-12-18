@@ -36,6 +36,7 @@
     "deleteField": "Smazat pole",
     "fields": "Pole",
     "unnamed": "Nepojmenovaná třída",
+    "otherClasses": "Ostatní třídy",
     "emptyState": "Zatím žádné třídy. Vytvořte ji pomocí „Přidat novou třídu“.",
     "noFilterResults": "Filtru neodpovídají žádné třídy.",
     "vocabularyPick": "Přidat třídu ze seznamu…",

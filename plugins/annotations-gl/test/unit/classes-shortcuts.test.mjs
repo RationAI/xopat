@@ -197,9 +197,27 @@ test("rows carry the slot key of the first nine classes and dim what is not pref
     expect(rows[0].name).toBe("presets.unnamed");
     expect(rows.some(r => r.dimmed)).toBe(false);
     presets.setPreferred([rows[1].id]);
-    expect(presets.rows().map(r => r.dimmed).slice(0, 3)).toEqual([true, false, true]);
+    expect(presets.rows().map(r => r.dimmed).slice(0, 3)).toEqual([false, true, true]);
     presets.setPreferred([]);
     expect(presets.isUnpreferred(rows[0].id)).toBe(false);
+});
+
+test("preferred classes come first in the pickers and the class slots follow that order", () => {
+    const { host, bound } = makeHost();
+    const presets = new m.PresetController(host);
+    const shortcuts = new m.AnnotationShortcuts(host, presets, { classSlots: true, quickDrawShapes: false, quickDraw: [] });
+    const [a, b, c] = [presets.create(), presets.create(), presets.create()].map(p => p.presetID);
+
+    presets.setPreferred([c, a]);
+    // Preferred ones keep the engine's order among themselves; the rest follow.
+    expect(presets.rows().map(r => [r.id, r.dimmed])).toEqual([[a, false], [c, false], [b, true]]);
+    expect(presets.rows().map(r => r.slotKey)).toEqual(["1", "2", "3"]);
+    expect(shortcuts.selectSlot(1)).toBe(true);
+    expect(bound.primary).toBe(c);
+
+    presets.setPreferred([]);
+    expect(presets.rows().map(r => r.id)).toEqual([a, b, c]);
+    expect(presets.rows().some(r => r.dimmed)).toBe(false);
 });
 
 test("a closed vocabulary locks the name and its field of classes that come from it", () => {
