@@ -18,10 +18,14 @@ export function registerMeasurementScripting(host: Host, engine: MeasurementEngi
     const gl = host.gl;
 
     type Ref = number | string;
-    const sampling = (options: any): Partial<SamplingConfig> => ({
+    // Every field is given, and nothing is remembered: a script's one-off
+    // settings must not become what the panel measures with next.
+    const sampling = (options: any): Partial<SamplingConfig> & {persistConfig: false} => ({
         source: options?.source === "background-raw" ? "background-raw" : "rendered",
-        channel: typeof options?.channel === "string" && "VLRGB".includes(options.channel) ? options.channel : "V",
+        channel: ["V", "L", "R", "G", "B"].includes(options?.channel) ? options.channel : "V",
         threshold: Number.isFinite(options?.threshold) ? Number(options.threshold) : "auto",
+        targetMpp: Number.isFinite(options?.targetMpp) && options.targetMpp > 0 ? Number(options.targetMpp) : 1,
+        persistConfig: false,
     });
 
     class MeasurementsApi extends Base {
@@ -68,11 +72,13 @@ export function registerMeasurementScripting(host: Host, engine: MeasurementEngi
             const cfg = sampling(options);
             const res = await engine.computeFor(layer, id, {...cfg, includeComponents: true});
             const geo = engine.geometric(layer, id);
-            const cached = engine.cached(layer, id, {source: cfg.source!, channel: cfg.channel!});
+            // This call's numbers, never an earlier run's: null when it was refused.
+            const cached = res.stats;
             return {
                 annotationId: id,
                 areaUm2: geo.areaUm2, areaMm2: geo.areaMm2, lengthUm: geo.lengthUm,
                 mean: cached?.mean, median: cached?.median, percentPositive: cached?.percentPositive, threshold: cached?.threshold,
+                thresholdAuto: cached?.thresholdAuto, coverage: cached?.coverage,
                 componentCount: cached?.components?.count, densityPerMm2: cached?.components?.densityPerMm2,
                 meanComponentAreaUm2: cached?.components?.meanAreaUm2,
                 skipped: res.reason,
@@ -108,7 +114,7 @@ export function registerMeasurementScripting(host: Host, engine: MeasurementEngi
             const cfg = sampling(options);
             const res = await engine.computeFor(layer, id, {...cfg, includeComponents: true});
             if (res.reason) return {skipped: res.reason};
-            const cached = engine.cached(layer, id, {source: cfg.source!, channel: cfg.channel!});
+            const cached = res.stats;
             const comp = cached?.components;
             return {count: comp?.count, densityPerMm2: comp?.densityPerMm2, regionMm2: comp?.regionMm2, threshold: cached?.threshold};
         }

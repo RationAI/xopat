@@ -5,6 +5,8 @@ interface MeasurementSamplingOptions {
     channel?: "V" | "L" | "R" | "G" | "B";
     /** Cut (0–255) for "% positive" and objects. Default `auto`: chosen per annotation. */
     threshold?: number | "auto";
+    /** Resolution to sample at, µm per pixel (default 1; ignored on an uncalibrated slide). */
+    targetMpp?: number;
 }
 
 interface MeasurementResult {
@@ -20,6 +22,10 @@ interface MeasurementResult {
     /** Share (0..1) of sampled pixels at or above the threshold. */
     percentPositive?: number;
     threshold?: number;
+    /** True when the threshold was chosen per annotation: such rows are not comparable across annotations. */
+    thresholdAuto?: boolean;
+    /** Share (0..1) of the annotation that held slide data; below 1 it hangs over the slide edge. */
+    coverage?: number;
     /** Separate positive blobs inside the annotation. */
     componentCount?: number;
     densityPerMm2?: number;
