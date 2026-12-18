@@ -29,7 +29,7 @@ under *Tools → Annotations → Measurements*.
 |---|---|---|
 | `factories` | polygon, rect, ellipse, polyline, point, angle, line, arrow, text | Shapes in the toolbar, in this order (ids of the module's shape tools). A session may narrow it. |
 | `enablePresetModify` | `true` | May classes be created, changed and deleted. A session can take this away, never grant it. |
-| `classSlots` | `true` | `Digit1`–`9` bind the n-th class to the left button, `Shift+Digit` gives it to the selection. |
+| `classSlots` | `true` | `Digit1`–`9` bind the n-th class in picker order (preferred classes first) to the left button, `Shift+Digit` gives it to the selection. |
 | `quickDrawShapes` | `true` | One unbound shortcut per shape: switch to it, draw one annotation, return to selecting. |
 | `quickDraw` | `[]` | Composite quick-draw shortcuts: `[{id, factory?, preset?: {id?, index?}, side?, combo?}]`. A session entry replaces the deployment's entry with the same id. |
 | `commentsClosedMethod` | `"global"` | How the comments window remembers being open: `none`, `global`, `individual`. |
@@ -97,7 +97,7 @@ does not scale.
 ```js
 const gui = plugin("gui_annotations_gl");
 gui.showPresets();                               // open the class editor
-gui.setPreferredPresets(["tumor", "stroma"]);    // dim every other class in the pickers
+gui.setPreferredPresets(["tumor", "stroma"]);    // list these first (and on Digit1…), the rest apart, dimmed
 gui.addHandler("render-annotation-presets", e => e.presets.push(myNode));  // add entries to the editor
 gui.addHandler("history-select", e => …);        // the user picked a row: {viewer, id, originalEvent}
 gui.measurements.openPanel(layer, id);

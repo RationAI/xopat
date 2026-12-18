@@ -353,3 +353,85 @@ test("the table as CSV quotes every cell and defuses cells a spreadsheet would r
     expect(m.pct(0.1234)).toBe("12.3 %");
     expect(m.num(undefined)).toBe("—");
 });
+
+// ------------------------------------------------------------------ what a review found wrong
+
+test("outlines that cross or touch are at distance 0; one inside another keeps its margin", () => {
+    // (0,0)-(10,10) against (5,5)-(15,15): no vertex of either is nearer than 5 px
+    // to an edge of the other, which is what vertex-to-edge alone reported.
+    expect(m.geometry.ringDistance(square(0, 0), square(5, 5))).toBe(0);
+    expect(m.geometry.ringDistance(square(0, 0), square(10, 0))).toBe(0);
+    expect(m.geometry.ringDistance(square(40, 30), square(0, 0, 100))).toBe(30);
+    expect(m.geometry.segmentsIntersect(0, 0, 10, 0, 5, 0, 15, 0)).toBe(true);
+    expect(m.geometry.segmentsIntersect(0, 0, 10, 0, 11, 0, 15, 0)).toBe(false);
+});
+
+test("an open path has no closing edge to measure against", () => {
+    // L-shaped path; closed it would gain a diagonal ~14 px from the dot.
+    const path = outline(1, [0, 0, 100, 0, 100, 100], "p", NaN), dot = outline(2, square(40, 60, 2));
+    expect(m.geometry.nearestDistance([dot], [path]).distancePx).toBe(58);
+    expect(m.geometry.nearestDistance([dot], [{ ...path, areaPx: 5000 }]).distancePx).toBeLessThan(15);
+});
+
+test("the region is read with a real alpha channel, and partial coverage is reported", async () => {
+    const { layer, reads } = makeLayer();
+    const engine = new m.MeasurementEngine({ rasterize });
+    // Half of it above y = 0, where the stand-in slide holds nothing.
+    const id = layer.add(1, square(0, -50, 100));
+    const res = await engine.computeFor(layer, id, { targetMpp: 0.5 });
+    expect(reads[0].transparent).toBe(true);
+    expect(res.stats.coverage).toBeCloseTo(0.5, 6);
+    expect(res.stats.pixelCount).toBe(5000);
+});
+
+test("cached numbers answer only for the settings they were measured with", async () => {
+    const { layer } = makeLayer();
+    const engine = new m.MeasurementEngine({ rasterize });
+    const id = layer.add(1, square(0, 0, 100));
+    await engine.computeFor(layer, id, { threshold: 10, includeComponents: true });
+    expect(engine.cached(layer, id)).not.toBeNull();
+    expect(engine.cached(layer, id, { ...engine.lastConfig, threshold: 100 })).toBeNull();
+    expect(engine.cached(layer, id, { ...engine.lastConfig, threshold: "auto" })).toBeNull();
+    // Source and channel alone: whatever was measured last under them.
+    expect(engine.cached(layer, id, { source: "rendered", channel: "V" })).not.toBeNull();
+    // A later run without objects does not keep the earlier run's objects.
+    await engine.computeFor(layer, id, { threshold: 10 });
+    expect(engine.cached(layer, id).components).toBeUndefined();
+});
+
+test("a one-off configuration is not remembered, a bad channel is not accepted, a path is not filled", async () => {
+    const { layer, reads } = makeLayer();
+    const engine = new m.MeasurementEngine({ rasterize });
+    const id = layer.add(1, square(0, 0, 100));
+    const before = { ...engine.lastConfig };
+    const res = await engine.computeFor(layer, id, { channel: "R", threshold: 7, targetMpp: 2, persistConfig: false });
+    expect(res.stats).toMatchObject({ channel: "R", threshold: 7 });
+    expect(engine.lastConfig).toEqual(before);
+    // "RGB" is a substring of "VLRGBA".
+    expect(engine.mergeConfig({ channel: "RGB" }, false).channel).toBe("V");
+
+    // An open path with three points: rasterizing would close and fill it.
+    const metrics = layer.metrics;
+    layer.metrics = pid => (pid === 2 ? { lengthPx: 200 } : metrics(pid));
+    layer.add(2, [0, 0, 100, 0, 100, 100]);
+    const n = reads.length;
+    expect((await engine.computeFor(layer, 2)).reason).toBe("unsupported-shape");
+    expect(reads.length).toBe(n);
+});
+
+test("what is in view under a rotated viewport is bounded by the view's corners", () => {
+    const { layer } = makeLayer();
+    const engine = new m.MeasurementEngine({ rasterize });
+    layer.add(1, square(0, 0)); layer.add(2, square(80, 20));
+    // A view turned 45° about (30, 30): x/y/width/height say (0,0)-(60,60), the corners reach x = 72.
+    const r = 30 * Math.SQRT2;
+    layer.viewer.viewport.getBounds = () => ({
+        x: 0, y: 0, width: 60, height: 60,
+        getTopLeft: () => ({ x: 30, y: 30 - r }), getTopRight: () => ({ x: 30 + r, y: 30 }),
+        getBottomRight: () => ({ x: 30, y: 30 + r }), getBottomLeft: () => ({ x: 30 - r, y: 30 }),
+    });
+    layer.select([]);
+    expect(engine.collect(layer, { kind: "visible" }).ids).toEqual([1]);
+    layer.add(3, square(65, 25, 5));
+    expect(engine.collect(layer, { kind: "visible" }).ids).toEqual([1, 3]);
+});

@@ -58,8 +58,17 @@ stops there; whichever auth module the deployment loads owns the mechanism. That
 is what makes the same plugin work on an OIDC deployment, a SAML deployment, or
 one with no auth at all.
 
+An element that only needs to **call its upstream** writes none of the steps
+below: it declares `upstreams` beside `authMode` / `authContext` and calls
+`this.httpClient()` (or `this.socketClient()`), which declares the context and
+returns a client that waits for it. See `src/HTTP_CLIENT.md` §0. The explicit
+form is for gating UI on login state:
+
 ```js
-// 1. Declare the requirement (once, e.g. in pluginReady). No method named.
+// 1. Declare the requirement, once. No method named. `this.httpClient()` does
+//    this for you; call it yourself only when you need the context before the
+//    first request (a login button, say). It is synchronous and safe to call
+//    from the constructor onwards — it does not need `pluginReady`.
 this.requireAuthContext();   // XOpatElement sugar: reads this element's own
                              // `authMode` / `authContext` static meta
 
@@ -123,6 +132,10 @@ context (SAML's `listContexts` RPC) arrives asynchronously.
 | `authMode` | `"none"` | Anything but `"none"` requires login. **Opt-in** — a deployment that configures nothing still works. |
 | `authContext` | `"core"` | Which context. `null`/`"core"` = the viewer's main identity, which resolves server-side against `rpcVerifiers.core` **or** `rpcVerifiers.default` — they are aliases. |
 | `authBroker` + `authConfig` | — | Back-compat inline config, applied **only** when no auth module claims the context. Legacy aliases: `oidc` + `oidcFlow`. |
+| `authFlow` | `"popup"` | With the inline config: how the login is shown (`"popup"` / `"redirect"`). |
+| `tokenForServer` | `"access_token"` | With the inline config: which token becomes the `jwt` secret (see *Which token to expose*). |
+| `authSecretTypes` | broker default | With the inline config: which secret types the context stores. |
+| `upstreams` | — | Named upstreams for `this.httpClient(name)` / `this.socketClient(name)`; an entry's `auth.contextId` may name another context. `src/HTTP_CLIENT.md` §0. |
 
 All read via `getStaticMeta` (deployment-trusted), never `getOption` — an
 imported session bundle must never be able to flip `authMode` to `"none"`.

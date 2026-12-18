@@ -797,9 +797,7 @@ export class DICOMWebTileSource extends OpenSeadragon.TileSource {
         try {
             const url = `${src}/rendered`;
             const headers = { Accept: this._acceptHeader(true) };
-            const res = this.client
-                ? await this.client.fetchRaw(url, { headers })
-                : await fetch(url, { headers: { ...this.ajaxHeaders, ...headers }, mode: 'cors', cache: 'no-store' });
+            const res = await this._fetchRaw(url, { headers });
 
             if (!res.ok) throw new Error(`HTTP ${res.status}`);
 
@@ -1393,29 +1391,15 @@ export class DICOMWebTileSource extends OpenSeadragon.TileSource {
 
         const accept = this._acceptHeader(this.useRendered);
         try {
-            if (this.client) {
-                return await this.client.fetchRaw(url, {
-                    headers: { Accept: accept },
-                    signal: controller?.signal,
-                    // A tile is worth one attempt. `fetchRaw` otherwise retries
-                    // three times with 1s/2s/4s backoff on any non-HTTPError
-                    // throw, so one unreachable tile can hold a connection slot
-                    // for 7 s+ — and the draw loop has moved on by then.
-                    maxRetries: 0,
-                });
-            }
-
-            const res = await fetch(url, {
-                headers: { ...this.ajaxHeaders, Accept: accept },
-                mode: 'cors', cache: 'no-store', signal: controller?.signal,
+            return await this._fetchRaw(url, {
+                headers: { Accept: accept },
+                signal: controller?.signal,
+                // A tile is worth one attempt. `fetchRaw` otherwise retries
+                // three times with 1s/2s/4s backoff on any non-HTTPError
+                // throw, so one unreachable tile can hold a connection slot
+                // for 7 s+ — and the draw loop has moved on by then.
+                maxRetries: 0,
             });
-            if (!res.ok) {
-                for (const job of jobs) {
-                    this._settle(job, "fail", `Failed to fetch DICOM frame (HTTP ${res.status}).`, res);
-                }
-                return null;
-            }
-            return res;
         } finally {
             if (deadline !== null) clearTimeout(deadline);
         }
@@ -1462,6 +1446,22 @@ export class DICOMWebTileSource extends OpenSeadragon.TileSource {
         }
     }
 
+    /**
+     * The one way this source reaches the network. Its own client when the
+     * protocol supplied one; otherwise the application's client (same-origin
+     * requests carry the viewer's credential, cross-origin ones go bare) with
+     * this source's `ajaxHeaders`. Never the native `fetch`: with no client at
+     * all the request is refused. A non-2xx throws `HTTPError`.
+     */
+    _fetchRaw(url, init = {}) {
+        if (this.client) return this.client.fetchRaw(url, init);
+        const fallback = globalThis.APPLICATION_CONTEXT?.httpClient;
+        if (!fallback) {
+            return Promise.reject(new Error("DICOM: no HttpClient available; refusing to fetch without one."));
+        }
+        return fallback.fetchRaw(url, { ...init, headers: { ...this.ajaxHeaders, ...(init.headers || {}) } });
+    }
+
     /* ------------------------- Preview/Macro fetch ------------------------- */
     async _downloadWholeInstanceImage(instanceUID) {
         if (!instanceUID) throw new Error("No instance selected");
@@ -1470,18 +1470,9 @@ export class DICOMWebTileSource extends OpenSeadragon.TileSource {
     }
 
     async _downloadImage(pathOrUrl) {
-        let res;
-        if (this.client) {
-            res = await this.client.fetchRaw(pathOrUrl, {
-                headers: { Accept: this._acceptHeader(true, false) }
-            });
-        } else {
-            res = await fetch(pathOrUrl, {
-                headers: { ...this.ajaxHeaders, Accept: this._acceptHeader(true, false) },
-                mode: 'cors', cache: 'no-store'
-            });
-            if (!res.ok) throw new Error(`Failed to download rendered image (${res.status})`);
-        }
+        const res = await this._fetchRaw(pathOrUrl, {
+            headers: { Accept: this._acceptHeader(true, false) }
+        });
 
         const ct = (res.headers.get('content-type') || '').toLowerCase();
         // Many servers return a single-part image for /rendered

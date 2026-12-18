@@ -59,6 +59,13 @@ export interface ChunkShapes {
     /** Stroke segments: (x0, y0, x1, y1, distanceAlongRing) local. */
     seg: Float32Array;
     segSlot: Uint32Array;
+    /**
+     * Present when the members were ordered largest first (see buildShapes):
+     * member k's size (descending) and the fill-index / segment counts once it
+     * is written. The renderer draws only the prefix of members whose size
+     * passes `lodPx` — the shader would discard the rest per vertex anyway.
+     */
+    bySize?: {size: Float32Array; fillEnd: Uint32Array; segEnd: Uint32Array};
 }
 
 export interface ChunkDots {
@@ -101,8 +108,26 @@ export function buildShapes(store: AnnotationStore, c: Chunk, layerRank: ArrayLi
     const [ox, oy] = chunkOrigin(c);
     const order = Array.from(c.members.subarray(0, c.count)).filter(s => store.type[s] !== 0);
     const ord = store.hasOrder;
-    order.sort((a, b) => ((layerRank[store.layer[a]] ?? 0) - (layerRank[store.layer[b]] ?? 0))
-        || (ord ? store.orderOf(a) - store.orderOf(b) : 0) || (a - b));
+    const bb = store.bbox;
+    const sizeOf = (s: number) => Math.max(bb[s * 4 + 2] - bb[s * 4], bb[s * 4 + 3] - bb[s * 4 + 1]);
+    // With no explicit stacking and one layer, nothing defines the order inside a
+    // chunk, so put the largest first: small shapes land on top of large ones,
+    // and the shapes still drawn at a given zoom form a prefix. Zoomed out over a
+    // dense slide that prefix is a few percent of the chunk, and the rest never
+    // reaches the vertex shader (which would only discard it, see renderer).
+    const rank0 = order.length ? (layerRank[store.layer[order[0]]] ?? 0) : 0;
+    const bySize = !ord && order.every(s => (layerRank[store.layer[s]] ?? 0) === rank0);
+    if (bySize) {
+        const keyed = order.map(s => ({s, z: sizeOf(s)}));
+        keyed.sort((a, b) => (b.z - a.z) || (a.s - b.s));
+        for (let i = 0; i < keyed.length; i++) order[i] = keyed[i].s;
+    } else {
+        order.sort((a, b) => ((layerRank[store.layer[a]] ?? 0) - (layerRank[store.layer[b]] ?? 0))
+            || (ord ? store.orderOf(a) - store.orderOf(b) : 0) || (a - b));
+    }
+    const sizes = bySize ? new Float32Array(order.length) : null;
+    const fillEnd = bySize ? new Uint32Array(order.length) : null;
+    const segEnd = bySize ? new Uint32Array(order.length) : null;
 
     const fillPos = new F32(4096), fillSlot = new U32(2048), fillIdx = new U32(4096);
     const seg = new F32(8192), segSlot = new U32(2048);
@@ -147,7 +172,13 @@ export function buildShapes(store: AnnotationStore, c: Chunk, layerRank: ArrayLi
         segSlot.push(slot);
     };
 
-    for (const s of order) {
+    for (let k = 0; k < order.length; k++) {
+        const s = order[k];
+        if (sizes) {
+            // Recorded before the member's geometry: a `continue` below must not skip it.
+            sizes[k] = sizeOf(s);
+            if (k) { fillEnd![k - 1] = fillIdx.n; segEnd![k - 1] = segSlot.n; }
+        }
         const kind = KINDS.get(store.type[s]);
         // Markers and text have no shape geometry: dots and labels draw them.
         if (!kind || kind.base === "marker" || kind.base === "text") continue;
@@ -167,9 +198,29 @@ export function buildShapes(store: AnnotationStore, c: Chunk, layerRank: ArrayLi
         }
     }
 
+    if (sizes && order.length) { fillEnd![order.length - 1] = fillIdx.n; segEnd![order.length - 1] = segSlot.n; }
     return {
         ox, oy,
         fillPos: fillPos.done(), fillSlot: fillSlot.done(), fillIdx: fillIdx.done(),
         seg: seg.done(), segSlot: segSlot.done(),
+        ...(sizes ? {bySize: {size: sizes, fillEnd: fillEnd!, segEnd: segEnd!}} : {}),
     };
+}
+
+/**
+ * Fill indices and stroke segments of a built chunk worth submitting when shapes
+ * smaller than `minSize` image px are not drawn: all of them, unless the chunk
+ * was built largest first (`bySize`), then the prefix down to `minSize`.
+ */
+export function drawnCounts(sh: {fillCount: number; segCount: number; bySize?: ChunkShapes["bySize"]},
+                            minSize: number): {fill: number; seg: number} {
+    const bs = sh.bySize;
+    if (!bs || !bs.size.length) return {fill: sh.fillCount, seg: sh.segCount};
+    // members [0, lo) have size >= minSize
+    let lo = 0, hi = bs.size.length;
+    while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (bs.size[mid] >= minSize) lo = mid + 1; else hi = mid;
+    }
+    return lo ? {fill: bs.fillEnd[lo - 1], seg: bs.segEnd[lo - 1]} : {fill: 0, seg: 0};
 }

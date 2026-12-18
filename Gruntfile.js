@@ -37,6 +37,11 @@ module.exports = function(grunt) {
         require('./server/utils/grunt/tasks/storage-audit')(grunt)
     );
 
+    grunt.registerTask("net-audit",
+        'Audit native networking: fetch/XMLHttpRequest/WebSocket must go through HttpClient/SocketClient (browser) or the SSRF guard (server).',
+        require('./server/utils/grunt/tasks/net-audit')(grunt)
+    );
+
     // library tasks
     grunt.loadNpmTasks('grunt-contrib-uglify');
     grunt.loadNpmTasks("grunt-contrib-connect");

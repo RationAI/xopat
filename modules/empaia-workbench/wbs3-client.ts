@@ -432,6 +432,49 @@ export class Wbs3Client {
         return raw as Job;
     }
 
+    /** `DELETE /{scope_id}/jobs/{job_id}/inputs/{input_key}` — ASSEMBLY only. */
+    async deleteJobInput(jobId: string, inputKey: string): Promise<Job> {
+        const raw = await this._client.request(
+            `/jobs/${encodeURIComponent(jobId)}/inputs/${encodeURIComponent(inputKey)}`,
+            { method: "DELETE" }
+        );
+        return raw as Job;
+    }
+
+    /**
+     * `PUT /{scope_id}/jobs/{job_id}/outputs/{output_key}` — body `{id}`.
+     *
+     * Only for a NON-containerized REPORT or POSTPROCESSING job: the workbench
+     * answers 400 for any other mode and 412 for a containerized job ("Outputs of
+     * containerized jobs can only be added by the container").
+     */
+    async setJobOutput(jobId: string, outputKey: string, outputId: string): Promise<Job> {
+        const raw = await this._client.request(
+            `/jobs/${encodeURIComponent(jobId)}/outputs/${encodeURIComponent(outputKey)}`,
+            { method: "PUT", body: { id: outputId } }
+        );
+        return raw as Job;
+    }
+
+    /** `DELETE /{scope_id}/jobs/{job_id}/outputs/{output_key}` — same restriction as {@link setJobOutput}. */
+    async deleteJobOutput(jobId: string, outputKey: string): Promise<Job> {
+        const raw = await this._client.request(
+            `/jobs/${encodeURIComponent(jobId)}/outputs/${encodeURIComponent(outputKey)}`,
+            { method: "DELETE" }
+        );
+        return raw as Job;
+    }
+
+    /**
+     * `PUT /{scope_id}/jobs/{job_id}/finalize` — locks the outputs and closes a
+     * non-containerized job. A REPORT job refuses it (412): the workbench
+     * finalizes reports itself when the examination closes.
+     */
+    async finalizeJob(jobId: string): Promise<Job> {
+        const raw = await this._client.request(`/jobs/${encodeURIComponent(jobId)}/finalize`, { method: "PUT" });
+        return raw as Job;
+    }
+
     /** `PUT /{scope_id}/jobs/{job_id}/run` */
     async runJob(jobId: string): Promise<Job> {
         const raw = await this._client.request(`/jobs/${encodeURIComponent(jobId)}/run`, { method: "PUT" });

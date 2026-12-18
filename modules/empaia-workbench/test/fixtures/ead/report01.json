@@ -1,0 +1,55 @@
+{
+    "name": "Report sample app v3",
+    "name_short": "REP01v3",
+    "namespace": "org.empaia.vendor_name.report_sample_app.v3.0",
+    "classes": {
+        "tumor": { "name": "Tumor" },
+        "non_tumor": { "name": "Non tumor" }
+    },
+    "io": {
+        "my_wsi": {
+            "type": "wsi"
+        },
+        "my_rectangle": {
+            "type": "rectangle",
+            "reference": "io.my_wsi",
+            "classes": [
+                "org.empaia.global.v1.classes.roi"
+            ]
+        },
+        "tumor_cell_count": {
+            "type": "integer",
+            "reference": "io.my_rectangle"
+        },
+        "key_region": {
+            "type": "polygon",
+            "reference": "io.my_wsi",
+            "description": "The region the report is about."
+        },
+        "conclusion": {
+            "type": "string",
+            "reference": "io.my_wsi"
+        },
+        "tumor_score": {
+            "type": "float",
+            "reference": "io.key_region"
+        },
+        "highlighted_cells": {
+            "type": "collection",
+            "items": {
+                "type": "point",
+                "reference": "io.my_wsi"
+            }
+        }
+    },
+    "modes": {
+        "standalone": {
+            "inputs": ["my_wsi", "my_rectangle"],
+            "outputs": ["tumor_cell_count"]
+        },
+        "report": {
+            "inputs": ["my_wsi"],
+            "outputs": ["conclusion", "key_region", "tumor_score"]
+        }
+    }
+}

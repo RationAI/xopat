@@ -613,22 +613,28 @@ meta) and lets whichever auth module the deployment ships (OIDC, SAML, …) own 
 mechanism. Never instantiate a broker client yourself, and never `requires` an
 auth module — see [`../src/AUTH.md`](../src/AUTH.md).
 
-````javascript
-// 1. Declare the requirement — reads this plugin's own authMode/authContext meta.
-this.requireAuthContext();
+Declare the upstream in `include.json`, beside the auth context:
 
-const client = new HttpClient({
-    proxy: "proxy-key",           // the config key in server.secure.proxies
-    baseURL: "/v1",               // optional base path inside the proxy
-    auth: {                       // optional; integrates directly with the xOpatUser API
-        contextId: "my-service",
-        // Do NOT pass `types` — secret types are resolved per request from the
-        // auth module owning the context (APPLICATION_CONTEXT.auth.getSecretTypes),
-        // so the same client works under OIDC, SAML, or anything added later.
-        required: true,           // wait for the context to settle instead of racing login
-    },
-});
+````json
+"authMode": "oidc",
+"authContext": "my-service",
+"upstreams": { "default": { "proxy": "proxy-key", "baseURL": "/v1" } }
 ````
+
+and use it — the client is bound to the context, the context is declared for you,
+and the request waits for the login instead of racing it:
+
+````javascript
+const data = await this.httpClient().request("items");
+const live = await this.socketClient().connect("/stream");   // same entry, WebSocket
+````
+
+`proxy` is the config key in `server.secure.proxies`. Do not pass secret `types`:
+they are resolved per request from the auth module owning the context, so the
+same plugin works under OIDC, SAML, or anything added later. `npm run net-audit`
+fails the build on a native `fetch` / `XMLHttpRequest` / `new WebSocket`; a
+library that brings its own networking is vetted first
+([`../src/HTTP_CLIENT.md`](../src/HTTP_CLIENT.md) §0 and §11).
  
 ## Hints
 Busy state is a DaisyUI utility, not a bespoke style — render a

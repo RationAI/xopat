@@ -1,7 +1,7 @@
 import { generateText, streamText, tool, jsonSchema } from 'ai';
 import { ChatServerRegistry, resolveUserScope, assertProviderRead, assertProviderWrite, normalizeContexts, assertLanguageModelCompatible } from './chatRegistry.server';
 import { createTimeoutLinkedSignal, isAbortError, errorText } from './abort-utils';
-import { getChatTuning, chatLog } from './tuning';
+import { getChatTuning, chatLog, normalizeReasoningEffort, type ReasoningEffort } from './tuning';
 import { toModelMessage, coerceMessageText, isContentlessAssistantMessage, conversationMediaKinds, mediaUnsupportedKind, isStreamingUnsupportedError } from './model-messages';
 import type { MediaKind } from './model-messages';
 import { createGuardedDownload } from './asset-download';
@@ -553,15 +553,6 @@ function summarizeModelMessage(msg: any) {
         };
     }
     return { role: msg?.role, contentType: typeof msg?.content };
-}
-
-/** The efforts AI SDK 7 accepts; anything else is a config typo and is ignored. */
-const REASONING_EFFORTS = ['provider-default', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh'] as const;
-type ReasoningEffort = (typeof REASONING_EFFORTS)[number];
-
-function normalizeReasoningEffort(value: unknown): ReasoningEffort | null {
-    const text = typeof value === 'string' ? value.trim().toLowerCase() : '';
-    return (REASONING_EFFORTS as readonly string[]).includes(text) ? (text as ReasoningEffort) : null;
 }
 
 /**

@@ -739,6 +739,20 @@ interface ChatSessionChangedPayload {
     reason: "created" | "loaded" | "cleared";
 }
 
+/**
+ * Payload of the `voice-partial` module event: provisional live text of the
+ * utterance being spoken. Display only — never the transcript.
+ */
+interface ChatVoicePartialPayload {
+    /** The utterance in progress, as heard so far. Replaces the previous partial. */
+    text: string;
+    provisional: true;
+    /** True once the live recognizer closed this utterance; the next partial starts a new one. */
+    settled: boolean;
+    /** Index the next `voice-segment` of this capture will carry. */
+    segmentIndex: number;
+}
+
 /** Payload of the `voice-segment` module event. */
 interface ChatVoiceSegmentPayload {
     text: string;

@@ -175,10 +175,44 @@ export interface LockState {
 
 export interface Bounds { minX: number; minY: number; maxX: number; maxY: number; }
 
+/** Kinds a {@link ColumnBatch} may carry, by name. */
+export const COLUMN_TYPES = {polygon: Shape.POLYGON, polyline: Shape.POLYLINE, point: Shape.POINT} as const;
+
+/**
+ * Many single-ring annotations of one kind and one class, as typed arrays:
+ * what `layer.addColumns` takes and what a format may return in
+ * `GLAnnotationModel.columns`. No per-annotation object is ever built.
+ */
+export interface ColumnBatch {
+    type: keyof typeof COLUMN_TYPES;
+    /** Flat `x0,y0,x1,y1,…` in image pixels. */
+    coords: Float32Array | Float64Array;
+    /**
+     * First vertex (not value) of each annotation, ascending; annotation `i`
+     * runs to the start of `i+1`, the last to the end of `coords`. Required for
+     * polygons and polylines; points are one vertex each and ignore it.
+     */
+    offsets?: Uint32Array | number[];
+    presetId: string;
+    layerId?: string;
+    /** Group the batch is tagged with (see `layer.load`). */
+    group?: string;
+    /** Default true: an imposed lock the user cannot lift. */
+    readOnly?: boolean;
+    /** Default false: the group is reference data that exports leave out. */
+    persist?: boolean;
+}
+
 /** The in-memory model formats encode/decode. */
 export interface GLAnnotationModel {
     objects: AnnotationRecord[];
     presets: PresetRecord[];
     layers: LayerRecord[];
     activeLayerId?: string;
+    /**
+     * Bulk reference data decoded alongside `objects` (a DICOM Bulk Simple
+     * Annotations object, say). Ingested by `addColumns`; never produced by an
+     * export. Engines without column ingest ignore it.
+     */
+    columns?: ColumnBatch[];
 }

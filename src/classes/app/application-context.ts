@@ -8,6 +8,7 @@
 
 import { BackgroundConfig } from "../background-config";
 import { HttpClient } from "../http-client";
+import { SocketClient } from "../socket-client";
 import { ScriptingManager } from "../scripting-manager";
 import { NetworkStatus } from "../network-status";
 import { RequestScheduler } from "./request-scheduler";
@@ -493,6 +494,18 @@ export function createApplicationContext(opts: CreateApplicationContextOptions):
      * @memberof APPLICATION_CONTEXT
      */
     ac.httpClient = new HttpClient({
+        baseURL: ac.url,
+        auth: { contextId: undefined }
+    });
+
+    /**
+     * Core WebSocket client — the socket sibling of `httpClient`, bound to the
+     * viewer's own origin (element socket routes under `/__socket/…`). Build
+     * your own `new SocketClient({ proxy })` for a proxied upstream.
+     * See src/TRANSPORT.md.
+     * @memberof APPLICATION_CONTEXT
+     */
+    ac.socketClient = new SocketClient({
         baseURL: ac.url,
         auth: { contextId: undefined }
     });

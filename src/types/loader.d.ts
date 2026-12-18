@@ -56,6 +56,12 @@ type XOpatErrorEvent = {
 type UINamedItemGetter = (viewer: OpenSeadragon.Viewer) => any;
 
 
+/** Options of `openServerSocket` / `this.server().$socket.<route>`: the `SocketClient.connect` options. */
+type XOpatServerSocketOptions = XOpatSocketConnectOptions & {
+    /** Client to connect with. @default APPLICATION_CONTEXT.socketClient */
+    socketClient?: any;
+};
+
 type XOpatServerCallOptions = {
     viewerId?: string;
     contextId?: string;
@@ -69,8 +75,14 @@ type XOpatServerCallOptions = {
      * `signal` is the sole deadline.
      */
     timeoutMs?: number;
-    /** Connection-pool priority — background RPCs yield to interactive tile loads. */
-    priority?: string;
+    /**
+     * Connection-pool priority — background RPCs yield to interactive tile loads;
+     * `"interactive"` is the bounded lane for RPCs the user waits on. See
+     * `src/HTTP_CLIENT.md` → *Scheduling priority*. Honoured by buffered calls
+     * (`callServer`, `this.server().method`) only; streaming calls
+     * (`callServerStream`, `$stream`) ignore it and bypass the scheduler.
+     */
+    priority?: "high" | "normal" | "interactive" | "background" | "background-urgent" | string;
 };
 
 /**
@@ -141,7 +153,27 @@ interface IXOpatElement extends OpenSeadragon.EventSource {
      */
     server(defaultOptions?: XOpatServerCallOptions): Record<string, (payload?: any, callOptions?: XOpatServerCallOptions) => Promise<any>> & {
         $stream: Record<string, (payload?: any, callOptions?: XOpatServerCallOptions) => XOpatServerStreamHandle>;
+        $socket: Record<string, (options?: XOpatServerSocketOptions) => Promise<XOpatSocketChannel>>;
     };
+    /**
+     * Open a socket route of this element (`registerSocketRoute` server-side).
+     * Resolves once the server accepted the handshake. See `src/TRANSPORT.md`.
+     */
+    openServerSocket(route: string, options?: XOpatServerSocketOptions): Promise<XOpatSocketChannel>;
+    /** Auth context of this element (`authContext` static meta; `"core"` by default). */
+    readonly authContextId: string;
+    /** Whether this element demands a login (`authMode` static meta other than `"none"`). */
+    readonly authRequiresLogin: boolean;
+    /** Declare the element's auth context to the core auth broker. See src/AUTH.md. */
+    requireAuthContext(): boolean;
+    /**
+     * `HttpClient` for an entry of the element's `upstreams` static meta, bound to
+     * its auth context. Cached per name unless `overrides` are given.
+     * See src/HTTP_CLIENT.md → "From a plugin or module".
+     */
+    httpClient(name?: string, overrides?: ElementUpstreamOverrides): XOpatHttpClientLike;
+    /** `SocketClient` for the same `upstreams` entry. See src/TRANSPORT.md. */
+    socketClient(name?: string, overrides?: ElementUpstreamOverrides): XOpatSocketClientLike;
 
     /**
      * Report an error to the user.

@@ -39,6 +39,10 @@ export interface PixelStats {
     thresholdAuto?: boolean;
     histogram?: {bins: Uint32Array; lo: number; hi: number};
     components?: ComponentResult;
+    /** Share of the shape's pixels that held data (1 = all of it lay on the slide). */
+    coverage?: number;
+    /** The settings these numbers were measured with (`configKey`). */
+    configKey: string;
     geomVersion: number;
     computedAt: number;
 }
@@ -77,6 +81,9 @@ const CACHE_LIMIT = 20_000;
 export const RUN_LIMIT = 5_000;
 
 export const slotKey = (cfg: Pick<SamplingConfig, "source" | "channel">) => `${cfg.source}:${cfg.channel}`;
+/** Everything besides source and channel that changes the numbers. */
+export const configKey = (cfg: Partial<SamplingConfig>) => `${cfg.threshold ?? "auto"}|${cfg.targetMpp ?? ""}|${cfg.minSize ?? 0}|${cfg.maxSize ?? 0}`;
+const CHANNELS: readonly string[] = ["V", "L", "R", "G", "B", "A"];
 
 /** µm per image pixel of a viewer's slide, or undefined when it is not calibrated. */
 export function micronsPerPixel(viewer: any): number | undefined {
@@ -166,26 +173,29 @@ export class MeasurementEngine {
 
     // ------------------------------------------------------------ pixel sampling
 
-    mergeConfig(opts: Partial<SamplingConfig> = {}): SamplingConfig {
+    /** Resolve a configuration against the remembered one; `persist: false` leaves the remembered one alone. */
+    mergeConfig(opts: Partial<SamplingConfig> = {}, persist = true): SamplingConfig {
         const cfg: SamplingConfig = {
             source: opts.source === "background-raw" || opts.source === "rendered" ? opts.source : this.lastConfig.source,
-            channel: opts.channel && "VLRGBA".includes(opts.channel) ? opts.channel : this.lastConfig.channel,
+            channel: CHANNELS.includes(opts.channel as string) ? opts.channel! : this.lastConfig.channel,
             threshold: opts.threshold === "auto" || Number.isFinite(opts.threshold) ? opts.threshold! : this.lastConfig.threshold,
             targetMpp: Number.isFinite(opts.targetMpp) && opts.targetMpp! > 0 ? opts.targetMpp! : this.lastConfig.targetMpp,
             minSize: opts.minSize,
             maxSize: opts.maxSize,
         };
-        this.lastConfig = {...this.lastConfig, ...cfg};
+        if (persist) this.lastConfig = {...this.lastConfig, ...cfg};
         return cfg;
     }
 
     /** The pixels inside an annotation, sampled off-screen, with the mask that says which ones they are. */
     async sample(layer: GLLayer, id: number, cfg: SamplingConfig, signal?: AbortSignal):
-        Promise<{reason: SkipReason} | {reason?: undefined; width: number; height: number; downscale: number; mask: Uint8Array; covered: number; intensities: Float32Array}> {
+        Promise<{reason: SkipReason} | {reason?: undefined; width: number; height: number; downscale: number; mask: Uint8Array; covered: number; inShape: number; intensities: Float32Array}> {
         const b = layer.bbox(id), rings = layer.ringsOf(id);
         if (!b || !rings) return {reason: "unsupported-shape"};
         const bbox = {x: b.minX, y: b.minY, width: b.maxX - b.minX, height: b.maxY - b.minY};
         if (!(bbox.width > 0) || !(bbox.height > 0)) return {reason: "empty-bbox"};
+        // A path encloses nothing: filling it would measure a region nobody drew.
+        if (!((layer.metrics(id)?.areaPx ?? NaN) > 0)) return {reason: "unsupported-shape"};
         const mpp = micronsPerPixel(layer.viewer);
         const downscale = mpp && cfg.targetMpp > 0 ? Math.max(1, cfg.targetMpp / mpp) : 1;
         let w = Math.max(1, Math.round(bbox.width / downscale)), h = Math.max(1, Math.round(bbox.height / downscale));
@@ -198,8 +208,10 @@ export class MeasurementEngine {
         if (signal?.aborted) return {reason: "aborted"};
         let out: {width: number; height: number; data: ArrayLike<number>; isComplete?: boolean; stalled?: boolean};
         try {
+            // `transparent`: on the opaque backdrop every pixel reads alpha 255 and
+            // the coverage test below would count the backdrop as slide.
             out = await layer.readRegion({region: bbox, size: {width: w, height: h}, layers: cfg.source === "rendered" ? "active" : "background",
-                maxPixels: MAX_PIXELS, onIncomplete: "allow", label: "annotation measurement"});
+                transparent: true, maxPixels: MAX_PIXELS, onIncomplete: "allow", label: "annotation measurement"});
         } catch {
             return {reason: "render-failed"};
         }
@@ -207,13 +219,15 @@ export class MeasurementEngine {
         if (out.isComplete === false) return {reason: out.stalled ? "render-stalled" : "not-fully-loaded"};
         const mask = this.deps.rasterize(rings, bbox, out.width, out.height);
         if (!mask) return {reason: "unsupported-shape"};
-        let covered = 0;
+        let covered = 0, inShape = 0;
         // Only pixels that are both inside the shape and actually painted count.
         for (let i = 0, a = 3; i < mask.length; i++, a += 4) {
-            if (mask[i] && out.data[a] > COVERAGE_ALPHA) covered++; else mask[i] = 0;
+            if (!mask[i]) continue;
+            inShape++;
+            if (out.data[a] > COVERAGE_ALPHA) covered++; else mask[i] = 0;
         }
         if (!covered) return {reason: "no-coverage"};
-        return {width: out.width, height: out.height, downscale: bbox.width / out.width, mask, covered,
+        return {width: out.width, height: out.height, downscale: bbox.width / out.width, mask, covered, inShape,
             intensities: projectChannel(out.data, cfg.channel)};
     }
 
@@ -228,16 +242,18 @@ export class MeasurementEngine {
      * and — with `includeComponents` — the count and density of positive blobs.
      * One off-screen render serves both. Returns why nothing was measured, if so.
      */
-    async computeFor(layer: GLLayer, id: number, opts: Partial<SamplingConfig> & {includeComponents?: boolean; signal?: AbortSignal} = {}): Promise<{reason: SkipReason | null}> {
-        const cfg = this.mergeConfig(opts);
+    async computeFor(layer: GLLayer, id: number, opts: Partial<SamplingConfig> & {includeComponents?: boolean; signal?: AbortSignal; persistConfig?: boolean} = {}):
+        Promise<{reason: SkipReason | null; stats: PixelStats | null}> {
+        const cfg = this.mergeConfig(opts, opts.persistConfig !== false);
         const s = await this.sample(layer, id, cfg, opts.signal);
-        if (s.reason) return {reason: s.reason};
+        if (s.reason) return {reason: s.reason, stats: null};
         const values = new Float32Array(s.covered);
         for (let i = 0, k = 0; i < s.mask.length; i++) if (s.mask[i]) values[k++] = s.intensities[i];
         const threshold = this._threshold(cfg, values);
         const stats: Partial<PixelStats> = {
             mean: mean(values), median: median(values), percentPositive: percentPositive(values, threshold), pixelCount: values.length,
             threshold, thresholdAuto: cfg.threshold === "auto", histogram: histogram(values, 64, [0, 255]),
+            coverage: s.inShape > 0 ? s.covered / s.inShape : NaN,
         };
         if (opts.includeComponents) {
             const bin = new Uint8Array(s.mask.length);
@@ -254,29 +270,36 @@ export class MeasurementEngine {
                 densityPerMm2: regionMm2 > 0 ? comp.count / regionMm2 : NaN,
             };
         }
-        this._store(layer, id, cfg, stats);
+        const stored = this._store(layer, id, cfg, stats);
         this.deps.onUpdated?.();
-        return {reason: null};
+        return {reason: null, stats: stored};
     }
 
-    private _store(layer: GLLayer, id: number, cfg: SamplingConfig, stats: Partial<PixelStats>) {
+    /** One run is one slot: nothing of an earlier run (other settings, other objects) stays beside it. */
+    private _store(layer: GLLayer, id: number, cfg: SamplingConfig, stats: Partial<PixelStats>): PixelStats {
         let byId = this._cache.get(layer);
         if (!byId) this._cache.set(layer, byId = new Map());
         const version = geometryVersion(layer.ringsOf(id) ?? []);
         const key = slotKey(cfg);
         const slots = byId.get(id) ?? {};
-        const previous = slots[key]?.geomVersion === version ? slots[key] : undefined;
-        slots[key] = {...previous, ...stats, source: cfg.source, channel: cfg.channel, geomVersion: version, computedAt: Date.now()} as PixelStats;
+        const slot = slots[key] = {...stats, source: cfg.source, channel: cfg.channel, configKey: configKey(cfg), geomVersion: version, computedAt: Date.now()} as PixelStats;
         // Re-inserting keeps the map ordered by last use, which is what the bound evicts by.
         byId.delete(id);
         byId.set(id, slots);
         if (byId.size > CACHE_LIMIT) byId.delete(byId.keys().next().value as number);
+        return slot;
     }
 
-    /** Cached pixel statistics of an annotation, or null when there are none for its current shape. */
-    cached(layer: GLLayer, id: number, cfg: Pick<SamplingConfig, "source" | "channel"> = this.lastConfig): PixelStats | null {
+    /**
+     * Cached pixel statistics of an annotation, or null when there are none for
+     * its current shape. Given a whole configuration (one naming a threshold),
+     * also null when they were measured with other settings; given only a
+     * source and channel, whatever was measured last under them.
+     */
+    cached(layer: GLLayer, id: number, cfg: Pick<SamplingConfig, "source" | "channel"> & Partial<SamplingConfig> = this.lastConfig): PixelStats | null {
         const slot = this._cache.get(layer)?.get(id)?.[slotKey(cfg)];
         if (!slot) return null;
+        if (cfg.threshold !== undefined && slot.configKey !== configKey(cfg)) return null;
         const rings = layer.ringsOf(id);
         return rings && slot.geomVersion === geometryVersion(rings) ? slot : null;
     }
@@ -293,8 +316,14 @@ export class MeasurementEngine {
         const image = viewer?.scalebar?.getReferencedTiledImage?.() || viewer?.world?.getItemAt?.(0);
         const b = viewer?.viewport?.getBounds?.();
         if (!image || !b) return null;
-        const tl = image.viewportToImageCoordinates(b.x, b.y), br = image.viewportToImageCoordinates(b.x + b.width, b.y + b.height);
-        return {minX: Math.min(tl.x, br.x), minY: Math.min(tl.y, br.y), maxX: Math.max(tl.x, br.x), maxY: Math.max(tl.y, br.y)};
+        // A rotated viewport's bounds are a rotated rectangle: x/y/width/height
+        // alone describe another one. Its corners bound what is shown.
+        const corners = typeof b.getTopLeft === "function"
+            ? [b.getTopLeft(), b.getTopRight(), b.getBottomRight(), b.getBottomLeft()]
+            : [{x: b.x, y: b.y}, {x: b.x + b.width, y: b.y + b.height}];
+        const pts = corners.map((c: {x: number; y: number}) => image.viewportToImageCoordinates(c.x, c.y));
+        const xs = pts.map((p: {x: number}) => p.x), ys = pts.map((p: {y: number}) => p.y);
+        return {minX: Math.min(...xs), minY: Math.min(...ys), maxX: Math.max(...xs), maxY: Math.max(...ys)};
     }
 
     /** Ids a scope covers, at most `limit` of them; `total` says how many there are. */

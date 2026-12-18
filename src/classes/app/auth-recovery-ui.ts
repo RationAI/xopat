@@ -199,9 +199,10 @@ function anyViewerInstantiationFaulty(): boolean {
 }
 
 /**
- * A tile that failed while the credential was dead is not retried by
- * OpenSeadragon: `_onTileLoad` sets `tile.exists = false` and `tileRetryMax` is
- * 0, so the tile is skipped by both the draw and the load pass forever — panning
+ * A tile that failed while the credential was dead is lost for good once
+ * OpenSeadragon's few `tileRetryMax` retries (seconds apart, so also inside the
+ * outage) are spent: `_onTileLoad` sets `tile.exists = false`, so the tile is
+ * skipped by both the draw and the load pass forever — panning
  * back does not re-request it, and `forceRedraw()` does not help because the
  * load pass returns early on `!tile.exists`. `world.resetItems()` drops the
  * per-image tile state, which is what actually re-requests them.

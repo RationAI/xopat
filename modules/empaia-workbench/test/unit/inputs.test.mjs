@@ -88,13 +88,21 @@ test("TA09 — a multi-slide job is refused, and refused by name", () => {
     expect(keys).not.toContain("ead.blocked.noWsi");
 });
 
-test("TA14 — an io type outside this viewer's vocabulary is named, not ignored", () => {
+test("TA14 — a FHIR questionnaire is the platform's to bind, not a fault of the app", () => {
+    // The medical data service binds it by selector; the scope API has no FHIR
+    // routes. See authored-jobs.test.mjs for the refusal outside preprocessing.
     expect(sources("ta14", "preprocessing"))
-        .toEqual({ my_wsi: "wsi", my_questionnaire: "unsupported" });
-    const questionnaire = resolveModeInputs(ead("ta14"), "preprocessing")
-        .find(i => i.key === "my_questionnaire");
-    expect(questionnaire.reasonArgs).toMatchObject({ type: "fhir_questionnaire" });
-    expect(blockerKeys("ta14", "preprocessing")).toContain("ead.blocked.inputType");
+        .toEqual({ my_wsi: "wsi", my_questionnaire: "platform" });
+    expect(blockerKeys("ta14", "preprocessing")).toEqual(["ead.blocked.platformRun"]);
+});
+
+test("an io type outside this viewer's vocabulary is named, not ignored", () => {
+    const doc = { io: { my_wsi: { type: "wsi" }, odd: { type: "hologram" } },
+        modes: { standalone: { inputs: ["my_wsi", "odd"], outputs: [] } } };
+    const odd = resolveModeInputs(doc, "standalone").find(i => i.key === "odd");
+    expect(odd.source).toBe("unsupported");
+    expect(odd.reasonArgs).toMatchObject({ type: "hologram" });
+    expect(modeBlockers(doc, "standalone").map(b => b.key)).toContain("ead.blocked.inputType");
 });
 
 // ── preprocessing / postprocessing ──────────────────────────────────────────
@@ -116,16 +124,16 @@ test("TA12 — postprocessing consumes the preprocessing job's outputs", () => {
     expect(blockerKeys("ta12", "postprocessing")).toEqual([]);
 });
 
-test("TA11 — non-containerized postprocessing is refused with its own reason", () => {
+test("TA11 — non-containerized postprocessing is authored here", () => {
     expect(sources("ta11", "postprocessing")).toEqual({
         my_wsi: "wsi",
         my_rectangle: "roi",
         my_cells: "from-job",
         my_cell_classes: "from-job",
     });
-    // The app computes this step in its own interface and posts the result back;
-    // this module writes no primitives or collections.
-    expect(blockerKeys("ta11", "postprocessing")).toEqual(["ead.blocked.nonContainerized"]);
+    // The app UI records the step's result and binds it as the job's output
+    // (authored-jobs.test.mjs covers the write).
+    expect(blockerKeys("ta11", "postprocessing")).toEqual([]);
 
     // Its standalone mode is ordinary and must stay runnable.
     expect(sources("ta11", "standalone")).toEqual({ my_wsi: "wsi", my_rectangle: "roi" });

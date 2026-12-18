@@ -47,7 +47,6 @@ function makeLongTimeoutRpcClient(timeoutMs, contextId) {
             ...(contextId ? {
                 auth: {
                     contextId,
-                    types: app?.auth?.getSecretTypes?.(contextId) ?? ["jwt"],
                     required: true,
                     refreshOn401: true,
                 },

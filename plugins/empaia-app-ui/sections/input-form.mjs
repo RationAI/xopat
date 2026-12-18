@@ -7,7 +7,7 @@
  * `plugin.inputs` (`app-inputs.mjs`). Labels are the EAD's own io keys and
  * descriptions — data, not UI strings — with the type named through i18n.
  *
- * Plain van.js like the rest of the panel (see `panel.mjs`). Each control reads
+ * Plain van.js like the rest of the window (see `run-setup.mjs`). Each control reads
  * its value inside its own binding, so typing re-renders that control only and
  * never the form around it (which would drop focus mid-word).
  */
@@ -26,29 +26,44 @@ export function createInputFormSection(plugin) {
     return () => {
         void plugin.state.mode.val;
         const plan = inputs.plan();
+        // A report with nothing to type is all selection — the report card
+        // above the form says what it holds and how to fill it.
         if (!plan.needsForm) return div();
 
         const classSlots = [...plan.inputs, ...plan.regionInputs]
             .filter(input => input.classes?.length && plugin.workbench.getRegionClassOptions(input).length > 1);
         const formOnly = !plan.hasRegionInput;
+        const report = plan.authored && plugin.state.mode.val === "report";
+        const hint = plan.authored
+            ? (report ? "input.hintReport" : "input.hintAuthored")
+            : (formOnly ? "input.hintNoRegion" : "input.hint");
 
         return div({ class: "flex flex-col gap-2" },
-            h3({ class: "font-semibold" }, t("input.title")),
-            p({ class: "text-xs opacity-60" }, t(formOnly ? "input.hintNoRegion" : "input.hint")),
+            h3({ class: "font-semibold" }, t(report ? "input.titleReportTyped" : "input.title")),
+            p({ class: "text-xs opacity-60" }, t(hint)),
             // Region classes first: they qualify the region the user selected.
             ...plan.regionInputs
                 .filter(input => classSlots.includes(input))
                 .map(input => field(plugin, input.key + CLASS_SUFFIX, titleOf(t, input, true), input.description,
                     () => regionClassControl(plugin, input))),
-            ...plan.inputs.map(input => field(plugin, input.key, titleOf(t, input), input.description,
-                () => control(plugin, input.node, [input.key], input),
-                classSlots.includes(input)
-                    ? () => labelled(t("input.regionClass"), regionClassControl(plugin, input))
-                    : undefined)),
+            ...plan.inputs.flatMap((input, index) => [
+                // Authored outputs follow the inputs; mark where "what the
+                // analysis needs" ends and "what you record" begins.
+                // (Not for the report: everything in it is recorded.)
+                !report && input.output && !plan.inputs[index - 1]?.output
+                    ? h3({ class: "font-semibold text-xs mt-1" }, t("input.outputsTitle"))
+                    : span(),
+                field(plugin, input.key, titleOf(t, input), input.description,
+                    () => control(plugin, input.node, [input.key], input),
+                    classSlots.includes(input)
+                        ? () => labelled(t("input.regionClass"), regionClassControl(plugin, input))
+                        : undefined),
+            ]),
             pending(plugin),
             // An app that takes no region has nothing on the canvas to start it
-            // from; the form is where it runs.
-            formOnly ? runButton(plugin) : span(),
+            // from; the form is where it runs. An authored step is always
+            // submitted from here — there is no container run to start.
+            formOnly || plan.authored ? runButton(plugin, plan.authored ? (report ? "input.saveReport" : "input.submitResult") : "input.run") : span(),
         );
     };
 }
@@ -76,14 +91,21 @@ function field(plugin, slot, title, description, render, extra) {
     );
 }
 
-/** The control for one value at `path`; recursive for lists. */
-function control(plugin, node, path, input) {
+/**
+ * The control for one value at `path`; recursive for lists.
+ *
+ * `spec` is the form slot (ModeInput). Never name it `input`: that shadows
+ * van's `input` tag, and the text field below then throws — van keeps the
+ * previous DOM on a throw, so the whole form silently rendered as nothing for
+ * any app with a typed parameter.
+ */
+function control(plugin, node, path, spec) {
     const t = (key, args) => plugin.t(key, args);
     const inputs = plugin.inputs;
     const value = () => inputs.get(path);
     const setTo = (v) => inputs.set(path, v);
 
-    if (node.type === "collection") return listControl(plugin, node, path, input);
+    if (node.type === "collection") return listControl(plugin, node, path, spec);
 
     if (node.type === "bool") {
         return () => select({
@@ -146,7 +168,7 @@ function control(plugin, node, path, input) {
     }
 
     // A further region: drawn for this input, the user's tool comes back after.
-    return regionControl(plugin, input ?? { key: path[0], type: node.type });
+    return regionControl(plugin, spec ?? { key: path[0], type: node.type });
 }
 
 /** Pixel maps of this type on the slide the input refers to. */
@@ -157,7 +179,7 @@ function mapChoices(plugin, node) {
         && (!node.reference || !slide || String(map.reference_id ?? "") === String(slide)));
 }
 
-function listControl(plugin, node, path, input) {
+function listControl(plugin, node, path, spec) {
     const t = (key, args) => plugin.t(key, args);
     const inputs = plugin.inputs;
     // Re-render the rows only when the list grows or shrinks — a row's own
@@ -172,7 +194,7 @@ function listControl(plugin, node, path, input) {
         const list = Array.isArray(current) ? current : [];
         return div({ class: "flex flex-col gap-1 pl-2 border-l border-base-300" },
             ...list.map((_, index) => div({ class: "flex items-start gap-1" },
-                div({ class: "flex-1 min-w-0" }, control(plugin, node.items, [...path, index], input)),
+                div({ class: "flex-1 min-w-0" }, control(plugin, node.items, [...path, index], spec)),
                 button({
                     type: "button",
                     class: "btn btn-ghost btn-xs btn-square",
@@ -244,16 +266,19 @@ function pending(plugin) {
     };
 }
 
-function runButton(plugin) {
+function runButton(plugin, labelKey = "input.run") {
     const t = (key, args) => plugin.t(key, args);
+    const authored = labelKey !== "input.run";
     return () => button({
         type: "button",
         class: "btn btn-sm btn-primary",
         disabled: plugin.state.busy.val || !!plugin.state.incompatibility.val,
-        onclick: () => plugin.runAnalysis({ roiIds: [] }),
+        // A form-only app has no region; an authored step with a region input
+        // takes the selected one, like any run from the canvas.
+        onclick: () => plugin.runAnalysis(authored ? {} : { roiIds: [] }),
     }, plugin.state.busy.val
         ? span({ class: "loading loading-spinner loading-xs mr-1" })
-        : i({ class: "ph-light ph-play mr-1" }), t("input.run"));
+        : i({ class: `ph-light ${authored ? "ph-floppy-disk" : "ph-play"} mr-1` }), t(labelKey));
 }
 
 function labelled(text, control) {

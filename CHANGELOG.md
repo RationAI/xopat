@@ -2,50 +2,56 @@
 
 ### 3.4.0
 
-WebGL annotations — a new engine for millions of annotations, with its own UI — plus composable
-deployment setup and multi-plane DZI.
+WebGL annotations for millions of objects, one transport family for HTTP and WebSockets, and
+composable deployment setup.
 
 **Features**:
 
-* **WebGL annotations** (`annotations-gl` module + `gui_annotations_gl` plugin, experimental) —
-  shows and edits millions of annotations smoothly. Toolbar, classes, annotation list, comments,
-  file import/export and measurements as in the fabric UI; annotation layers, regions of interest
-  (counts, "draw only inside ROIs"), focal-plane ranges on z-stacks and split slides. Opens files
-  and sessions saved by the fabric engine. Integrations get lock policies, guards, custom properties
-  and the `annotationsRead` / `annotationsWrite` scripting namespaces. Enable with the
-  `annotations/gl` env fragment; the fabric engine stays the default.
-* **Either engine** — EMPAIA, pathology tools, SAM segmentation, recorder, questionnaire regions,
-  measurements and DICOM SR work with the WebGL engine as well as the fabric one.
-* **Old annotations API** — `annotations-legacy` serves `OSDAnnotations` over the WebGL engine for
-  external plugins; it is loaded only by the elements that list it in `modules` / `requires`.
-* **Split slides** — `viewer.regionFrames` maps slide pixels to the screen through each region
-  (rotation and flips included), for anything that draws on a split slide; region links, the
-  scripting API and the context menu follow regions.
-* **`npm run up` fragments** — each fragment is one decision and fragments stack (several chat
-  providers at once); presets build on each other with `extends` (`env/README.md`).
-* **Multi-plane DZI** — a focal-plane z-stack can be served as static DeepZoom files
-  (`ZStackDziTileSource`, `src/ZSTACK.md`); `data/synthetic-zstack` needs no module.
+* **WebGL annotations** (`annotations-gl` + `gui_annotations_gl`, experimental) — millions of
+  annotations, drawn and edited smoothly, with the same tools, classes, list, comments, import/export
+  and measurements as the fabric UI, plus layers, regions of interest and focal-plane ranges. Reads
+  data saved by the fabric engine. Enable with the `annotations/gl` env fragment; fabric stays default.
+* **Either engine** — EMPAIA, pathology tools, SAM, recorder, questionnaire, measurements and DICOM SR
+  work with both. External plugins keep `OSDAnnotations` through `annotations-legacy`.
+* **Split slides** — `viewer.regionFrames` maps slide pixels to the screen per region; region links,
+  scripting and the context menu follow regions.
+* **WebSockets** — `SocketClient` in the browser, `XOPAT_SERVER.http()` / `socket()` on the server,
+  element socket routes authorized like RPC methods, proxy aliases with `websocket: true`
+  (`src/TRANSPORT.md`). A reverse proxy must forward `Upgrade` / `Connection`.
+* **Element upstreams** — declare `upstreams` in `include.json` and call `this.httpClient()` /
+  `this.socketClient()`.
+* **`npm run net-audit`** — fails the build on native `fetch` / `XMLHttpRequest` / `WebSocket`.
+  Nothing falls back to native `fetch` any more.
+* **`npm run up` fragments** — one decision per fragment, fragments stack, presets `extends` each other.
+* **Multi-plane DZI** — focal-plane z-stacks as static DeepZoom files (`ZStackDziTileSource`).
+* **Faster inference** — vision / transcription budgets are operator config, `jsonMode` reaches OpenAI
+  and compatible endpoints, reasoning effort and service tier from an operator allow-list.
+* **`priority: "interactive"`** — a request-scheduler lane for work the user waits on.
+* **Live dictation preview** — provisional text while speaking (`speech-to-text` `realtime.enabled`,
+  off by default).
+* **Batched WSI-Service tiles** — one `/v3/files/batch/` request for tiles of all layers; falls back
+  on services without it.
 * **UI** — `ToolbarItem` can be a switch (`toggle`, `setPressed`).
 
 **Breaking changes**:
 
 * Env fragments renamed or split: `demo/annotations-gl` → `annotations/gl`,
   `demo/annotations-pathology` → `annotations/fabric` + `annotations/quickdraw-keys` +
-  `annotations/comments-global` + `pathology/foundation`, `chat/medgemma-vision` → `vision/medgemma`;
-  new `tools/sam-segment`, `voice/chat-provider`. Removed: `chat/off`, `chat/all-providers`,
-  `chat/byok`, `chat/standalone-optional` and the presets `synthetic`, `roles-dev-chat-cerit`,
-  `roles-dev-vision`.
-* The CERIT chat fragment is now `chat/openai-compatible`: rename `CERIT_API_KEY` / `CERIT_BASE_URL`
-  in `env/.env` to `OPENAI_COMPATIBLE_API_KEY` / `OPENAI_COMPATIBLE_BASE_URL`.
+  `annotations/comments-global` + `pathology/foundation`, `chat/medgemma-vision` → `vision/medgemma`.
+  Removed: `chat/off`, `chat/all-providers`, `chat/byok`, `chat/standalone-optional` and the presets
+  `synthetic`, `roles-dev-chat-cerit`, `roles-dev-vision`.
+* The CERIT chat fragment is now `chat/openai-compatible`: rename `CERIT_API_KEY` / `CERIT_BASE_URL` in `env/.env`
+  to `OPENAI_COMPATIBLE_API_KEY` / `OPENAI_COMPATIBLE_BASE_URL`.
+* Tile sources, the library fetch adapter and the session relay fail without an `HttpClient` instead
+  of using native `fetch`. Vega charts in menu pages load same-origin data only.
 
 **Bugfixes**:
 
-* Storage: an update or delete queued behind a refused create is dropped (`io:dropped`) instead of
-  leaving an item that can be neither saved nor deleted.
-* Split slides: every background item is awaited before the split view opens; split errors reach
-  the user.
-* Measurements work in a rotated or flipped view; region links land on the right spot in a flipped
-  viewport.
+* Measurements: the backdrop over a slide edge no longer counts as data, cached values match their
+  settings, rotated and flipped views work; new measurement inspector.
+* Storage: an update or delete queued behind a refused create is dropped instead of getting stuck.
+* Split slides wait for every background item and report their errors.
+* Region links land on the right spot in a flipped viewport.
 
 
 ### 3.3.2

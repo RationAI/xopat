@@ -9,7 +9,9 @@
  *
  * It IS the engine's built-in drawing tool of that shape — same drawing,
  * undo, snapping and discard behaviour — under its own id: only entering it
- * differs. The submission itself deliberately lives in the plugin's
+ * differs. Relabelling a built-in by setting `id` is the engine's documented
+ * way to do that (`Tool.id`, annotations-gl README): built-ins never decide
+ * what they draw from their id. The submission itself deliberately lives in the plugin's
  * `annotation-drawn` handler, which compares the drawing tool's id with
  * {@link QUICK_ROI_MODE_ID}; ordinary drawing never auto-submits.
  *

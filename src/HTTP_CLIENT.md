@@ -8,6 +8,74 @@ This document explains:
 
 It’s written so you can drop it into your repo as `README-http-client-proxy.md`.
 
+`HttpClient` is one of a family: the WebSocket sibling `SocketClient` and the
+server-side `XOPAT_SERVER.http()` / `XOPAT_SERVER.socket()` share its options and
+vocabulary. See [`TRANSPORT.md`](TRANSPORT.md).
+
+---
+
+## 0. From a plugin or module — start here
+
+An element does not build its client by hand. It **declares** its upstream in
+`include.json` (a deployment overrides it in `ENV.plugins.<id>` /
+`ENV.modules.<id>`), next to the auth context it uses:
+
+```jsonc
+{
+  "authMode": "oidc",            // anything but "none": this element needs a login
+  "authContext": "my-service",   // which context; default "core"
+  "upstreams": {
+    "default":   { "proxy": "my-alias", "baseURL": "/api/v1", "timeoutMs": 30000, "maxRetries": 3 },
+    "artifacts": { "proxy": "my-alias", "baseURL": "/artifacts",
+                   "auth": { "contextId": "other", "required": false } }
+  }
+}
+```
+
+and asks for it:
+
+```js
+const items = await this.httpClient().request("items");           // the "default" entry
+const blob  = await this.httpClient("artifacts").fetchRaw("7");
+```
+
+`this.httpClient(name)` binds the client to the element's auth context, declares
+that context to the auth broker (the `requireAuthContext()` call you no longer
+write), and caches the instance per name.
+
+| Entry field | Meaning |
+|---|---|
+| `proxy`, `baseURL`, `timeoutMs`, `maxRetries` | As in §2 |
+| `maxMessageBytes` | Sockets only (below); ignored by `httpClient()` |
+| `auth.contextId` | Default: the element's `authContext` |
+| `auth.required` | Default: whether `authMode` demands a login |
+| `auth.refreshOnStatuses` | As in §2 |
+
+Rules:
+
+- **Static meta only.** The map is read with `getStaticMeta("upstreams")`, never
+  `getOption` — where a credential is sent must not be settable by a session
+  bundle (AGENTS.md §7).
+- **No credential shape in meta.** `auth.types` and handlers are not accepted;
+  the auth module owning the context decides them per request. Unknown fields
+  are dropped with one warning.
+- **Overrides** — `this.httpClient(name, {baseURL, proxy, timeoutMs, maxRetries})`
+  — build a new, uncached client for the same entry. Destination and limits
+  only: auth always comes from the declaration.
+- A name that is not declared throws, naming the element. For an upstream that
+  is not declared anywhere, construct `new HttpClient(...)` yourself.
+
+**The same entry serves a WebSocket**: `this.socketClient(name)` returns a
+`SocketClient` with the same destination and auth binding
+([`TRANSPORT.md`](TRANSPORT.md) §3).
+
+Outside an element, `HttpClient.forContext(contextId, options)` (and
+`SocketClient.forContext`) does the two steps — bind to the context, declare it
+— in one call. `new HttpClient(options)` remains for everything else.
+
+`npm run net-audit` fails the build on a native `fetch` / `XMLHttpRequest` /
+`new WebSocket` outside these clients — see §11.
+
 ---
 
 ## 1. HttpClient overview
@@ -29,7 +97,6 @@ Typical usage:
   baseURL: "/api",
   auth: {
   contextId: "core",
-  types: ["jwt"],
   required: true,
   },
   });
@@ -128,9 +195,6 @@ Available options:
       credential for the same context** — it would otherwise wait on its own work.
       See `src/AUTH.md` → "Waiting for a context to settle".
 
-- `secretStore` (optional)  
-  Object with `getSecret(type, contextId)` and `setSecret(...)`. Defaults to `XOpatUser.instance()`.
-
 - `timeoutMs` (number, optional, default `30000`)
   Per-request timeout in milliseconds. Implemented via `AbortController` in `HttpClient.request`.
 
@@ -202,6 +266,28 @@ Failed responses (non-2xx) have at most 16 KiB of their body read into
 `{"retriable": …}` verdict is honoured only from **our own origin** — a
 cross-origin upstream cannot dictate this client's retry policy.
 
+### Scheduling priority
+
+`priority` (on `request()`, `fetchRaw()` and the buffered server-RPC call options) decides
+whether a request goes through `APPLICATION_CONTEXT.requestScheduler`, the
+per-origin gate that keeps tile loading responsive. `stream()` and streaming RPCs
+(`callServerStream`, `$stream`) do not take it and always bypass the scheduler.
+`fetchRaw()` returns its slot when the response headers arrive, not when the body
+has been read, so a large background download is not fully counted:
+
+| `priority` | Scheduler | Concurrency per origin (idle / tiles loading) | Use for |
+|---|---|---|---|
+| `"high"`, `"normal"` (default) | bypassed | unbounded | tiles, anything on the hot path |
+| `"interactive"` | own lane, behind urgent, ahead of bulk | admitted while the origin's total scheduled in-flight < 4 / 3 (`requestSchedulerInteractiveIdle` / `…Busy`) | work the user is waiting on that is not tiles — e.g. a report submit fanning out several inference RPCs |
+| `"background-urgent"` | jumps the bulk queue, 1 reserved slot | bulk cap + 1 reserved (`requestSchedulerUrgentReserved`) | latency-critical background, e.g. dictation transcription |
+| `"background"` | bulk | 2 / 0, starvation escape after 1500 ms (`requestSchedulerBgIdle` / `…BgBusy` / `…MaxStarveMs`) | prefetch, bulk metadata, LLM calls nobody waits on |
+
+Interactive requests count toward the bulk cap (bulk yields to them), but not
+toward urgent's capacity or bulk's starvation escape, so neither dictation nor
+background freezes behind a long interactive call. A full interactive lane does
+not hold back bulk queued behind it.
+Inspect live occupancy with `APPLICATION_CONTEXT.requestScheduler.stats()`.
+
 Example:
 
     const client = new HttpClient({
@@ -224,7 +310,7 @@ Example:
 
 ### 4.1. Secrets in XOpatUser
 
-`HttpClient` relies on `secretStore` (by default `XOpatUser`) to obtain credentials:
+`HttpClient` reads credentials from `XOpatUser` (not configurable):
 
 - `XOpatUser.setSecret(secretValue, type, contextId)`
 - `XOpatUser.getSecret(type, contextId)`
@@ -294,7 +380,6 @@ You enable proxy mode by passing a `proxy` string:
       baseURL: "/v1/chat/completions",
       auth: {
         contextId: "cerit-io",
-        types: ["jwt"],
         required: true,
       },
     });
@@ -522,9 +607,9 @@ To make everything coherent:
     - Set `auth.enabled: true` + `verifiers: ["jwt"]` on the server.
     - On the client, construct `HttpClient` with:
         - `proxy: "<alias>"`,
-        - `auth.contextId` set to your OIDC context,
-        - `auth.types: ["jwt"]`,
-        - `auth.required: true`.
+        - `auth.contextId` set to your auth context,
+        - `auth.required: true`,
+        - no `auth.types` — the module owning the context supplies them.
 
 - For a proxy that uses **only API keys, no viewer auth**:
     - Set `auth.enabled: false` (or omit `auth`) on the server.
@@ -552,3 +637,41 @@ This way:
     - headers can be cleaned/reshaped per proxy.
 
 With this setup, you have a **flexible, secure, and configurable** pipeline for LLMs and other external services that can evolve to support additional auth methods simply by registering new verifiers.
+
+---
+
+## 11. Vetting a library's networking
+
+A library that talks to the network on its own is the usual way a native `fetch`
+gets into the page. Before adding one (and before adding a `net-audit` allowlist
+entry), go through this in order:
+
+1. **Does it take a custom `fetch` / client?** Pass `HttpClient.createAdapter()`
+   — a `fetch`-shaped function that routes each URL to the client owning it and
+   everything else through the application's client. This is how `geotiff`,
+   `webtiff` and the flex renderer are wired. No allowlist entry needed.
+2. **Can xOpat fetch and hand over the bytes?** Fetch with a client, give the
+   library an `ArrayBuffer` / `Blob` / parsed object. Same for a **worker**: a
+   worker has no `HttpClient`, so the main thread fetches and transfers.
+3. **Is everything it loads a same-origin static asset** (its own `.wasm`, a
+   worker script) — `GET`, no credential, no data sent? That is an allowlist
+   entry of the "static asset" class.
+4. **Otherwise it does not ship as is.** Wrap it server-side
+   (`XOPAT_SERVER.http()`), ask upstream for an injectable transport
+   ([`UPSTREAM.md`](../UPSTREAM.md)), or pick another library.
+
+| What the library does | Verdict |
+|---|---|
+| Accepts a `fetch` option | Use it with `createAdapter()` |
+| Fetches only its own assets from the viewer's origin | Allowlist, class "static asset" |
+| Is the identity-provider client that *obtains* the credential | Allowlist — it cannot depend on what it issues |
+| Opens `new WebSocket` itself | Not in the browser. Server-side, hand it `XOPAT_SERVER.socket.webSocketConstructor()` |
+| Calls a fixed third-party host (telemetry, CDN lookups, license checks) | Refuse, or disable that feature |
+| Fetches a URL taken from user data, with no hook | Refuse — route the data through a client first |
+
+The audit (`server/utils/grunt/tasks/net-audit.js`) has two rule sets: browser
+code may not use `fetch`, `XMLHttpRequest`, `WebSocket`, `EventSource`,
+`sendBeacon` or `axios`; server code (`*.server.*`, an element's `server/`
+directory, `server/node/`) may not use the global `fetch` or `WebSocket`, which
+skip the SSRF guard. Every allowlist entry carries its reason, printed when the
+audit fails.

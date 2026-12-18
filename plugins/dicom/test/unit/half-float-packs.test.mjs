@@ -13,11 +13,13 @@
 import { test, expect } from "@xopat/test-harness";
 
 globalThis.window = globalThis.window ?? globalThis;
-globalThis.window.OpenSeadragon = globalThis.window.OpenSeadragon ?? {
-    converter: { copyings: {}, destructors: {} },
-    TileSource: class { constructor(options) { Object.assign(this, options || {}); } },
-    ImageJob: function ImageJob() { throw new Error("not used in unit tests"); },
-};
+// Other unit files in this worker may leave a partial OpenSeadragon stub behind;
+// fill in what these modules need rather than trusting whatever is there.
+const OSD = globalThis.window.OpenSeadragon = globalThis.window.OpenSeadragon ?? {};
+OSD.converter ??= { copyings: {}, destructors: {} };
+OSD.TileSource ??= class { constructor(options) { Object.assign(this, options || {}); } };
+OSD.ImageJob ??= function ImageJob() { throw new Error("not used in unit tests"); };
+OSD.Point ??= function Point(x, y) { this.x = x; this.y = y; };
 globalThis.OpenSeadragon = globalThis.window.OpenSeadragon;
 globalThis.HTTPError = globalThis.HTTPError ?? class HTTPError extends Error {};
 globalThis.window.$ = globalThis.window.$ ?? { t: (key) => String(key).split(".").pop() };

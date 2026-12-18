@@ -39,7 +39,7 @@ while working with the other.
 | Column store | `src/store.ts` | Struct-of-arrays; coordinates in one `Float32Array` pool; rare fields (comments, meta, text) in a sparse map. ~85 MB heap + ~115 MB coordinates for 1 M polygons. Slots are never reused. |
 | Spatial chunks | `src/chunks.ts` | kd-tree split by count (default ≤ 2 048 members per chunk). It is the unit of culling, GPU buffers and incremental rebuild, so an edit re-tessellates one chunk (~10 ms), never the slide. |
 | Tessellation | `src/tessellate.ts`, `src/vendor/earcut.js` | Fills by earcut (even-odd rings grouped into polygons with holes); strokes as instanced segments; one dot per feature. Vertices are chunk-relative for float32 precision at deep zoom. |
-| GPU renderer | `src/gl/renderer.ts`, `src/gl/shaders.ts` | Its own WebGL2 canvas over the viewer. Preset colour, layer visibility and opacity, selection, hover, hidden-while-editing and private (dashed) are read from per-feature textures, so none of them re-tessellates. Features smaller than `lodPx` on screen draw as dots. Geometry builds lazily for visible chunks within `buildBudgetMs` per frame; far chunks are evicted past `gpuBudgetMB`. |
+| GPU renderer | `src/gl/renderer.ts`, `src/gl/shaders.ts` | Its own WebGL2 canvas over the viewer. Preset colour, layer visibility and opacity, selection, hover, hidden-while-editing and private (dashed) are read from per-feature textures, so none of them re-tessellates. Features smaller than `lodPx` on screen draw as dots. A chunk with no explicit stacking order and one layer is built largest member first, so only the prefix of members above `lodPx` is submitted: zoomed out over a dense slide the fill and stroke passes skip the rest instead of discarding it per vertex. Geometry builds lazily for visible chunks within `buildBudgetMs` per frame; far chunks are evicted past `gpuBudgetMB`. |
 | Picking | `src/hit-test.ts` | Chunk bounds → member boxes → exact geometry, with a screen-constant tolerance (`hitTolerancePx`). `regionQuery` (rectangle / lasso selection) takes a chunk lying wholly inside the region without testing its members, decides a rectangle from the box columns alone, and reads geometry only for members the lasso outline passes near. |
 | Overlay | `src/overlay.ts` | 2D canvas for the few objects being edited/drawn, handles and text glyphs. |
 | Labels | `src/labels.ts`, `src/pill.ts` | The label *value slot* (what an annotation's pill says and why) and the pills themselves, drawn on the overlay. |
@@ -376,6 +376,11 @@ or `"off"` to stop the wheel as well. Declare `readOnly: true` on the
 descriptor of a tool that never changes annotations, so it stays available
 while editing is switched off.
 
+To offer a built-in tool under an entry of your own (same drawing, your own
+toolbar button and `annotation-drawn` `tool` id), create the built-in and set its
+`id`: `create: host => Object.assign(gl.tools.get("rect").create(host), {id: "my-rect"})`.
+`id` is identity only — built-in tools never decide what they draw from it.
+
 To borrow the toolbar for one annotation — "draw the region to analyse":
 
 ```js
@@ -477,12 +482,40 @@ layer.evict({ group: "job:42" });                        // or evict(ids)
 | slide marked unsaved | yes | no | no |
 | sent to a `crud:annotation` destination | yes | never | never |
 | event `origin` | `user` or `api` | `load` | `api` (`bookkeeping: true`) |
-| in a saved bundle / exported file | yes | yes (evict before, if it must not be) | yes |
+| in a saved bundle / exported file | yes | yes, unless `persist: false` | yes |
 
 A **group** is a tag of whoever brought the annotations in — one small integer
 per annotation, so hiding, counting or dropping a result set costs a column
 scan, not a list of ids. Groups sit next to the user's layers, not in them, and
 are never written to a file. `layer.setGroup(ids, name | null)` retags.
+
+`load(records, {group, persist: false})` marks the group as **reference data**:
+its annotations stay out of every export (bundle, file, SR), so a save never
+writes a source's annotations back as the user's.
+
+### Bulk data: `addColumns`
+
+For sources of hundreds of thousands of shapes (DICOM Microscopy Bulk Simple
+Annotations, cell-segmentation output), `addColumns` skips the per-annotation
+record entirely and writes typed arrays straight into the column store:
+
+```js
+layer.addColumns({
+    type: "polygon",                 // "polygon" | "polyline" | "point"
+    coords: Float32Array,            // flat x,y in image pixels (Float64Array accepted)
+    offsets: Uint32Array,            // first VERTEX of each annotation; not needed for points
+    presetId: "dicom-ann:<group>",
+    group: "dicom-ann:<instance>:1",
+    // readOnly: true, persist: false  ← the defaults
+});
+```
+
+Same contract as `load` (no undo, no guards, not unsaved, `origin: "load"`), but
+the batch is read-only and not exported unless it says otherwise. Annotations
+with too few vertices or a non-finite coordinate are skipped. A format may
+return such batches in its decoded model as `columns: ColumnBatch[]`; an import
+or IO restore (`importModel`) ingests them after the model's `objects`, which is
+how the DICOM plugin hydrates ANN objects through its annotation sink.
 
 Every `annotation-create` / `-update` / `-delete` event carries `origin`:
 `user` (a tool, menu or key), `api` (a call on the layer), `load` (data
@@ -883,10 +916,9 @@ Found while checking this API against the fabric module's consumers and the
 EMPAIA Annotation Service model. None of it is built.
 
 **Scale and data channels**
-- *Typed-array ingest* — `layer.addColumns({type, coords: Float32Array, offsets, preset, group})`
-  straight into the column store. Entry point for DICOM Microscopy Bulk Simple
-  Annotations, GeoParquet / FlatGeobuf and cell-segmentation output (StarDist,
-  HoVer-Net, Cellpose).
+- *Typed-array ingest* is built (`layer.addColumns`, see *Bulk data*); still open:
+  GeoParquet / FlatGeobuf decoders on it, per-annotation measurements riding along
+  (needs the value channel below), and ids/uids per column row.
 - *Viewport-paged loading* — `registerLoader(owner, {load({bounds, scale, signal}), group})`
   with eviction by region, and centroid proxies at low zoom. Today whole result
   sets are loaded (EMPAIA: 500 per page, refused past 200 000) although the

@@ -26,7 +26,6 @@ import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { stringify } from "comment-json";
 import { fromRoot } from "./paths.mjs";
 
 /**
@@ -130,7 +129,7 @@ export function createEnvScratch({ envFile, label, serverLogLevel }) {
         current = mergeDeep(current, { core: { server: { logging: { level: serverLogLevel } } } });
     }
 
-    const flush = () => writeFileSync(file, stringify(current, null, 2), "utf8");
+    const flush = () => writeFileSync(file, JSON.stringify(current, null, 2), "utf8");
     flush();
 
     return {

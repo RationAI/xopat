@@ -19,7 +19,7 @@
  */
 
 import {
-    eadClasses, getInputs, getModes, getOutputs, GLOBAL_ROI_CLASS, isContainerized, leafTypeOf,
+    eadClasses, getInputs, getModes, getOutputs, GLOBAL_ROI_CLASS, isAuthoredMode, leafTypeOf,
     EAD_ANNOTATION_TYPES, type EadAnnotationType, type EadClass, type EadDocument, type EadMode,
 } from "./ead";
 import { FAILED_JOB_STATUSES, type JobStatus } from "./types";
@@ -44,6 +44,13 @@ export type InputSource =
     | "pixelmap"
     /** A list the user fills in the form: slides, parameters, classes or pixel maps. */
     | "collection"
+    /**
+     * Supplied by the platform, never by an app UI: FHIR questionnaires. The
+     * medical data service binds one to a preprocessing job by selector; the
+     * workbench scope API has no FHIR routes at all, so this viewer can neither
+     * fill nor read it.
+     */
+    | "platform"
     /** Nothing here can supply it. */
     | "unsupported";
 
@@ -74,6 +81,11 @@ export interface ModeInput {
     classes?: string[];
     /** EAD description, shown under the form control. */
     description?: string;
+    /**
+     * An OUTPUT the user authors (report, non-containerized postprocessing):
+     * written upstream like a form input, then bound with `PUT …/outputs/{key}`.
+     */
+    output?: boolean;
     /** For `unsupported`, the i18n key naming why (namespace `empaia-workbench`). */
     reasonKey?: string;
     /** Interpolation for `reasonKey`. */
@@ -86,6 +98,9 @@ export const PARAMETER_TYPES = ["integer", "float", "bool", "string"] as const;
 export const PIXELMAP_TYPES = ["continuous_pixelmap", "discrete_pixelmap", "nominal_pixelmap"] as const;
 /** Deepest collection nesting the form builds. */
 export const MAX_COLLECTION_DEPTH = 8;
+
+/** FHIR io types (EAD v3). Read and written only by the platform and the app container. */
+export const FHIR_TYPES: ReadonlySet<string> = new Set(["fhir_questionnaire", "fhir_questionnaire_response"]);
 
 const isParameterType = (t: string) => (PARAMETER_TYPES as readonly string[]).includes(t);
 const isPixelmapType = (t: string) => (PIXELMAP_TYPES as readonly string[]).includes(t);
@@ -146,35 +161,77 @@ export function resolveModeInputs(ead: EadDocument | undefined, mode: EadMode): 
     const io = ead.io;
     if (!io || typeof io !== "object") return [];
     const produced = keysProducedElsewhere(ead, mode);
+    return assignRegionRoles(getInputs(ead, mode).map(key => describeKey(io, key, produced)));
+}
 
-    const out: ModeInput[] = [];
-    for (const key of getInputs(ead, mode)) {
-        const raw = (io as any)[key];
-        const leaf = leafTypeOf(raw);
-        const node = nodeOf(raw);
-        if (!leaf || !node) {
-            out.push({
-                key, source: "unsupported", type: "", depth: 0,
-                reasonKey: "ead.blocked.unreadableInput", reasonArgs: { key },
-            });
-            continue;
-        }
-        const input: ModeInput = {
-            key, node, ...classify(key, leaf, node, produced),
-            ...(node.reference ? { reference: node.reference } : {}),
-            ...(node.classes?.length ? { classes: node.classes } : {}),
-            ...(typeof raw.description === "string" && raw.description ? { description: raw.description } : {}),
+/** One io key, described as a value to supply. Shared by inputs and authored outputs. */
+function describeKey(io: Record<string, any>, key: string, produced: Set<string>): ModeInput {
+    const raw = io[key];
+    const leaf = leafTypeOf(raw);
+    const node = nodeOf(raw);
+    if (!leaf || !node) {
+        return {
+            key, source: "unsupported", type: "", depth: 0,
+            reasonKey: "ead.blocked.unreadableInput", reasonArgs: { key },
         };
-        // Element-wise references pair the n-th item with the n-th item of another
-        // collection (TA09: thresholds per region per slide). Not a form shape.
-        if (input.source !== "from-job" && input.source !== "unsupported" && hasItemReference(raw)) {
-            Object.assign(input, {
-                source: "unsupported", reasonKey: "ead.blocked.itemReference", reasonArgs: { key },
+    }
+    const input: ModeInput = {
+        key, node, ...classify(key, leaf, node, produced),
+        ...(node.reference ? { reference: node.reference } : {}),
+        ...(node.classes?.length ? { classes: node.classes } : {}),
+        ...(typeof raw.description === "string" && raw.description ? { description: raw.description } : {}),
+    };
+    // Element-wise references pair the n-th item with the n-th item of another
+    // collection (TA09: thresholds per region per slide). Not a form shape.
+    if (input.source !== "from-job" && input.source !== "unsupported" && hasItemReference(raw)) {
+        Object.assign(input, {
+            source: "unsupported", reasonKey: "ead.blocked.itemReference", reasonArgs: { key },
+        });
+    }
+    return input;
+}
+
+/**
+ * The outputs the USER writes in `mode`, described like form inputs — or none,
+ * for a mode whose outputs a container produces.
+ *
+ * A report (and a `containerized: false` postprocessing step) is a job the app
+ * UI fills itself: the values are stored upstream exactly as form inputs are,
+ * then bound to the job as outputs. Describing them in the input vocabulary is
+ * what lets the form, its validation and the value writer serve both.
+ *
+ * A region output is a region the user draws for it (`region`). A LIST of
+ * regions has no form control — the drawing flow fills one slot per input key —
+ * so it is refused with its own reason rather than misread as the staged batch.
+ */
+export function resolveAuthoredOutputs(ead: EadDocument | undefined, mode: EadMode): ModeInput[] {
+    if (!ead || !isAuthoredMode(ead, mode)) return [];
+    const io = ead.io;
+    if (!io || typeof io !== "object") return [];
+    // An output another mode produces is a result to SELECT, not a value to
+    // type: the report's purpose is "select the most important diagnostic
+    // results" (app_modes.md), and its spec example reports `tumor_ratio`, the
+    // very key the standalone job outputs. Same io key = same declaration, so
+    // the chosen job's output id binds as-is (`from-job`).
+    // A non-containerized postprocessing step is the opposite: it COMPUTES its
+    // outputs in the UI (TA11's `tumor_ratio`), even where standalone has a key
+    // of the same name, so there everything is authored.
+    const produced = mode === "report" ? keysProducedElsewhere(ead, mode) : new Set<string>();
+    return getOutputs(ead, mode).map(key => {
+        const described = { ...describeKey(io, key, produced), output: true };
+        if (described.source === "roi") described.source = "region";
+        else if (described.source === "roi-collection") {
+            Object.assign(described, {
+                source: "unsupported", reasonKey: "ead.blocked.outputRegionList", reasonArgs: { key },
+            });
+        } else if (described.source === "wsi" || described.source === "platform") {
+            Object.assign(described, {
+                source: "unsupported", reasonKey: "ead.blocked.outputType",
+                reasonArgs: { type: described.type, key },
             });
         }
-        out.push(input);
-    }
-    return assignRegionRoles(out);
+        return described;
+    });
 }
 
 function classify(
@@ -215,8 +272,13 @@ function classify(
         return { ...base, source: "pixelmap" };
     }
 
-    // FHIR documents and anything else: nothing the user can author, and no
-    // other mode produces it (that was checked first), so nothing can fill it.
+    // FHIR documents: bound by the platform (selector tagging on the medical
+    // data service), never by an app UI. Not a fault of the app — whether the
+    // mode is still startable here is `modeBlockers`' question.
+    if (depth === 0 && FHIR_TYPES.has(type)) return { ...base, source: "platform" };
+
+    // Anything else: nothing the user can author, and no other mode produces it
+    // (that was checked first), so nothing can fill it.
     void node;
     return {
         ...base, source: "unsupported",
@@ -299,6 +361,68 @@ export function inputOrder(inputs: ModeInput[]): ModeInput[] | undefined {
 export function formInputs(ead: EadDocument | undefined, mode: EadMode): ModeInput[] {
     const inputs = resolveModeInputs(ead, mode);
     return (inputOrder(inputs) ?? inputs).filter(i => FORM_SOURCES.has(i.source));
+}
+
+/**
+ * Authored outputs the user fills in the form, in write order. An output may
+ * refer to an input (TA11's `tumor_ratio` refers to `my_rectangle`), which is
+ * already written by then; ordering only matters among the outputs themselves.
+ */
+/** Report outputs filled by choosing a finished job's result (`from-job`). */
+export function reportSelectableKeys(ead: EadDocument | undefined): string[] {
+    return resolveAuthoredOutputs(ead, "report").filter(o => o.source === "from-job").map(o => o.key);
+}
+
+/** One output slot of the report, and what currently fills it. */
+export interface ReportSlot {
+    key: string;
+    description?: string;
+    /** `select`: filled by picking another job's result; `typed`: entered in the form. */
+    kind: "select" | "typed";
+    /** The EAD value type (`string`, `integer`, `float`, `bool`, …). */
+    type?: string;
+    /** The bound output id, when the slot is filled. */
+    valueId?: string;
+    /** For a filled `select` slot: the job whose output it is, when still listed. */
+    sourceJobId?: string;
+}
+
+/**
+ * The report's slots, in declaration order, with what fills each.
+ *
+ * Pure: `reportOutputs` is the report job's `outputs` map (or nothing when no
+ * report exists yet), `jobs` every listed job the selection may come from.
+ * An output the workbench refuses as an authored report value (`unsupported`)
+ * is not a slot — nothing in the UI could fill it.
+ */
+export function reportSlots(
+    ead: EadDocument | undefined,
+    reportOutputs: Record<string, unknown> | undefined,
+    jobs: Array<{ id?: unknown; outputs?: Record<string, unknown> | null }> = [],
+): ReportSlot[] {
+    return resolveAuthoredOutputs(ead, "report")
+        .filter(o => o.source !== "unsupported")
+        .map(o => {
+            const bound = reportOutputs?.[o.key];
+            const valueId = bound ? String(bound) : undefined;
+            const kind: ReportSlot["kind"] = o.source === "from-job" ? "select" : "typed";
+            const source = kind === "select" && valueId
+                ? jobs.find(job => job?.outputs && String(job.outputs[o.key] ?? "") === valueId)
+                : undefined;
+            return {
+                key: o.key,
+                description: o.description,
+                kind,
+                type: o.node?.type ?? o.type,
+                valueId,
+                sourceJobId: source?.id ? String(source.id) : undefined,
+            };
+        });
+}
+
+export function authoredFormOutputs(ead: EadDocument | undefined, mode: EadMode): ModeInput[] {
+    const outputs = resolveAuthoredOutputs(ead, mode);
+    return (inputOrder(outputs) ?? outputs).filter(i => FORM_SOURCES.has(i.source));
 }
 
 // ── derived questions ───────────────────────────────────────────────────────
@@ -472,21 +596,31 @@ export function modeBlockers(
     // same as saying the app is unsupported, and TA13/TA14 are exactly that case.
     if (mode === "preprocessing") add("ead.blocked.platformRun");
 
-    // `containerized: false` means the app computes this step inside its own UI
-    // and posts the result back as the job's outputs. There is no such UI here.
-    if (mode === "postprocessing" && !isContainerized(ead, mode)) {
-        add("ead.blocked.nonContainerized");
-    }
-
     const inputs = resolveModeInputs(ead, mode);
     for (const input of inputs) {
         if (input.source === "unsupported" && input.reasonKey) add(input.reasonKey, input.reasonArgs);
+        // Only the platform binds a FHIR input, and only to a job it starts
+        // itself (preprocessing — already refused above as platform-run).
+        if (input.source === "platform" && mode !== "preprocessing") {
+            add("ead.blocked.inputType", { type: input.type, key: input.key });
+        }
     }
+
+    // A non-containerized step: this viewer writes the outputs itself.
+    const outputs = resolveAuthoredOutputs(ead, mode);
+    for (const output of outputs) {
+        if (output.source === "unsupported" && output.reasonKey) add(output.reasonKey, output.reasonArgs);
+    }
+    // The authored flow wires one region per job; a staged batch is a
+    // containerized-run shape with nothing to finish it here.
+    if (isAuthoredMode(ead, mode) && roiMode(ead, mode) === "multiple") add("ead.blocked.authoredBatch");
 
     // Only when the app names no slide at all. A rejected slide *collection* has
     // already said what is wrong; adding "declares no slide input" on top of it
     // describes our own refusal back to the user.
-    if (!inputs.some(i => i.type === "wsi")) add("ead.blocked.noWsi");
+    // A report summarizes the examination, not a slide — the spec's example
+    // declares `"inputs": []`.
+    if (mode !== "report" && !inputs.some(i => i.type === "wsi")) add("ead.blocked.noWsi");
 
     // A slide list is fine NEXT TO the open slide; a job whose only slide input
     // is a list belongs to no slide, and this viewer lists jobs per slide.
@@ -507,17 +641,20 @@ export function modeBlockers(
     const collectionTypes = rois.filter(i => i.source === "roi-collection").map(i => i.type);
     if (new Set(collectionTypes).size !== collectionTypes.length) add("ead.blocked.sameInputTypes");
 
-    // References: what may refer to what, and no cycles.
-    const byKey = new Map(inputs.map(i => [i.key, i]));
-    for (const input of inputs) {
-        if (input.source === "unsupported" || input.source === "from-job" || !input.node) continue;
+    // References: what may refer to what, and no cycles. Authored outputs are
+    // written after the inputs, so they may refer to an input or to each other.
+    const values = [...inputs, ...outputs];
+    const byKey = new Map(values.map(i => [i.key, i]));
+    for (const input of values) {
+        if (input.source === "unsupported" || input.source === "from-job"
+            || input.source === "platform" || !input.node) continue;
         if (referenceProblem(input.node, byKey)) add("ead.blocked.reference", { key: input.key });
     }
-    if (!inputOrder(inputs)) add("ead.blocked.cyclicReference");
+    if (!inputOrder(values)) add("ead.blocked.cyclicReference");
 
     // A region input constrained to classes the app does not declare could
     // never be satisfied.
-    for (const input of inputs) {
+    for (const input of values) {
         if (!input.classes?.length) continue;
         if (!classOptions(ead, input.classes).length) add("ead.blocked.unknownClasses", { key: input.key });
     }
@@ -550,7 +687,9 @@ export function classOptions(ead: EadDocument | undefined, constraints?: string[
  * do — meant the session opened in whichever mode the vendor happened to write
  * first in their JSON.
  */
-export const MODE_PREFERENCE: EadMode[] = ["standalone", "postprocessing", "preprocessing"];
+// `report` before `preprocessing`: it is something the user does; preprocessing
+// is only ever watched.
+export const MODE_PREFERENCE: EadMode[] = ["standalone", "postprocessing", "report", "preprocessing"];
 
 export function orderedModes(ead: EadDocument | undefined): EadMode[] {
     if (!ead) return [];

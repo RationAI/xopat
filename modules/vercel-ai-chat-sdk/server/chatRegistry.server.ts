@@ -189,6 +189,20 @@ export interface ChatProviderAdapter {
      */
     resolveTranscriptionModel?: (args: ChatProviderAdapterRuntimeArgs & { transcribeTimeoutMs?: number }) =>
         Promise<TranscriptionModelV4 | ResolvedTranscriptionModel> | TranscriptionModelV4 | ResolvedTranscriptionModel;
+    /**
+     * OPTIONAL streaming transcription — a model implementing `doStream` (raw
+     * PCM in, transcript parts out), used only for the live PREVIEW route
+     * (`server/realtime-transcription.ts`); finals still go through
+     * {@link resolveTranscriptionModel}. `modelId` is empty when neither the
+     * caller nor the provider config named one — the adapter supplies its own
+     * default. Absence means no preview for this provider.
+     *
+     * Egress: a model that dials a WebSocket MUST be built over
+     * `XOPAT_SERVER.socket.webSocketConstructor()` — Node's global `WebSocket`
+     * cannot be SSRF-guarded (AGENTS.md §4).
+     */
+    resolveStreamingTranscriptionModel?: (args: ChatProviderAdapterRuntimeArgs) =>
+        Promise<TranscriptionModelV4 | ResolvedTranscriptionModel> | TranscriptionModelV4 | ResolvedTranscriptionModel;
 }
 
 /**

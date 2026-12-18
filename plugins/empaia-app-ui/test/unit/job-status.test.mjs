@@ -17,7 +17,7 @@
 import { test, expect } from "@xopat/test-harness";
 
 import {
-    dayGroupOf, jobTime, latestCompletedJob, MODE_FILTERS, modeOf, normalizeTime,
+    dayGroupOf, jobCounts, jobTime, latestCompletedJob, MODE_FILTERS, modeOf, normalizeTime,
     relativeTime, selectJobs, statusClass, statusGroup,
 } from "../../sections/job-status.mjs";
 
@@ -177,4 +177,21 @@ test("MODE_FILTERS leads with 'all', like the status chips", () => {
     expect(MODE_FILTERS[0]).toBe("all");
     expect(MODE_FILTERS).toContain("standalone");
     expect(MODE_FILTERS).toContain("postprocessing");
+});
+
+test("jobCounts: one pass feeds both filters, so they always add up", () => {
+    const jobs = [
+        { id: "a", status: "COMPLETED", mode: "STANDALONE" },
+        { id: "b", status: "RUNNING", mode: "STANDALONE" },
+        { id: "c", status: "COMPLETED", mode: "PREPROCESSING" },
+        // A run whose output failed validation is a failure in both places.
+        { id: "d", status: "COMPLETED", output_validation_status: "ERROR", mode: "POSTPROCESSING" },
+        { id: "e", status: "ASSEMBLY", mode: "STANDALONE" },
+    ];
+    const { status, mode } = jobCounts(jobs);
+    expect(status).toEqual({ all: 5, running: 1, completed: 2, failed: 1, pending: 1 });
+    expect(mode).toEqual({ all: 5, standalone: 3, preprocessing: 1, postprocessing: 1 });
+    const sum = (o) => Object.entries(o).filter(([k]) => k !== "all").reduce((n, [, v]) => n + v, 0);
+    expect(sum(status)).toBe(status.all);
+    expect(sum(mode)).toBe(mode.all);
 });

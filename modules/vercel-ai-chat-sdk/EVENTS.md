@@ -200,6 +200,26 @@ interface ChatVoiceHoldPayload {
 Raised as rolling transcript windows are assembled from transcribed segments: `{ index, text,
 fromSegment, toSegment, final }`. `final: false` windows are provisional and may be superseded.
 
+## `voice-partial`
+
+Raised with **provisional** text while the user is still speaking — only when the deployment
+enabled the speech-to-text live preview (`modules["speech-to-text"].realtime.enabled`). It is a
+display aid: the text comes from a second, streaming recognizer, never reaches the transcript,
+is not gated or filtered, and is superseded by the next `voice-segment` (whose text may differ).
+Show it; never store it, submit it, or feed it to a model.
+
+```ts
+interface ChatVoicePartialPayload {
+    /** The utterance in progress, as heard so far. Replaces the previous partial. */
+    text: string;
+    provisional: true;
+    /** True once the live recognizer closed this utterance; the next partial starts a new one. */
+    settled: boolean;
+    /** Index the next `voice-segment` of this capture will carry. */
+    segmentIndex: number;
+}
+```
+
 ## `voice-segment`
 
 Raised for every recognized speech segment, **including ones the noise/language gates

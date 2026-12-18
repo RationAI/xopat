@@ -163,13 +163,13 @@ export class AnnotationShortcuts {
 
     /** Bind the n-th class (zero-based) to the left button. An empty slot does nothing. */
     selectSlot(index: number): boolean {
-        const preset = this.presets.all()[index];
+        const preset = this.presets.ordered()[index];
         return !!preset && this.presets.enabled && (this.presets.bind(preset.presetID, "primary") || this.presets.boundId("primary") === preset.presetID);
     }
 
     /** Give the n-th class to the annotations selected in `viewer`. Returns how many changed class. */
     assignSlot(index: number, viewer: unknown): number {
-        const preset = this.presets.all()[index];
+        const preset = this.presets.ordered()[index];
         const layer = viewer ? this.host.gl.layerFor(viewer) : undefined;
         if (!preset || !layer || !this.presets.enabled) return 0;
         const ids = layer.selectedIds().filter(id => layer.get(id)?.presetId !== preset.presetID);

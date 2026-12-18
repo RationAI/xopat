@@ -14,7 +14,7 @@ import type {AnnotationStore} from "../store";
 import type {Chunk, ChunkIndex} from "../chunks";
 import type {LayerRegistry, PresetRegistry} from "../presets";
 import {colorBytes} from "../presets";
-import {buildDots, buildShapes} from "../tessellate";
+import {buildDots, buildShapes, drawnCounts} from "../tessellate";
 import {KINDS} from "../kinds";
 import type {StyleRegistry} from "../styles";
 import {STYLE_COLUMNS, STYLE_ROWS} from "../styles";
@@ -94,6 +94,8 @@ interface ChunkGpu {
         segCount: number;
         ox: number; oy: number;
         bytes: number;
+        /** Members largest first, with cumulative counts: see `drawnCounts`. */
+        bySize?: {size: Float32Array; fillEnd: Uint32Array; segEnd: Uint32Array};
     };
     dots: null | {
         vao: WebGLVertexArrayObject;
@@ -635,7 +637,7 @@ export class GLRenderer {
         const bytes = sh.fillPos.byteLength + sh.fillSlot.byteLength + sh.fillIdx.byteLength
             + sh.seg.byteLength + sh.segSlot.byteLength;
         gpu.shapes = {vaoFill, vaoStroke, buffers, fillCount: sh.fillIdx.length, segCount: sh.segSlot.length,
-            ox: sh.ox, oy: sh.oy, bytes};
+            ox: sh.ox, oy: sh.oy, bytes, bySize: sh.bySize};
         this._gpuBytes += bytes;
     }
 
@@ -793,6 +795,13 @@ export class GLRenderer {
 
         for (const ch of visible) ch.lastSeen = this._frame;
 
+        // Shapes below `minShape` image px are discarded by the fill and stroke
+        // shaders (`f.size * u_scale < u_lod`); where the chunk is ordered largest
+        // first they are a suffix and are not submitted at all. The margin errs
+        // towards drawing: float32 in the size texture vs float64 here.
+        const minShape = lod / scale * 0.999;
+        const drawn = (sh: NonNullable<ChunkGpu["shapes"]>) => drawnCounts(sh, minShape);
+
         if (s.fillOpacity > 0 || this.styles?.forcesFill) {
             bindCommon(this._fill);
             gl.uniform1f(this._fill.u.u_fillOpacity, s.fillOpacity);
@@ -801,9 +810,11 @@ export class GLRenderer {
                 for (const ch of pass.chunks) {
                     const sh = (ch.gpu as ChunkGpu | null)?.shapes;
                     if (!sh || !sh.vaoFill || !needsShapes(ch)) continue;
+                    const count = drawn(sh).fill;
+                    if (!count) continue;
                     setMatrix(this._fill, sh.ox, sh.oy);
                     gl.bindVertexArray(sh.vaoFill);
-                    gl.drawElements(gl.TRIANGLES, sh.fillCount, gl.UNSIGNED_INT, 0);
+                    gl.drawElements(gl.TRIANGLES, count, gl.UNSIGNED_INT, 0);
                 }
             }
         }
@@ -818,9 +829,11 @@ export class GLRenderer {
                 for (const ch of pass.chunks) {
                     const sh = (ch.gpu as ChunkGpu | null)?.shapes;
                     if (!sh || !sh.vaoStroke || !needsShapes(ch)) continue;
+                    const count = drawn(sh).seg;
+                    if (!count) continue;
                     setMatrix(this._stroke, sh.ox, sh.oy);
                     gl.bindVertexArray(sh.vaoStroke);
-                    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, sh.segCount);
+                    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, count);
                 }
             }
         }

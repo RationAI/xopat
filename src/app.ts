@@ -681,8 +681,16 @@ export function initXOpat(PLUGINS: Record<string, XOpatElementItem>, MODULES: Re
     // source may recover). The verdict is keyed by source identity, so it
     // survives visualization switches.
     VIEWER_MANAGER.broadcastHandler('tile-load-failed', function (e: TileLoadFailedEvent) {
-        if (e.message === "Image load aborted") return;
+        // OSD reports "Image load aborted." — the scheduler dropping a tile
+        // nobody wants any more, which says nothing about the source.
+        if (/abort/i.test(String(e.message || ""))) return;
         const viewer = e.eventSource as any;
+        // OSD raises this for EVERY failed attempt, retries included. Only the
+        // last one is a verdict on the tile; counting each attempt would condemn
+        // a source `1 + tileRetryMax` times faster. (Computed here: OSD's own
+        // `maxReached` is off by one — UPSTREAM.md.)
+        const retryMax = Number(viewer?.tileRetryMax) || 0;
+        if (Number.isFinite((e as any).tries) && (e as any).tries < 1 + retryMax) return;
         const registry = viewer?.__faultySources;
         if (!registry) return;
         // An expired credential fails every tile until the user signs in again.

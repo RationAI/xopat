@@ -2,7 +2,7 @@
 
 The user-facing half of the EMPAIA Workbench v3 integration. All backend work
 lives in [`modules/empaia-workbench`](../../modules/empaia-workbench/README.md);
-this plugin is the panel. For the manual test matrix — which tutorial app
+this plugin is the user interface. For the manual test matrix — which tutorial app
 exercises what, and what to look for on screen — see [`TESTING.md`](TESTING.md).
 
 > **Separate AigoPath variant.** AigoPath ships its own plugin with the same id
@@ -11,48 +11,69 @@ exercises what, and what to look for on screen — see [`TESTING.md`](TESTING.md
 > API, and has its own UI. It is not meant to replace this one; both are
 > maintained for their own deployment.
 
-Two surfaces, split by how often they are used:
+One surface: **Tools → Analyses** (`AppBar.Tools` → a `UI.DockableWindow`,
+`jobs-window.mjs`). It floats over the slide or docks as a MainLayout tab,
+because everything done here — drawing regions, watching a run, comparing
+results, choosing what goes into the report — is done *while* looking at the
+slide. The canvas right-click opens it too, and a pulsing app-bar badge counts
+what is running.
 
-- **Plugins → EMPAIA Analysis** (`AppBar.Plugins.setMenu`) — set-up: the
-  examination, its slides, the mode, and drawing regions of interest.
-- **Tools → Analyses** (`AppBar.Tools` → a `UI.DockableWindow`) — the analyses
-  themselves. It floats over the slide or docks as a MainLayout tab, because
-  watching a run and comparing two results are done *while* looking at the slide.
-  The canvas right-click and the panel's own button both open it, and a pulsing
-  app-bar badge counts what is running.
+There used to be a second surface, a fullscreen **Plugins → EMPAIA Analysis**
+menu for setting runs up. It covered the slide the user was drawing on and
+duplicated what the window showed, so its content became the window's
+**New analysis** tab (`sections/run-setup.mjs`).
 
 ---
 
-## What the setup panel does
+## What the window does
+
+Above the tabs: the session / error banners and one context line — which slide
+(local id, else "Slide N") and which app the window describes; in a grid the
+window is otherwise a wall of UUIDs with no anchor. Three tabs below, the last
+one remembered across reloads (`TabsMenu` `focusCacheKey`). Tabs are hidden,
+never detached, so their reactive content keeps updating while another is in
+front.
+
+### New analysis tab
 
 | Section | Content |
 |---|---|
-| Status | Connecting / not embedded / failed. Everything else stays hidden until the workbench session is up. |
-| Examination | App, case and examination ids from the scope record. |
-| Slides | Every slide in the examination, with stain / tissue / block. Click opens it in the focused viewer. |
-| Mode | `standalone` ⇄ `preprocessing`, when the app declares both. Shows why an app cannot be driven from here (mixed single/multi inputs, nested collections, duplicate input types, no supported region type). |
+| Slides | Only when the examination has more than one: a compact list (local id, else "Slide N", with stain / tissue / block; the UUID is the tooltip). Click opens it in the focused viewer. |
+| Step | The app's modes as segmented tabs (`Standalone`, `Postprocessing`, …) — which one is active decides everything below, so it is never behind a dropdown. Names the earlier analysis a postprocessing step is built on, or what it is waiting for, and why a step cannot be driven from here (mixed single/multi inputs, nested collections, duplicate input types, no supported region type). The report is never a step — it has its own tab (only an app whose sole mode is `report` keeps it here). |
 | Analysis inputs | Only when the app needs more than the slide and a region: one control per parameter, class, pixel map, list or further region (`sections/input-form.mjs`, state in `app-inputs.mjs`). Missing values are listed quietly ("Still needed: …") and marked only after Run is pressed. A pixel map with one candidate is pre-filled; maps sharing a name show their time. A further region is drawn with the app's shape and the user's own tool comes back afterwards. An app with no region input runs from here. |
-| Regions of interest | Start drawing, list what has been drawn, select what to analyse, run. A region larger than `areaWarningMp` (module, default 25 MP) is not run straight from the quick tool. |
-| Analyses | One line — how many exist, how many are running, how many are shown — and the way into the analyses window. |
+| Regions of interest | Start drawing, list what has been drawn, select what to analyse, run, staged batch. A region larger than `areaWarningMp` (module, default 25 MP) is not run straight from the quick tool. |
 
-## What the analyses window does
+All sections are built once and follow the mode themselves; re-creating them on a
+mode or plan change is what made the old panel flash on every save.
+
+### Analyses tab
 
 | Part | Content |
 |---|---|
-| Header | Which slide (and app) the list belongs to — in a grid the list is otherwise a wall of UUIDs with no anchor. |
-| Search | Free text over job id, app name, the *translated* status and every error / validation message. Matched over the polled list, so it costs no requests. |
-| Filters | `All / Running / Completed / Failed / Not started` chips, each with a count. Grouped by `Today / Yesterday / Earlier`, newest first. |
-| Visibility | An eye per analysis, plus **Newest only** and **Hide all**. Right-click (or alt-click) the eye shows only that one. The header states `N of M analyses shown on the slide`. |
-| Row | **One line**: eye, short id, relative time, runtime (or live percent), a warning icon carrying the failure text as its tooltip, and the status badge. Scanning twenty runs is reading down a column, not scrolling past twenty cards. |
+| Toolbar | **One row**: search · status select · step select · what is on the slide. Search is free text over job id, app name, the *translated* status and every error / validation message, matched over the polled list (no requests). The status select (`All / Running / Completed / Failed / Not started`) and the step select carry counts in their options; the step select appears only when the slide holds runs of more than one step. Both count from one pass (`jobCounts`), so they always add up. |
+| Visibility | An eye per analysis; in the toolbar a `shown/total` badge and three icon buttons — newest only, show everything the filters match, hide all. Right-click (or alt-click) a row's eye shows only that one. |
+| Report line | For an app with a report: "Report: 1 of 2 results chosen", linking to the Report tab. The report job itself is **not** a row: it is never run and stays in ASSEMBLY until the examination closes, so as a row it read as a stuck, empty run. |
+| Row | **One line**: eye, short id, relative time, runtime (or live percent), a warning icon carrying the failure text as its tooltip, the status badge, and — when the app has a report — a checkbox column: tick a finished analysis to put its results into the report (saved immediately; a result already under the same name is replaced). A run in the report has a green left edge. Grouped by `Today / Yesterday / Earlier`, newest first. |
 | Detail | Expand one analysis for everything else, laid out as **one meta row** — what it produced (as chips) on the left, run / stop / delete on the right — preceded by the progress bar and full messages when there are any, and followed only by sections that have content: the primitives table, and the channel / colour-map / inversion controls for its pixel maps. One analysis at a time. |
 | Navigate | The annotations chip is a button while that analysis is **shown**: it frames its output in the viewport — the annotation itself when there is one, the union bounding box when there are several. Hidden analyses render it as a plain chip, since there would be nothing on screen to go to. |
 | Status | Validation-aware everywhere (badge, filter, search, "newest", running badge): a completed run whose output validation failed is a failure, one still validating is running. |
-| Banners | The session status and the last error also show inside the window — errors from its own buttons used to land in the panel only. |
 | Finished runs | A toast per run that ends while the tab watches it, coloured by its status, with **Open** (expands it here) and **Show regions** (frames the regions it used). |
 | Pixel maps | Channels and legends use the class *names*; the selected channel survives a refresh; class maps offer **All channels**. |
 
 Past 200 matching rows the list stops rendering and says so — the search box is
 the right tool at that point, not scrolling.
+
+### Report tab
+
+Only for an app that declares a `report` mode (`sections/report.mjs`). One line
+per *selected* slot — which analysis fills it (locate / remove); selecting is
+the checkbox column on the Analyses tab. Below them **Your entries**, one field
+per *typed* slot (text gets a 5-row area with a 200-character counter, the
+workbench's string bound) with **Save report**. Fields are built once and
+pre-filled from the saved primitives; polls and saves never re-render them. A
+save re-reads the report job first, so saving twice replaces the binding instead
+of failing with "Key already has a value". The workbench finalizes the report
+when the examination closes.
 
 ---
 
@@ -90,7 +111,7 @@ rejects at input validation with nothing on screen to say why.
 An EMPAIA app can declare three: `preprocessing` (the platform runs it when the
 examination opens), `standalone` (draw a region, run), and `postprocessing` (the
 second half of the preprocessing flow — it consumes what preprocessing produced).
-The panel offers them in that order of usefulness, lands on the first one that can
+The New analysis tab offers them in that order of usefulness, lands on the first one that can
 actually be *started*, and **always states which one is active**, even when there
 is only one. Hiding the selector for a single-mode app is what left TA12
 (preprocessing + postprocessing, nothing standalone) looking like a broken panel:
@@ -103,11 +124,11 @@ every run button read the same `runBlockers`, so they cannot disagree.
 is the one you are looking at.** The App-UI flow diagram reads *display
 preprocessing results → user interacts → run postprocessing*, so showing a
 preprocessing analysis in the Analyses window **is** choosing it as the input. The
-panel names what it resolved to and links to the window when there is more than
+the New analysis tab names what it resolved to and links to the window when there is more than
 one candidate.
 
 That is why the analyses list is **not** filtered by mode. One list per slide,
-every step, with a mode badge per row and a mode chip beside the status chips.
+every step, with a mode badge per row and a step select beside the status select.
 Filtering it to the step you were about to run hid the results that step consumes,
 dropped every row on a switch, and stranded the visibility set on ids that no
 longer existed.
@@ -152,7 +173,7 @@ directions. `sections/region-eligibility.mjs` holds one function each:
   With no client and no slide id the annotation could not be stored; every other
   condition is somebody else's question.
 - **`runRefusal({blockers, roiTypes, roiMode, singleOnly})`** — can *this app* be
-  started on one? The `runBlockers()` sentences, the same ones the panel banner
+  started on one? The `runBlockers()` sentences, the same ones the step banner
   and the run button use.
 
 Nothing app-specific is written into a region. `postAnnotations({is_roi: true})`
@@ -161,7 +182,7 @@ never consults the EAD, the ROI preset id is a constant, and the module's only
 flag — it is stored, it has an id, and whether the current analysis will accept it
 is decided later by `describeRegion` and by the run button.
 
-So the right-click entry ("Create job ROI") is **always** live, the panel section
+So the right-click entry ("Create job ROI") is **always** live, the New analysis tab's region section
 always renders, and `roiTypeForDrawing` (`modules/empaia-workbench/inputs.ts`) is
 total — the mode's declared shape, else another mode's, else a rectangle. For
 **TA09** (a slide *collection*, regions nested two deep) that means regions can be
@@ -182,14 +203,14 @@ when no shape would be.
 
 ### No selected region is ever silently ignored
 
-The rule the menu, the panel and the toasts all obey. `refusalGroups` collapses the
+The rule the menu, the New analysis tab and the toasts all obey. `refusalGroups` collapses the
 ineligible ones by reason and `plugin.describeRefusals` turns that into one
 sentence, so the three surfaces cannot word the same refusal differently.
 
 Concretely: the menu carries a dimmed "N selected regions cannot be used" row whose
 click explains them — **in both modes**, since that explanation used to sit in the
 `else` of `if (multi)` and so never fired for exactly the apps that collect several
-regions. Counts are honest about the total ("Add 2 of 3 regions to the run"), panel
+regions. Counts are honest about the total ("Add 2 of 3 regions to the run"), tab
 rows carry the reason as visible text rather than a hover title, disabled buttons
 carry a `title`, and a locked-but-usable row says so outright: *"Used by analysis
 abc12345 — can no longer be edited, but can still be analysed again."*
@@ -201,15 +222,15 @@ is what sent this surface back for rework.
 
 ### The selection *is* the region set
 
-There is no tick-box list in this panel. What the analysis acts on is what is
+There is no tick-box list on this tab. What the analysis acts on is what is
 selected on the **canvas**, read through the annotation layer's `selectedIds()` and
 mirrored into `state.selection` from the engine's `annotation-selection-changed`
-(filtered to the viewer this panel describes).
+(filtered to the viewer this window describes).
 
-That is not a cosmetic change. A panel-only selection was invisible to a user
+That is not a cosmetic change. A window-only selection was invisible to a user
 working on the slide, so selecting two regions, right-clicking and asking to
 analyse them answered *"Select at least one stored region of interest first."* —
-the panel's set was empty and nothing said so.
+that set was empty and nothing said so.
 
 The right-click reads `ctx.selection`, which the **core** registry resolves once
 in `CanvasContextMenu.collect()` before any provider runs — by asking the
@@ -223,7 +244,7 @@ the live selection sees a different answer depending on who ran first.
 ### Staged runs, for apps that collect several regions
 
 An app whose EAD declares `"type": "collection"` for its regions
-(`getRoiMode() === "multiple"`) does not analyse one shape per job. The panel
+(`getRoiMode() === "multiple"`) does not analyse one shape per job. The New analysis tab
 gains a **Staged run** section: regions accumulate into a collection bound to a
 job sitting in `ASSEMBLY`, and running it is a separate, explicit act.
 
@@ -254,7 +275,7 @@ it labels regions everywhere else.
 
 Result annotations produced by a job are imported through the same annotation
 module (via the `empaia` convertor, presets merged), coloured per class value.
-They are not listed in this panel — the annotation board is where annotations
+They are not listed on this tab — the annotation board is where annotations
 belong.
 
 ### One analysis at a time
@@ -334,7 +355,7 @@ on the module.
   so the postMessage bridge is listening before the workbench sends anything.
 - `modules/annotations` for ROI drawing and result rendering.
 - The viewer must be embedded by an EMPAIA Workbench client. Standalone, the
-  panel shows a "not running inside a workbench" notice and nothing else.
+  window shows a "not running inside a workbench" notice and nothing else.
 
 The plugin deliberately does **not** `requires` any auth module: the workbench
 module declares an auth *context* and whichever broker owns it supplies the

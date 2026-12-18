@@ -18,7 +18,7 @@ ScriptingManager.registerExternalApi(
             super(
                 namespace,
                 "Annotation Measurements",
-                "Quantify annotated regions on the viewer bound to this script context: physical-unit area, intensity statistics, connected-component density, area ratios (including against an auto-derived tissue mask), preset composition, and nearest-neighbour distance. Deterministic and viewport-independent. Select the viewer first with application.setActiveViewer(contextId)."
+                "Quantify annotated regions on the viewer bound to this script context: physical-unit area, intensity statistics, connected-component density, area ratios (including against an auto-derived tissue mask), preset composition, and nearest-neighbour distance. Geometry and pixel sampling are deterministic and independent of the current zoom/pan; tissueRatio() is the exception — its mask is derived from the CURRENT VIEW, so check clippedByView. Select the viewer first with application.setActiveViewer(contextId)."
             );
         }
 
@@ -64,32 +64,59 @@ ScriptingManager.registerExternalApi(
             return (typeof singletonModule === "function") ? singletonModule("pathology-foundation") : null;
         }
 
+        /**
+         * A script's sampling settings, complete and validated. Every field has a
+         * documented default, so a result never depends on what the panel was
+         * last set to, and `persistConfig: false` keeps it from changing that.
+         */
+        _sampling(options = {}) {
+            const source = options.source ?? "rendered";
+            if (source !== "rendered" && source !== "background-raw") {
+                throw new Error(`Unknown source "${source}". Use "rendered" or "background-raw".`);
+            }
+            const channel = options.channel ?? "V";
+            if (!["V", "L", "R", "G", "B"].includes(channel)) {
+                throw new Error(`Unknown channel "${channel}". Use one of "V", "L", "R", "G", "B".`);
+            }
+            const threshold = options.threshold ?? "auto";
+            if (threshold !== "auto" && !(Number.isFinite(threshold) && threshold >= 0 && threshold <= 255)) {
+                throw new Error('threshold must be "auto" or a number in [0, 255].');
+            }
+            const targetMpp = options.targetMpp ?? 1;
+            if (!(Number.isFinite(targetMpp) && targetMpp > 0)) {
+                throw new Error("targetMpp must be a positive number (µm per pixel).");
+            }
+            return { source, channel, threshold, targetMpp, persistConfig: false };
+        }
+
         async measure(annotationRef, options = {}) {
             const engine = this._module();
             const viewer = this.activeViewer;
             const object = this._requireAnnotation(annotationRef);
             const res = await engine.computeForObject(viewer, object, {
-                includeComponents: true,
-                source: options.source || "rendered",
-                channel: options.channel || "V",
-                threshold: options.threshold ?? "auto",
+                ...this._sampling(options), includeComponents: true,
             });
             const geo = engine.getGeometric(viewer, object);
-            const cached = engine.getCached(object, { source: options.source || "rendered", channel: options.channel || "V" }) || {};
-            const comp = cached.components || {};
+            // What THIS call measured — never the cache, which can hold an earlier
+            // run when this one was refused. A refused call reports no pixel metric.
+            const stats = res.stats || {};
+            const comp = stats.components || {};
+            const orNull = (v) => (typeof v === "number" && Number.isFinite(v) ? v : null);
             return {
                 annotationId: Number(object.incrementId),
                 areaUm2: geo.areaUm2,
                 areaMm2: geo.areaMm2,
                 lengthUm: geo.lengthUm,
-                mean: cached.mean,
-                median: cached.median,
-                percentPositive: cached.percentPositive,
-                threshold: cached.threshold,
-                componentCount: comp.count,
-                densityPerMm2: comp.densityPerMm2,
-                meanComponentAreaUm2: comp.meanAreaUm2,
-                skipped: res.reason || null,
+                mean: orNull(stats.mean),
+                median: orNull(stats.median),
+                percentPositive: orNull(stats.percentPositive),
+                threshold: orNull(stats.threshold),
+                thresholdAuto: stats.thresholdAuto ?? null,
+                coverage: orNull(stats.coverage),
+                componentCount: orNull(comp.count),
+                densityPerMm2: orNull(comp.densityPerMm2),
+                meanComponentAreaUm2: orNull(comp.meanAreaUm2),
+                skipped: res.stats ? null : (res.reason || "unknown"),
             };
         }
 
@@ -110,7 +137,10 @@ ScriptingManager.registerExternalApi(
             const res = await module.deriveTissueMask(this.activeViewer, { subject: object, driver: options.driver });
             if (res.reason === "no-pathology") throw new Error("Tissue derivation needs the pathology-foundation module, which is not loaded.");
             if (res.reason) throw new Error(`Tissue derivation failed: ${res.reason}`);
-            return { ratio: res.ratio, annotationAreaPx: res.annotationAreaPx, tissueAreaPx: res.tissueAreaPx, tissueRegions: res.islands.length };
+            return {
+                ratio: res.ratio, annotationAreaPx: res.annotationAreaPx, tissueAreaPx: res.tissueAreaPx,
+                tissueRegions: res.islands.length, clippedByView: res.clippedByView,
+            };
         }
 
         composition(parentRef) {
@@ -130,11 +160,7 @@ ScriptingManager.registerExternalApi(
         async density(annotationRef, options = {}) {
             const engine = this._module();
             const object = this._requireAnnotation(annotationRef);
-            const comp = await engine.computeComponents(this.activeViewer, object, {
-                source: options.source || "rendered",
-                channel: options.channel || "V",
-                threshold: options.threshold ?? "auto",
-            });
+            const comp = await engine.computeComponents(this.activeViewer, object, this._sampling(options));
             if (comp.reason) return { skipped: comp.reason };
             return { count: comp.count, densityPerMm2: comp.densityPerMm2, regionMm2: comp.regionMm2, threshold: comp.threshold };
         }

@@ -346,6 +346,81 @@ export class AnnotationStore {
         return slot;
     }
 
+    /**
+     * Add many single-ring annotations straight from typed arrays, with no
+     * per-annotation record: the ingest for bulk sources (DICOM Microscopy Bulk
+     * Simple Annotations, cell-segmentation output). One capacity grow, one pool
+     * reservation and one `added` emission for the whole batch.
+     *
+     * `coords` is flat `x,y` (Float32 or Float64; the pool is Float32). `offsets`
+     * holds the first VERTEX of each annotation, ascending; annotation `i` ends
+     * where `i+1` starts (the last at the end of `coords`). Without `offsets`
+     * every annotation is one vertex (points). An annotation with fewer than
+     * `minVertices` vertices, more than `maxVertices`, or a non-finite coordinate
+     * is skipped. Returns the slots written.
+     */
+    addColumns(type: ShapeCode, coords: ArrayLike<number>, offsets: ArrayLike<number> | null,
+               presetIdx: number, layerIdx: number, flags: number, groupIdx = 0,
+               minVertices = 1, maxVertices = Infinity, params?: (x: number, y: number) => ArrayLike<number> | undefined): number[] {
+        const totalVerts = coords.length >> 1;
+        const n = offsets ? offsets.length : totalVerts;
+        if (!n) return [];
+        this.ensureCapacity(this.used + n);
+        // Upper bound: one count float + one length float per annotation, plus every coordinate.
+        const at0 = this._reservePool(2 * n + totalVerts * 2);
+        const pool = this.pool;
+        let w = at0;
+        const slots: number[] = [];
+        const keepFlags = flags & PERSISTENT_FLAGS;
+        for (let i = 0; i < n; i++) {
+            const v0 = offsets ? offsets[i] : i;
+            const v1 = offsets ? (i + 1 < n ? offsets[i + 1] : totalVerts) : i + 1;
+            const len = v1 - v0;
+            if (!(len >= minVertices && len <= maxVertices) || v0 < 0 || v1 > totalVerts) continue;
+            let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity, ok = true;
+            for (let k = v0 * 2; k < v1 * 2; k += 2) {
+                const x = coords[k], y = coords[k + 1];
+                if (!Number.isFinite(x) || !Number.isFinite(y)) { ok = false; break; }
+                if (x < minX) minX = x;
+                if (y < minY) minY = y;
+                if (x > maxX) maxX = x;
+                if (y > maxY) maxY = y;
+            }
+            if (!ok) continue;
+            const slot = this.used++;
+            const rid = this._ids.next++;
+            this.rid[slot] = rid;
+            this._idToSlot.set(rid, slot);
+            pool[w] = 1;
+            pool[w + 1] = len;
+            for (let k = v0 * 2, o = w + 2; k < v1 * 2; k++, o++) pool[o] = coords[k];
+            this.goff[slot] = w;
+            this.glen[slot] = 2 + len * 2;
+            w += 2 + len * 2;
+            const b = slot * 4;
+            this.bbox[b] = minX;
+            this.bbox[b + 1] = minY;
+            this.bbox[b + 2] = maxX;
+            this.bbox[b + 3] = maxY;
+            const p = slot * PARAMS;
+            this.params.fill(0, p, p + PARAMS);
+            const extra = params?.(coords[v0 * 2], coords[v0 * 2 + 1]);
+            if (extra) for (let k = 0; k < Math.min(PARAMS, extra.length); k++) this.params[p + k] = extra[k];
+            this.type[slot] = type;
+            this.preset[slot] = presetIdx;
+            this.layer[slot] = layerIdx;
+            this.flags[slot] = keepFlags;
+            this.group[slot] = groupIdx;
+            this.zMin[slot] = this.zMax[slot] = Z_ALL;
+            this.live++;
+            slots.push(slot);
+        }
+        // Give back what skipped annotations did not use.
+        this.poolUsed = w;
+        if (slots.length) this._emit("added", slots);
+        return slots;
+    }
+
     remove(slot: number): boolean {
         if (!this.isLive(slot)) return false;
         this._poolGarbage += this.glen[slot];

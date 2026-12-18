@@ -21,6 +21,7 @@
  */
 
 import { WebTiffTextureSet, textureSetToImageData } from "./tile-source.mjs";
+import { openTiff } from "./dist/web-tiff.mjs";
 
 /**
  * Whatever a `rawTiff` cache entry turned out to be, as bytes.
@@ -51,22 +52,36 @@ async function rawTiffBytes(payload) {
 /**
  * Decode a `rawTiff` payload into a packed texture set.
  *
- * @param {object} pool the decode pool
- * @param {object} packing `{packFlags, padAlpha}`
+ * The tile is one small TIFF: opened on the shared worker pool, read whole at
+ * full resolution and closed again.
+ *
+ * @param {object} options `openTiff` options: the transport and `format.gpu`
  * @param {*} payload the cache entry
  * @return {Promise<WebTiffTextureSet>}
  */
-async function rawTiffToTextureSet(pool, packing, payload) {
+async function rawTiffToTextureSet(options, payload) {
     const bytes = await rawTiffBytes(payload);
     // Transferred into the worker, so hand over a copy rather than detaching a
     // buffer the tile cache may still be holding.
     const owned = new Uint8Array(bytes.byteLength);
     owned.set(bytes);
 
-    const { header, packs } = await pool.decodeBuffer(owned, {
-        output: "gpuTextureSet",
-        ...packing,
-    });
+    const file = await openTiff(owned, options);
+    let result;
+    try {
+        const directory = file.directories[0];
+        result = await file.readRegion({
+            dir: directory.index ?? 0,
+            x0: 0,
+            y0: 0,
+            x1: directory.width,
+            y1: directory.height,
+            output: "gpuTextureSet",
+        });
+    } finally {
+        file.close();
+    }
+    const { header, packs } = result;
     return new WebTiffTextureSet({
         width: header.width,
         height: header.height,
@@ -115,10 +130,10 @@ async function rawTiffToTextureSet(pool, packing, payload) {
  * register a zero-weight shortcut by accident.
  *
  * @param {object} OpenSeadragon
- * @param {object} pool the decode pool from `decode-pool.mjs`
- * @param {object} [packing] `{packFlags, padAlpha}` for the decoder
+ * @param {object} [options] `openTiff` options for every tile: the transport and
+ *      `format.gpu` packing
  */
-export function registerRawTiffConverters(OpenSeadragon, pool, packing = {}) {
+export function registerRawTiffConverters(OpenSeadragon, options = {}) {
     const converter = OpenSeadragon.converter;
     if (!converter) {
         console.warn("[webtiff] OpenSeadragon.converter is missing; load OSD v6+. " +
@@ -130,11 +145,11 @@ export function registerRawTiffConverters(OpenSeadragon, pool, packing = {}) {
 
     // Weight 25 — the path a WebGL drawer must take.
     converter.learn("rawTiff", "gpuTextureSet",
-        (tile, data) => rawTiffToTextureSet(pool, packing, data), 1, 8);
+        (tile, data) => rawTiffToTextureSet(options, data), 1, 8);
 
     // Weight 46 — only for a drawer that cannot take packed textures at all.
     converter.learn("rawTiff", "context2d", async (tile, data) => {
-        const set = await rawTiffToTextureSet(pool, packing, data);
+        const set = await rawTiffToTextureSet(options, data);
         const image = textureSetToImageData(set);
         const canvas = document.createElement("canvas");
         canvas.width = image.width;

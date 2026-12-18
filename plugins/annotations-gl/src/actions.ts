@@ -113,7 +113,7 @@ export class AnnotationActions {
         const items: MenuItem[] = [];
         const disabledCss = "opacity-40 pointer-events-none";
 
-        const classChoices = (pick: (presetId: string) => void): MenuItem[] => presets.all().map(p => ({
+        const classChoices = (pick: (presetId: string) => void): MenuItem[] => presets.ordered().map(p => ({
             title: presets.nameOf(p), icon: "ph-tag", iconCss: `color: ${/^#[0-9a-f]{6}$/i.test(p.color) ? p.color : "inherit"};`,
             containerCss: presets.isUnpreferred(p.presetID) ? "opacity-50" : "",
             action: () => pick(p.presetID),

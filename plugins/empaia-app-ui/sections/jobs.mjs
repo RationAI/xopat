@@ -16,6 +16,28 @@ const { div, span, button, i, progress } = van.tags;
  * vocabulary and the time handling live in `job-status.mjs`, free of the DOM.
  */
 
+/**
+ * The report checkbox at the end of a row — a column the eye can run down to
+ * see what is in the report. A run that cannot fill any report slot (not
+ * finished, or the app has no report) keeps the column with an empty spacer.
+ *
+ * @param report.can whether this run has results the report selects
+ * @param report.included whether the report currently holds them
+ */
+function reportCheckbox(plugin, job, report) {
+    const t = (key, args) => plugin.t(key, args);
+    if (!report?.column) return span();
+    if (!report.can) return span({ class: "w-5 shrink-0" });
+    return button({
+        type: "button",
+        class: "btn btn-ghost btn-xs px-0 w-5 min-h-0 h-5 shrink-0",
+        title: t(report.included ? "jobs.reportRemove" : "jobs.reportAdd"),
+        role: "checkbox",
+        "aria-checked": report.included ? "true" : "false",
+        onclick: () => plugin.toggleJobInReport(job),
+    }, i({ class: `ph-light ${report.included ? "ph-check-square text-success" : "ph-square"}` }));
+}
+
 /** Percent complete as an integer, or undefined when the backend reports none. */
 function progressPercent(job) {
     if (!Number.isFinite(job?.progress)) return undefined;
@@ -38,6 +60,7 @@ function failureText(job) {
  * @param opts.latest whether it is the newest finished analysis
  * @param opts.expanded whether the detail pane below it is open
  * @param opts.showMode render the job's mode — only useful when several are listed
+ * @param opts.report `{column, can, included}` — the report checkbox column
  * @param opts.onToggleVisible / onSolo / onExpand
  */
 export function jobRow(plugin, job, opts) {
@@ -47,7 +70,9 @@ export function jobRow(plugin, job, opts) {
     const failure = failureText(job);
 
     return div({
-        class: "rounded bg-base-200 px-1 flex items-center gap-1 h-7"
+        class: "rounded bg-base-200 px-1 flex items-center gap-1 h-7 border-l-2"
+            // What is in the report reads from the list itself.
+            + (opts.report?.included ? " border-success" : " border-transparent")
             // A hidden analysis stays legible but recedes — the same grammar the
             // shader layer list uses for a hidden layer.
             + (opts.visible ? "" : " opacity-60"),
@@ -114,6 +139,7 @@ export function jobRow(plugin, job, opts) {
         // Validation-aware: a run whose outputs failed validation is not a success.
         span({ class: `badge badge-xs shrink-0 ${statusClass(job)}` },
             t(`jobs.status.${displayStatus(job)}`)),
+        reportCheckbox(plugin, job, opts.report),
     );
 }
 
@@ -155,11 +181,22 @@ export function jobMessages(plugin, job) {
  */
 export function jobActions(plugin, job, opts = {}) {
     const t = (key, args) => plugin.t(key, args);
+    // A platform-run job has nothing to run or delete. (Its results can still
+    // go into the report — that is the row's checkbox.)
     if (opts.readOnly) return undefined;
     const running = RUNNING_STATUSES.has(job.status);
 
+    // A non-containerized job (report, authored postprocessing) has nothing to
+    // run — the workbench refuses `/run` for it. (The report itself is not a
+    // row; it has its own card.)
+    const authored = job.containerized === false;
+
     return div({ class: "flex gap-1 shrink-0" },
-        job.status === "READY" || job.status === "ASSEMBLY"
+        authored && job.status === "ASSEMBLY"
+            ? span({ class: "badge badge-ghost badge-xs self-center", title: t("jobs.reportOpenHint") },
+                t("jobs.reportOpen"))
+            : span(),
+        !authored && (job.status === "READY" || job.status === "ASSEMBLY")
             ? button({
                 class: "btn btn-xs btn-primary",
                 title: t("jobs.run"),

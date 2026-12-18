@@ -77,7 +77,7 @@
     function statRows(engine, viewer, object, cfg, t) {
         if (!engine || !object) return [];
         const geo = engine.getGeometric(viewer, object) || {};
-        const cached = engine.getCached(object, cfg || {}) || {};
+        const cached = engine.getCached(object, cfg || {}, viewer) || {};
         const comp = cached.components || {};
 
         // `group` says which rows are free geometry and which need pixel sampling;
@@ -100,9 +100,23 @@
         // Geometry against a derived mask — exact once derived, but it needs the
         // derivation, so it reads as a placeholder until someone asked for it.
         const tissue = engine.getTissueRatio?.(object) || null;
-        rows.push({ key: 'tissueRatio', group: 'geometry', label: t('metrics.tissueRatio'), help: t('metricHelp.tissueRatio'), value: pct(tissue?.ratio), computed: isNum(tissue?.ratio) });
+        rows.push({
+            key: 'tissueRatio', group: 'geometry', label: t('metrics.tissueRatio'),
+            // A mask cut by the edge of the view is the visible tissue only: the
+            // ratio is then a property of the zoom, and the row has to say so.
+            help: tissue?.clippedByView ? t('metricHelp.tissueRatioClipped') : t('metricHelp.tissueRatio'),
+            value: isNum(tissue?.ratio) && tissue.clippedByView ? `${pct(tissue.ratio)} ${t('clippedMark')}` : pct(tissue?.ratio),
+            computed: isNum(tissue?.ratio),
+            warn: !!tissue?.clippedByView,
+        });
+        // Only when part of the shape had no data: then every number below
+        // describes the covered part, and that must not be a silent fact.
+        if (isNum(cached.coverage) && cached.coverage < 0.995) {
+            rows.push({ key: 'coverage', group: 'pixels', label: t('metrics.coverage'), help: t('metricHelp.coverage'), value: pct(cached.coverage), computed: true, warn: true });
+        }
         rows.push(
             { key: 'mean', group: 'pixels', label: t('metrics.mean'), help: t('metricHelp.mean'), value: num(cached.mean, 1), computed: isNum(cached.mean) },
+            { key: 'median', group: 'pixels', label: t('metrics.median'), help: t('metricHelp.median'), value: num(cached.median, 1), computed: isNum(cached.median) },
             { key: 'percentPositive', group: 'pixels', label: t('metrics.percentPositive'), help: t('metricHelp.percentPositive'), value: pct(cached.percentPositive), computed: isNum(cached.percentPositive) },
             { key: 'components', group: 'pixels', label: t('metrics.components'), help: t('metricHelp.components'), value: comp.count != null ? String(comp.count) : EMPTY, computed: comp.count != null },
             { key: 'density', group: 'pixels', label: t('metrics.density'), help: t('metricHelp.density'), value: isNum(comp.densityPerMm2) ? `${comp.densityPerMm2.toFixed(1)} /mm²` : EMPTY, computed: isNum(comp.densityPerMm2) },
@@ -115,9 +129,13 @@
      * layer, channel, threshold and whether that threshold was Otsu-derived.
      * Empty string when nothing has been sampled for this object under `cfg`.
      */
-    function samplingSummary(engine, object, cfg, t) {
-        const cached = engine?.getCached?.(object, cfg || {});
-        if (!cached || (!isNum(cached.mean) && cached.components?.count == null)) return '';
+    function samplingSummary(engine, object, cfg, t, viewer) {
+        const cached = engine?.getCached?.(object, cfg || {}, viewer);
+        if (!cached || (!isNum(cached.mean) && cached.components?.count == null)) {
+            // Measured before, but under other settings, another shape or another
+            // rendering: say that, rather than "not sampled yet".
+            return engine?.cacheState?.(object, cfg || {}, viewer) === 'stale' ? t('sampledStale') : '';
+        }
         const source = t(`channelSource.${cached.source || cfg?.source || 'rendered'}`);
         const channel = t(`channels.${cached.channel || cfg?.channel || 'V'}`);
         if (!isNum(cached.threshold)) return t('sampledWithNoThreshold', { source, channel });
@@ -163,6 +181,17 @@
         };
     }
 
+    /**
+     * One line for the outcome of a batch: how many were measured and, per
+     * reason, how many were not. Empty when everything was measured.
+     */
+    function skippedSummary(t, skipped) {
+        const parts = Object.entries(skipped || {})
+            .sort((a, b) => b[1] - a[1])
+            .map(([reason, count]) => reasonText(t, reason, count));
+        return parts.join(' ');
+    }
+
     /** Columns of the batch table, in render and CSV order. */
     const TABLE_COLUMNS = ['label', 'area', 'tissueRatio', 'mean', 'percentPositive', 'components', 'density'];
 
@@ -192,7 +221,7 @@
      */
     function tableRow(engine, viewer, object, cfg, annotations, t, areaLabel) {
         const geo = engine.getGeometric(viewer, object) || {};
-        const cached = engine.getCached(object, cfg || {}) || {};
+        const cached = engine.getCached(object, cfg || {}, viewer) || {};
         const comp = cached.components || {};
         return {
             label: annotationLabel(annotations, object, t),
@@ -205,9 +234,21 @@
         };
     }
 
+    /**
+     * A cell a spreadsheet would execute. Class names come from imported files, so
+     * a label can be `=HYPERLINK(...)`; a leading apostrophe makes it text. The
+     * placeholder dash and plain negative numbers are left alone.
+     */
+    function defuseCell(v) {
+        const text = String(v ?? '');
+        if (!/^[=+\-@\t\r]/.test(text)) return text;
+        if (/^-?\d+(\.\d+)?%?$/.test(text)) return text;
+        return `'${text}`;
+    }
+
     /** RFC-4180 quoting for every cell, so labels containing `,` or `"` survive. */
     function rowsToCsv(rows, t, columns = TABLE_COLUMNS) {
-        const quote = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+        const quote = (v) => `"${defuseCell(v).replace(/"/g, '""')}"`;
         const header = columns.map((c) => quote(t(`col.${c}`))).join(',');
         const lines = (rows || []).map((r) => columns.map((c) => quote(r[c])).join(','));
         return [header, ...lines].join('\n');
@@ -226,6 +267,8 @@
         statRows,
         samplingSummary,
         reasonText,
+        skippedSummary,
+        defuseCell,
         aggregateStats,
         areaLabelsFor,
         tableRow,

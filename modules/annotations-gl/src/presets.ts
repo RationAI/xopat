@@ -501,12 +501,27 @@ export class LayerRegistry extends Emitter {
  * next to — not instead of — the user's layers. A group is one small integer
  * per annotation, so hiding, counting or dropping a whole group never needs a
  * list of ids. Runtime only: groups are not exported.
+ *
+ * A group can also be marked not persisted: its annotations are reference data
+ * owned by their source (a DICOM archive, a job service), so they are left out
+ * of every export — saving the slide must not write them back as the user's.
  */
 export class GroupRegistry {
     private readonly _byName = new Map<string, number>();
     private readonly _names: string[] = [""];
     /** Hidden flag per group index. */
     readonly hidden = new Uint8Array(65536);
+    /** 1 = annotations of the group are left out of exports. */
+    readonly transient = new Uint8Array(65536);
+
+    /** Mark a group (by index) as persisted or not. Index 0 (no group) is always persisted. */
+    setPersisted(index: number, persisted: boolean) {
+        if (index > 0) this.transient[index] = persisted ? 0 : 1;
+    }
+
+    isPersisted(index: number): boolean {
+        return !this.transient[index];
+    }
 
     /** Index of a group, created on first use. 0 for no / an invalid name. */
     indexFor(name: unknown): number {
@@ -537,5 +552,6 @@ export class GroupRegistry {
         this._byName.clear();
         this._names.length = 1;
         this.hidden.fill(0);
+        this.transient.fill(0);
     }
 }

@@ -31,7 +31,8 @@ import {
     type EadAnnotationType, type EadDocument, type EadMode,
 } from "./ead";
 import {
-    formInputs, fromJobInputs, resolveModeInputs, roiInputs, roiMode as roiModeOf, wsiInputKey,
+    authoredFormOutputs, formInputs, fromJobInputs, resolveAuthoredOutputs, resolveModeInputs,
+    roiInputs, roiMode as roiModeOf, wsiInputKey,
     type InputNode, type ModeInput,
 } from "./inputs";
 import { REGION_CLASS_SUFFIX, referenceTypeOf, type InputValues } from "./input-values";
@@ -407,6 +408,7 @@ export class JobRunner {
      */
     private async _wireFormInputs(
         jobId: string, ead: EadDocument, mode: EadMode, values: InputValues, ids: Record<string, string>,
+        bind?: (key: string, id: string) => Promise<unknown>,
     ): Promise<void> {
         const inputs = formInputs(ead, mode);
         if (!inputs.length) return;
@@ -419,7 +421,150 @@ export class JobRunner {
             if (input.source === "region") {
                 await this._ensureRegionClass(input, [id], values);
             }
-            await client.setJobInput(jobId, input.key, id);
+            await (bind ? bind(input.key, id) : client.setJobInput(jobId, input.key, id));
+        }
+    }
+
+    // ── authored jobs (report, non-containerized postprocessing) ────────────
+
+    /**
+     * Point report outputs at chosen job results — `key → output id`, or `null`
+     * to clear the key. Creates the scope's report job on first use, binding the
+     * open slide when the report declares a `wsi` input.
+     *
+     * This is the "select the most important diagnostic results" half of a
+     * report, and it runs in the background as the user toggles analyses in and
+     * out — the spec has the report "updated continuously" until the
+     * examination closes. Typed report values go through {@link submitAuthored}.
+     */
+    /**
+     * The job as the workbench holds it now. A report is rewritten in place, and
+     * the caller's copy (a poll, or our own last answer) can miss a binding made
+     * since: computing "what is bound" from it then PUTs over a key that already
+     * has a value, which the workbench refuses ("Key already has a value in
+     * Job's outputs"). One GET before the writes closes that.
+     */
+    private async _fresh(job: Job | undefined): Promise<Job | undefined> {
+        if (!job?.id) return job;
+        const client = this._require("client");
+        try {
+            return (await client.getJob?.(String(job.id))) ?? job;
+        } catch {
+            return job;
+        }
+    }
+
+    async setReportOutputs(changes: Record<string, string | null>, existing?: Job): Promise<Job> {
+        const client = this._require("client");
+        const ead = this._require("ead");
+        let job = await this._fresh(existing);
+        if (!job) {
+            job = await client.createJob(jobModeOf("report"), false);
+            const wsiKey = wsiInputKey(ead, "report");
+            const slideId = this._deps.getSlideId();
+            if (wsiKey && slideId) {
+                try {
+                    await client.setJobInput(job.id, wsiKey, slideId);
+                } catch (e) {
+                    await this._discardFailed(job.id);
+                    throw e;
+                }
+            }
+        }
+        const now: Record<string, string> = { ...(job.outputs ?? {}) } as any;
+        let latest: Job = job;
+        for (const [key, id] of Object.entries(changes)) {
+            if ((now[key] ?? null) === id) continue;
+            if (now[key]) latest = await client.deleteJobOutput(job.id, key) ?? latest;
+            if (id) latest = await client.setJobOutput(job.id, key, id) ?? latest;
+        }
+        this.startPolling();
+        return latest;
+    }
+
+    /**
+     * Write a job whose OUTPUTS this viewer authors, instead of running a container.
+     *
+     * The workbench choreography for a non-containerized job: POST /jobs with
+     * `containerized: false` → PUT its inputs → store each output value → PUT
+     * /jobs/{id}/outputs/{key}. `/run` is refused for such a job (400 "Only
+     * containerized jobs can be run"), so it is never called.
+     *
+     * - **report**: one job per scope, kept in ASSEMBLY and REWRITTEN on every
+     *   save — pass it as `existing`. The workbench finalizes it itself when the
+     *   examination closes (`/finalize` answers 412 for a report).
+     * - **postprocessing** (`containerized: false`): a fresh job each time,
+     *   finalized once its outputs are bound.
+     *
+     * Values are the validated form values for inputs AND authored outputs (one
+     * io-key namespace). A new job whose wiring fails is removed again; an
+     * existing report is left as it was up to the failing write.
+     */
+    async submitAuthored(request: {
+        mode: EadMode; roiIds: string[]; roiType: EadAnnotationType; values: InputValues; existing?: Job;
+    }): Promise<Job> {
+        const client = this._require("client");
+        const ead = this._require("ead");
+        const slideId = this._deps.getSlideId();
+        if (!slideId) throw new Error("No slide is open — a job needs a WSI input.");
+        const { mode, values } = request;
+        if (isContainerized(ead, mode)) throw new Error(`Mode "${mode}" is run by a container, not written here.`);
+
+        const rois = roiInputs(ead, mode);
+        const primary = rois[0];
+        if (primary && !request.roiIds[0]) {
+            throw new Error("Select a region of interest first.");
+        }
+
+        const existing = await this._fresh(request.existing);
+        const job = existing ?? await client.createJob(jobModeOf(mode), false);
+        // What is bound right now: re-binding the same id is skipped, a changed
+        // one is removed first (the routes set, they do not overwrite blindly).
+        const inputsNow: Record<string, string> = { ...(existing?.inputs ?? {}) } as any;
+        const outputsNow: Record<string, string> = { ...(existing?.outputs ?? {}) } as any;
+        const bindInput = async (key: string, id: string) => {
+            if (inputsNow[key] === id) return;
+            if (inputsNow[key]) await client.deleteJobInput(job.id, key);
+            await client.setJobInput(job.id, key, id);
+            inputsNow[key] = id;
+        };
+
+        try {
+            const ids: Record<string, string> = {};
+            const wsiKey = wsiInputKey(ead, mode);
+            if (wsiKey) {
+                ids[wsiKey] = slideId;
+                await bindInput(wsiKey, slideId);
+            }
+            if (primary) {
+                const roiId = String(request.roiIds[0]);
+                ids[primary.key] = roiId;
+                await this._ensureRegionClass(primary, [roiId], values);
+                await bindInput(primary.key, roiId);
+            }
+            await this._wireFormInputs(job.id, ead, mode, values, ids, bindInput);
+            await this._wireFromJobInputs(job.id, ead, mode, bindInput);
+
+            const typeOf = new Map([...resolveModeInputs(ead, mode), ...resolveAuthoredOutputs(ead, mode)]
+                .map(i => [i.key, i.node?.type ?? i.type]));
+            let latest: Job = job;
+            for (const output of authoredFormOutputs(ead, mode)) {
+                if (!output.node) continue;
+                const id = await this._storeValue(output.node, values[output.key], output.key, ids, typeOf);
+                ids[output.key] = id;
+                if (output.source === "region") await this._ensureRegionClass(output, [id], values);
+                if (outputsNow[output.key] === id) continue;
+                if (outputsNow[output.key]) await client.deleteJobOutput(job.id, output.key);
+                latest = await client.setJobOutput(job.id, output.key, id) ?? latest;
+                outputsNow[output.key] = id;
+            }
+
+            if (mode !== "report") latest = await client.finalizeJob(job.id) ?? latest;
+            this.startPolling();
+            return latest;
+        } catch (e) {
+            if (!existing) await this._discardFailed(job.id);
+            throw e;
         }
     }
 
@@ -1151,7 +1296,10 @@ export class JobRunner {
      * at the backend's input validation with a message about a key the user never
      * heard of.
      */
-    private async _wireFromJobInputs(jobId: string, ead: EadDocument, mode: EadMode): Promise<void> {
+    private async _wireFromJobInputs(
+        jobId: string, ead: EadDocument, mode: EadMode,
+        bind?: (key: string, id: string) => Promise<unknown>,
+    ): Promise<void> {
         const needed = fromJobInputs(ead, mode);
         if (!needed.length) return;
 
@@ -1166,7 +1314,7 @@ export class JobRunner {
                 throw new Error(
                     `Analysis ${String(source.id).slice(0, 8)} produced no "${input.key}" to build on.`);
             }
-            await client.setJobInput(jobId, input.key, String(id));
+            await (bind ? bind(input.key, String(id)) : client.setJobInput(jobId, input.key, String(id)));
         }
     }
 

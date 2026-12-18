@@ -68,7 +68,6 @@
     "blocked": {
       "noApp": "Popis aplikace ještě nebyl načten.",
       "platformRun": "Předzpracující analýzy spouští platforma při otevření vyšetření — jejich výsledky se zobrazují zde, ale není co spouštět.",
-      "nonContainerized": "Tato aplikace provádí tento krok ve vlastním rozhraní, proto jej z tohoto prohlížeče nelze spustit.",
       "wsiCollection": "Tato aplikace analyzuje v jednom běhu více sklíček, což tento prohlížeč neumí.",
       "nestedRoiCollection": "Tato aplikace seskupuje své oblasti zájmu do vnořených kolekcí, které tento prohlížeč nedokáže sestavit.",
       "inputType": "Tato aplikace potřebuje vstup typu „{{type}}“ ({{key}}), který tento prohlížeč nedokáže dodat.",
@@ -84,12 +83,16 @@
       "itemReference": "Tato aplikace páruje položky jednoho seznamu s položkami jiného ({{key}}), což tento prohlížeč neumí sestavit.",
       "reference": "Tato aplikace deklaruje vstup ({{key}}), který odkazuje na něco, co pro něj tento prohlížeč nedokáže dodat.",
       "cyclicReference": "Vstupy této aplikace na sebe odkazují v kruhu.",
-      "unknownClasses": "Tato aplikace omezuje oblast {{key}} na třídy, které nedeklaruje."
+      "unknownClasses": "Tato aplikace omezuje oblast {{key}} na třídy, které nedeklaruje.",
+      "outputRegionList": "Tato aplikace očekává jako výsledek {{key}} seznam oblastí, který tento prohlížeč zatím neumí sestavit.",
+      "outputType": "Tato aplikace očekává výsledek typu „{{type}}“ ({{key}}), který tento prohlížeč neumí zapsat.",
+      "authoredBatch": "Tato aplikace sbírá pro krok, který nespouští v kontejneru, více oblastí, což tento prohlížeč neumí sestavit."
     },
     "mode": {
       "standalone": "samostatná",
       "preprocessing": "předzpracování",
-      "postprocessing": "následné zpracování"
+      "postprocessing": "následné zpracování",
+      "report": "zpráva"
     },
     "status": {
       "NONE": "nespuštěno",
@@ -123,5 +126,8 @@
       "regionClass": "Vyberte třídu oblasti.",
       "unsupported": "Tento vstup zde nelze vyplnit."
     }
+  },
+  "report": {
+    "nothingToInclude": "Tato analýza nevytvořila nic, co zpráva shromažďuje."
   }
 }

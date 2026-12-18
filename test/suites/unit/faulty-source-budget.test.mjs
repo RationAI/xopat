@@ -7,8 +7,8 @@
  *
  * It is exactly wrong for a small source. A single-level, single-tile overlay —
  * a prediction grid stored as one pixel per square, a thumbnail-only mask — can
- * only ever produce ONE failure, and `tileRetryMax` defaults to 0, so it could
- * never reach five. The consequence was silence: a 404 on the only tile of an
+ * only ever produce ONE counted failure (only a tile's final attempt counts,
+ * after OSD's `tileRetryMax` retries), so it could never reach five. The consequence was silence: a 404 on the only tile of an
  * overlay left the layer blank with nothing in the UI to say so, which is worse
  * than the missing data.
  *

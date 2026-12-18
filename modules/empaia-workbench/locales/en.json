@@ -70,7 +70,6 @@
         "blocked": {
             "noApp": "The app description has not been read yet.",
             "platformRun": "Preprocessing analyses are started by the platform when the examination opens — their results are shown here, but there is nothing to start.",
-            "nonContainerized": "This app performs this step inside its own interface, so it cannot be started from this viewer.",
             "wsiCollection": "This app analyses several slides in one run, which this viewer cannot do.",
             "nestedRoiCollection": "This app groups its regions of interest into nested collections, which this viewer cannot build.",
             "inputType": "This app needs a \"{{type}}\" input ({{key}}) that this viewer cannot supply.",
@@ -86,12 +85,16 @@
             "itemReference": "This app pairs the items of one list with the items of another ({{key}}), which this viewer cannot build.",
             "reference": "This app declares an input ({{key}}) that refers to something this viewer cannot provide for it.",
             "cyclicReference": "This app's inputs refer to each other in a circle.",
-            "unknownClasses": "This app restricts the region {{key}} to classes it does not declare."
+            "unknownClasses": "This app restricts the region {{key}} to classes it does not declare.",
+            "outputRegionList": "This app expects a list of regions as the result {{key}}, which this viewer cannot collect yet.",
+            "outputType": "This app expects a \"{{type}}\" result ({{key}}) that this viewer cannot write.",
+            "authoredBatch": "This app collects several regions for a step it does not run in a container, which this viewer cannot assemble."
         },
         "mode": {
             "standalone": "standalone",
             "preprocessing": "preprocessing",
-            "postprocessing": "postprocessing"
+            "postprocessing": "postprocessing",
+            "report": "report"
         },
         "status": {
             "NONE": "not started",
@@ -125,5 +128,8 @@
             "regionClass": "Choose the class of the region.",
             "unsupported": "This input cannot be filled here."
         }
+    },
+    "report": {
+        "nothingToInclude": "This analysis produced nothing the report collects."
     }
 }

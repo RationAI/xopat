@@ -422,6 +422,44 @@ async function validateUpstreamUrl(urlStr, opts = {}) {
 }
 
 /**
+ * The SYNCHRONOUS half of the destination check: scheme, loopback/mDNS names and
+ * literal IPs. For transports that validate at connect time through
+ * {@link createValidatingLookup} — which Node only calls for host NAMES, so a
+ * literal address must be judged here or it is never judged at all. `ws`/`wss`
+ * are accepted alongside `http`/`https` (the WebSocket clients are the caller).
+ *
+ * @param {string} urlStr
+ * @param {{ allowHosts?: string[] }} [opts]
+ * @returns {URL}
+ * @throws {SsrfBlockedError}
+ */
+function assertUpstreamLiteralAllowed(urlStr, opts = {}) {
+    let url;
+    try { url = new URL(urlStr); } catch {
+        throw new SsrfBlockedError("SSRF guard: not a valid URL.");
+    }
+    if (!["http:", "https:", "ws:", "wss:"].includes(url.protocol)) {
+        throw new SsrfBlockedError(`SSRF guard: scheme '${url.protocol}' not allowed.`);
+    }
+    const host = url.hostname.toLowerCase();
+    if (!host) throw new SsrfBlockedError("SSRF guard: missing hostname.");
+    const hostAllowed = isAllowlistedHost(host);
+    if (!hostAllowed && (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local"))) {
+        throw new SsrfBlockedError(`SSRF guard: hostname '${host}' is loopback / mDNS.`);
+    }
+    if (Array.isArray(opts.allowHosts) && opts.allowHosts.length > 0
+        && !opts.allowHosts.map(h => String(h).toLowerCase()).includes(host)) {
+        throw new SsrfBlockedError(`SSRF guard: hostname '${host}' not in allowlist.`);
+    }
+    const literal = host.startsWith("[") && host.endsWith("]") ? host.slice(1, -1) : host;
+    if (net.isIP(literal) && (isPrivateIpv4(literal) || isPrivateIpv6(literal))
+        && !hostAllowed && !isAllowlistedIp(literal)) {
+        throw new SsrfBlockedError(`SSRF guard: host IP '${literal}' is in a private/reserved range.`);
+    }
+    return url;
+}
+
+/**
  * @see validateUpstreamUrl — positive verdicts only, short TTL.
  *
  * `has()` reads without refreshing the TTL, so an entry expires 45 s after the
@@ -565,8 +603,10 @@ function createValidatingLookup(opts = {}) {
  * @param {string} urlStr
  * @param {{
  *   method?: string, headers?: Record<string,string>, body?: Buffer|string|null,
- *   timeoutMs?: number, signal?: AbortSignal, allowHosts?: string[], _lookup?: Function
- * }} [init]
+ *   timeoutMs?: number, signal?: AbortSignal, allowHosts?: string[], _lookup?: Function,
+ *   maxResponseBytes?: number, stream?: boolean
+ * }} [init] `stream: true` resolves with `{status, ok, headers, body}` where `body`
+ *   is the unread Node Readable, instead of the materialized accessors.
  * @returns {Promise<{ status: number, ok: boolean, headers: object,
  *   arrayBuffer(): Promise<Buffer>, text(): Promise<string>, json(): Promise<any> }>}
  * @throws {SsrfBlockedError} on a blocked destination or a 3xx redirect.
@@ -576,6 +616,7 @@ async function safeRequest(urlStr, init = {}) {
         allowHosts, _lookup, method = "GET", headers = {}, body = null,
         timeoutMs = DEFAULT_SSRF_TIMEOUT_MS, signal,
         maxResponseBytes = DEFAULT_SSRF_MAX_RESPONSE_BYTES,
+        stream = false,
     } = init;
     const url = await validateUpstreamUrl(urlStr, { allowHosts, lookup: _lookup });
     const isHttps = url.protocol === "https:";
@@ -618,6 +659,14 @@ async function safeRequest(urlStr, init = {}) {
                         " (redirects are disabled on this code path).",
                         { publicMessage: `upstream returned an unfollowed redirect (${status})` }
                     ));
+                    return;
+                }
+                // `stream: true` hands the body back UNREAD (a Node Readable) for
+                // callers that consume it incrementally — NDJSON, SSE. The caller
+                // then owns the lifetime: destroy `body` (or abort `signal`) to
+                // release the socket. No byte ceiling applies, by construction.
+                if (stream) {
+                    resolve({ status, ok: status >= 200 && status < 300, headers: res.headers, body: res });
                     return;
                 }
                 // `safeRequest` materializes the whole response, so it needs a
@@ -672,6 +721,7 @@ module.exports = {
     UpstreamRequestError,
     classifyUpstreamError,
     validateUpstreamUrl,
+    assertUpstreamLiteralAllowed,
     safeFetch,
     safeRequest,
     createValidatingLookup,

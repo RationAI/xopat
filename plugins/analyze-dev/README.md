@@ -26,7 +26,7 @@ Files
   one layer and one coloured preset per annotation output (`job-<jobId>-<outputKey>`), so the outputs
   of one job can be told apart. The annotations can be edited and are
   saved with the session, but are never synced back to EMPAIA.
-- `jobHistory.mjs`: `JobHistory` (storage in the `jobHistory` plugin option) and the modal UI
+- `jobHistory.mjs`: `JobHistory` (storage in the plugin's deployment-scoped cache, validated on read) and the modal UI
   (`JobHistoryPanel`, `JobHistoryCard`): search by job name, filter by app, inline results panel.
   Each card is one row: status dot, name (the app name when no name was given), time, and icon
   actions (show/hide, rerun, results, delete; delete needs a second click within 3 s).
@@ -70,7 +70,9 @@ Job flow
 
 Options
 -------
-- `jobHistory`: stored history (JSON, newest first, max 50 entries).
+- Job history is **not** an option: options travel in session exports and shared links, and the
+  history holds case ids, job ids and ROI bounds. It lives in `this.cache.deploymentScoped()`
+  under `jobHistory` (newest first, max 50 entries); history cached by an earlier version is carried over once, and a `jobHistory` value arriving in a session is ignored.
 - `skipDrawROIModal`: set by "Don't show again" in the ROI hint modal.
 - `caseId`: fallback case when the slide's case cannot be found.
 - `hiddenApps`: app ids not shown in **Apps** or **Recent Apps**, e.g. developer apps such as the generic QScript launcher.

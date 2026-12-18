@@ -18,7 +18,7 @@
     }
   },
   "modules": {
-    "annotations": { "enabled": true },
+    "annotations-gl": { "enabled": true },
     "empaia-workbench": {
       "enabled": true,
       "permaLoad": true,
@@ -28,7 +28,8 @@
     }
   },
   "plugins": {
-    "gui_annotations": { "enabled": true, "permaLoad": true },
+    "gui_annotations_gl": { "enabled": true, "permaLoad": true },
+    "gui_annotations": { "enabled": false },
     "empaia-app-ui": { "enabled": true, "permaLoad": true }
   }
 }

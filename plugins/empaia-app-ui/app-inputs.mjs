@@ -133,7 +133,7 @@ export class AppInputs {
     /** Draw one region for a `region` input; the user's tool comes back afterwards. */
     drawRegion(input) {
         this.cancelDrawing();
-        // The panel is a fullscreen menu over the slide; drawing needs the slide.
+        // Drawing needs the slide: close anything fullscreen over it.
         globalThis.UI?.Services?.FullscreenMenus?.close?.();
         this.state.drawingFor.val = input.key;
         this._drawAbort = new AbortController();

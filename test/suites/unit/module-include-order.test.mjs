@@ -23,7 +23,8 @@ import { test, expect } from "@xopat/test-harness";
 import { readFileSync, existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
-import { parse } from "comment-json";
+import jsonc from "../../../server/utils/node/jsonc.js";
+const { parse } = jsonc;
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const MODULE_DIR = path.join(REPO, "modules", "annotations");

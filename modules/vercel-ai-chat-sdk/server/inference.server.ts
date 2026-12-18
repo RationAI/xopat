@@ -1,4 +1,4 @@
-import { generateText } from 'ai';
+import { generateText, Output, NoObjectGeneratedError } from 'ai';
 import { ChatServerRegistry, resolveUserScope, normalizeContexts, isProviderAccessError, CHAT_ERR_UNKNOWN_PROVIDER, assertLanguageModelCompatible, type ResolvedTranscriptionModel } from './chatRegistry.server';
 import type { TranscriptionModelV4 } from '@ai-sdk/provider';
 import { createTimeoutLinkedSignal, errorText } from './abort-utils';
@@ -8,7 +8,10 @@ import { compareProviderCandidates, isOperatorRecord } from '../shared/providerR
 // type's `fixedConfig`; before that plumbing existed the key documented here reached
 // nothing, and every deployment silently ran without a prompt.
 import { promptCapFor } from '../shared/transcriptionPrompt';
-import { chatLog } from './tuning';
+import {
+    chatLog, getInferenceBudget, getInferencePolicy, normalizeReasoningEffort, normalizeServiceTier,
+    type InferenceBudgetKind, type ReasoningEffort, type ServiceTier,
+} from './tuning';
 import { logVisionCall } from './vision-log';
 
 /**
@@ -89,17 +92,36 @@ const VISION_MAX_RETRIES = 1;
 
 const TRANSCRIBE_TIMEOUT_MS = Math.max(15_000, readPositiveEnvInt('XOPAT_STT_TRANSCRIBE_TIMEOUT_MS', 120_000));
 
+/**
+ * RPC runtime limits whose admission budget comes from operator config
+ * (`inference.<kind>.{maxConcurrency,queueLimit}`, default 4 / 16).
+ *
+ * Getters, because the core runtime reads `policy.<method>.runtime` per request
+ * (inside the request's deployment) while this module is loaded before its config
+ * is consulted. The runtime copies the policy once per request and uses that copy
+ * for both acquire and release, so they always agree. The budget is
+ * deployment-wide and the runtime divides it by the worker count — do not
+ * pre-divide it here.
+ */
+function budgetedRuntime(kind: InferenceBudgetKind, fixed: { timeoutMs: number; maxBodyBytes: number }) {
+    return {
+        ...fixed,
+        get maxConcurrency() { return getInferenceBudget(kind).maxConcurrency; },
+        get queueLimit() { return getInferenceBudget(kind).queueLimit; },
+    };
+}
+
 export const policy = {
     runVisionInference: {
         // Requires a logged-in session like the other model-invoking RPCs, but
         // never reads or mutates chat sessions.
         auth: { public: false, requireSession: true },
-        runtime: { timeoutMs: VISION_TIMEOUT_MS, maxBodyBytes: 12 * 1024 * 1024, maxConcurrency: 4, queueLimit: 16 },
+        runtime: budgetedRuntime('vision', { timeoutMs: VISION_TIMEOUT_MS, maxBodyBytes: 12 * 1024 * 1024 }),
     },
     runTranscription: {
         auth: { public: false, requireSession: true },
         // Audio blobs are small; 25 MB covers a long utterance at webm/opus rates.
-        runtime: { timeoutMs: TRANSCRIBE_TIMEOUT_MS, maxBodyBytes: 25 * 1024 * 1024, maxConcurrency: 4, queueLimit: 16 },
+        runtime: budgetedRuntime('transcription', { timeoutMs: TRANSCRIBE_TIMEOUT_MS, maxBodyBytes: 25 * 1024 * 1024 }),
     },
     listTranscriptionProviders: {
         auth: { public: false, requireSession: true },
@@ -154,6 +176,19 @@ export interface RunVisionInferenceInput {
      * the call. It narrows the failure rate; it does not replace the parser.
      */
     jsonMode?: boolean | null;
+    /**
+     * Reasoning effort for this call (`none` … `xhigh`). Honoured only when the
+     * operator lists it in `inference.allowedReasoningEfforts`; otherwise the
+     * operator's `inference.defaultReasoningEffort` (if any) applies and the request
+     * is not failed. Extraction rarely needs a reasoning model's full budget.
+     */
+    reasoningEffort?: string | null;
+    /**
+     * OpenAI service tier (`auto` | `flex` | `priority` | `default`). Honoured only
+     * when listed in `inference.allowedServiceTiers` and the provider is the OpenAI
+     * adapter; ignored otherwise.
+     */
+    serviceTier?: string | null;
 }
 
 /** What a vision/text inference returns, beside the text: why it stopped, what it cost, how many tries. */
@@ -166,6 +201,10 @@ export interface RunVisionInferenceResult {
     reasoningChars: number;
     /** Calls made to the provider for this request (1 = no self-heal retry). */
     attempts: number;
+    /** Reasoning effort actually sent (null = provider default). */
+    reasoningEffort: string | null;
+    /** Service tier passed to the provider (null = provider default). The OpenAI provider itself still drops a tier the model does not support, with a warning. */
+    serviceTier: string | null;
 }
 
 export async function runVisionInference(ctx: any, input: RunVisionInferenceInput): Promise<RunVisionInferenceResult> {
@@ -235,6 +274,15 @@ export async function runVisionInference(ctx: any, input: RunVisionInferenceInpu
         ? Math.min(VISION_MAX_OUTPUT_TOKENS, Math.floor(requested))
         : VISION_MAX_OUTPUT_TOKENS;
 
+    const resolved = resolveCallOptions(ctx, input, runtime.type.adapter, modelId);
+    // `let`: dropped (and the call retried once) if the provider rejects the reasoning
+    // parameter — the operator default applies to every provider, and not every
+    // endpoint accepts every effort (vLLM, models without thinking).
+    let reasoningEffort = resolved.reasoningEffort;
+    const serviceTier = resolved.serviceTier;
+    let reasoningOption: { reasoning?: ReasoningEffort } = reasoningEffort ? { reasoning: reasoningEffort } : {};
+    const tierOptions = serviceTier ? { openai: { serviceTier } } : null;
+
     const signal = createTimeoutLinkedSignal(ctx?.signal, VISION_BUDGET_MS);
     // Self-heal against models whose whole context is smaller than our output cap: the provider
     // rejects with a "max_tokens too large / context length" error. Halve and retry (bounded) so a
@@ -255,15 +303,41 @@ export async function runVisionInference(ctx: any, input: RunVisionInferenceInpu
     for (let attempt = 0; ; attempt++) {
         try {
             attempts++;
-            result = await generateText({
-                model,
-                instructions,
-                messages,
-                maxOutputTokens,
-                abortSignal: signal,
-                maxRetries: VISION_MAX_RETRIES,
-                ...(wantJson ? { providerOptions: { openai: { response_format: { type: 'json_object' } } } } : {}),
-            });
+            // The last finished step, kept for the JSON-parse fallback below: the
+            // error carries text and usage but not the reasoning, which the audit
+            // record and the empty-reply self-heal both need.
+            let lastStep: any = null;
+            try {
+                result = await generateText({
+                    onStepEnd: (step: any) => { lastStep = step; },
+                    model,
+                    instructions,
+                    messages,
+                    maxOutputTokens,
+                    abortSignal: signal,
+                    maxRetries: VISION_MAX_RETRIES,
+                    ...reasoningOption,
+                    ...(tierOptions ? { providerOptions: tierOptions } : {}),
+                    // The SDK's own structured-output path: each provider maps it to
+                    // its native switch (`text.format` on the OpenAI Responses API,
+                    // `response_format` on Chat Completions and openai-compatible).
+                    // A raw `providerOptions.openai.response_format` reached none of them.
+                    ...(wantJson ? { output: Output.json() } : {}),
+                });
+            } catch (e) {
+                // `Output.json()` parses eagerly and throws on a reply that is not
+                // bare JSON (a fenced block, a truncated object). The caller has
+                // always received raw text and owns the salvage parser — keep that
+                // contract instead of losing the extraction to a stricter parse.
+                if (!wantJson || !NoObjectGeneratedError.isInstance(e)) throw e;
+                vision.debug('reply under JSON mode did not parse; returning raw text', { modelId, finishReason: e.finishReason ?? null });
+                result = {
+                    text: e.text ?? lastStep?.text ?? '',
+                    finishReason: e.finishReason ?? lastStep?.finishReason,
+                    usage: e.usage ?? lastStep?.usage,
+                    reasoningText: lastStep?.reasoningText,
+                } as any;
+            }
             const replyText = typeof result?.text === 'string' ? result.text.trim() : '';
             if (!replyText && attempt < 6) {
                 const finish = String((result as any)?.finishReason || '');
@@ -294,9 +368,16 @@ export async function runVisionInference(ctx: any, input: RunVisionInferenceInpu
                 maxOutputTokens = Math.max(256, Math.floor(maxOutputTokens / 2));
                 continue;
             }
-            if (wantJson && msg.includes('response_format')) {
-                vision.debug('provider rejected json_object response format; retrying without it', { modelId });
+            if (wantJson && (msg.includes('response_format') || msg.includes('text.format')
+                || msg.includes('json_object') || msg.includes('responseformat'))) {
+                vision.debug('provider rejected the JSON response format; retrying without it', { modelId });
                 wantJson = false;
+                continue;
+            }
+            if (reasoningEffort && (msg.includes('reasoning') || msg.includes('thinking'))) {
+                vision.warn({ modelId, reasoningEffort }, 'provider rejected the reasoning effort; retrying without it');
+                reasoningEffort = null;
+                reasoningOption = {};
                 continue;
             }
             throw e;
@@ -323,9 +404,45 @@ export async function runVisionInference(ctx: any, input: RunVisionInferenceInpu
         ctx?.requestId && typeof vision.with === 'function' ? vision.with({ requestId: ctx.requestId }) : vision,
         String(ctx?.requestId || `vc${++visionCallSeq}`),
         input,
-        { providerId: runtime.instance.id, model: modelId, text, durationMs: Date.now() - startedAt, finishReason, usage, reasoningChars: reasoning, attempts },
+        { providerId: runtime.instance.id, model: modelId, text, durationMs: Date.now() - startedAt, finishReason, usage, reasoningChars: reasoning, attempts, reasoningEffort, serviceTier },
     );
-    return { text, finishReason, usage, reasoningChars: reasoning, attempts };
+    return { text, finishReason, usage, reasoningChars: reasoning, attempts, reasoningEffort, serviceTier };
+}
+
+/**
+ * The reasoning effort and service tier this call may use: the request's value
+ * when the operator allow-lists it, else the operator default, else none (the
+ * request as it was before these existed). A refused value is logged, never
+ * thrown — a caller must not lose an extraction for asking.
+ */
+function resolveCallOptions(ctx: any, input: RunVisionInferenceInput, adapterId: string, modelId: string): {
+    reasoningEffort: ReasoningEffort | null;
+    serviceTier: ServiceTier | null;
+} {
+    const policy = getInferencePolicy(ctx);
+
+    let reasoningEffort: ReasoningEffort | null = policy.defaultReasoningEffort;
+    if (input?.reasoningEffort != null && input.reasoningEffort !== '') {
+        const asked = normalizeReasoningEffort(input.reasoningEffort);
+        if (asked && policy.allowedReasoningEfforts.includes(asked)) reasoningEffort = asked;
+        // debug, not warn: a client that always asks would otherwise add a warn record per call.
+        else vision.debug({ modelId, requested: String(input.reasoningEffort).slice(0, 64) }, 'reasoning effort not allowed by inference.allowedReasoningEfforts; ignored');
+    }
+
+    let serviceTier: ServiceTier | null = null;
+    if (input?.serviceTier != null && input.serviceTier !== '') {
+        const asked = normalizeServiceTier(input.serviceTier);
+        if (!asked || !policy.allowedServiceTiers.includes(asked)) {
+            vision.debug({ modelId, requested: String(input.serviceTier).slice(0, 64) }, 'service tier not allowed by inference.allowedServiceTiers; ignored');
+        } else if (adapterId !== 'openai') {
+            // Only `@ai-sdk/openai` declares the option; an openai-compatible
+            // endpoint would receive an unknown camelCase key.
+            vision.debug({ modelId, adapter: adapterId }, 'service tier is OpenAI-only; ignored for this adapter');
+        } else {
+            serviceTier = asked;
+        }
+    }
+    return { reasoningEffort, serviceTier };
 }
 
 /** Length of the model's reasoning text, across the AI SDK's names for it (0 when absent). */

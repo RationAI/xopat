@@ -70,6 +70,22 @@ const WORKER_SCHEMA_META_KEYS = new Set([
 ]);
 
 /**
+ * The one consent rule for script calls; the host dispatcher, the worker manifest and the
+ * documentation lookups all ask it, so they cannot drift apart.
+ *
+ * A schema entry for a method is a boolean: present means *declared on this namespace*,
+ * `true` means *individually granted*. `__self__` is the namespace grant and covers every
+ * declared method. Meta keys (`_docs`, `name`, …) and undeclared names are never callable —
+ * that also keeps a worker from reaching another namespace's action by guessing a bare name.
+ */
+export function isScriptMethodConsented(schema: unknown, method: string): boolean {
+    if (!schema || typeof schema !== "object" || WORKER_SCHEMA_META_KEYS.has(method)) return false;
+    const entry = (schema as Record<string, unknown>)[method];
+    if (entry !== true && entry !== false) return false;
+    return entry === true || (schema as Record<string, unknown>)["__self__"] === true;
+}
+
+/**
  * JSON form of a namespace's `ScriptApiMetadata.assistant`: patterns become
  * `{source, flags}` (the manifest is hashed and shipped to the server), stateful
  * `g`/`y` flags are dropped, and a sensitive namespace loses its intent patterns —
@@ -202,7 +218,7 @@ const METHOD_TOKEN_RE = /^[a-zA-Z_$][a-zA-Z0-9_$]*$/;
  * method when it is individually consented OR the namespace is blanket-allowed
  * (`__self__`). Method names are additionally identifier-validated as defense in depth.
  */
-function buildNamespaceManifestForWorker<TNamespaces extends ScriptApiNamespaces>(
+export function buildNamespaceManifestForWorker<TNamespaces extends ScriptApiNamespaces>(
     namespaces: NamespacesState<TNamespaces>
 ): import("./scripting/abstract-types").WorkerNamespaceManifest {
     const manifest: import("./scripting/abstract-types").WorkerNamespaceManifest = [];
@@ -222,12 +238,10 @@ function buildNamespaceManifestForWorker<TNamespaces extends ScriptApiNamespaces
         }
 
         const runtimeMethods = methods as Record<string, unknown>;
-        const isNamespaceAllowed = !!runtimeMethods["__self__"];
         const allowedMethods: string[] = [];
 
         for (const method in runtimeMethods) {
-            if (WORKER_SCHEMA_META_KEYS.has(method)) continue;
-            if (!(runtimeMethods[method] || isNamespaceAllowed)) continue;
+            if (!isScriptMethodConsented(runtimeMethods, method)) continue;
             if (!METHOD_TOKEN_RE.test(method)) {
                 console.error(`[Syntax] Skipping method '${namespace}.${method}' - not a valid identifier.`);
                 continue;
@@ -887,26 +901,17 @@ async function dispatchWorkerApiCall<TNamespaces extends ScriptApiNamespaces>(
         context.terminateWorker(workerId);
     }, manager.apiTimeout);
 
-    // Cross-namespace bypass guard:
-    //  - Schema entries set by ingestApi/registerNamespace are booleans
-    //    (true = consented, false = revoked). Method names that aren't on
-    //    the namespace appear as `undefined`. Meta keys (`_docs`, `params`,
-    //    …) are objects. We require the lookup to land on a boolean → the
-    //    method is genuinely declared for *this* namespace.
-    //  - `__self__: true` is a blanket namespace consent; it grants every
-    //    real method of the namespace, but it must not bypass the existence
-    //    check (the old code let `viewer.setActiveViewer` through because
-    //    the bare action was registered globally).
+    // Consent + cross-namespace bypass guard (isScriptMethodConsented):
+    //  - A method must be declared on *this* namespace (boolean schema entry);
+    //    `__self__` grants the declared methods but never bypasses that
+    //    existence check (the old code let `viewer.setActiveViewer` through
+    //    because the bare action was registered globally).
+    //  - `__self__: false` (the chat switch turned the namespace off) refuses
+    //    every method that was not individually granted via `setConsent`.
     //  - Action lookup is fully-qualified only — no bare-name fallback —
     //    so a worker can't reach `application.setActiveViewer` from the
     //    `viewer` namespace by guessing the bare method name.
-    const methodSchema = nsConfig
-        ? (nsConfig as Record<string, unknown>)[method]
-        : undefined;
-    const isRealMethod = methodSchema === true || methodSchema === false;
-    const consented = methodSchema === true
-        || (isRealMethod && nsConfig?.["__self__"] === true);
-    if (consented) {
+    if (isScriptMethodConsented(nsConfig, method)) {
         const action = manager.viewerActions[`${namespace}:${method}`];
         if (typeof action === "function") {
             try {
@@ -2020,7 +2025,9 @@ export class ScriptingManager<
             }
 
             methodNames.forEach(name => {
-                schema[name] = true;
+                // Declared, not individually granted: the namespace grant (`__self__`)
+                // decides, so switching the namespace off revokes this method too.
+                schema[name] = false;
 
                 const boundFn = Object.assign(
                     (context: ScriptingContext<TNamespaces>, ...params: unknown[]) => {
@@ -2070,7 +2077,7 @@ export class ScriptingManager<
             // `application`, which offers a richer cross-namespace variant).
             const discoveryName = this._discoveryMethodName;
             if (!(discoveryName in schema)) {
-                (schema as any)[discoveryName] = true;
+                (schema as any)[discoveryName] = false;
                 this._attachNamespaceDiscovery(ns);
                 (methodsDocs as any)[discoveryName] = "Returns this namespace's full method signatures and TypeScript declarations. Optional: methods can be called directly; use this to browse the namespace's API when deciding what to do.";
                 (paramsDocs as any)[discoveryName] = [];
@@ -2772,7 +2779,7 @@ export class ScriptingManager<
 
         const discoveryName = this._discoveryMethodName;
         if (!(discoveryName in this.namespaces[namespace])) {
-            (this.namespaces[namespace] as any)[discoveryName] = true;
+            (this.namespaces[namespace] as any)[discoveryName] = false;
             this._attachNamespaceDiscovery(namespace);
         }
 
@@ -2861,13 +2868,11 @@ export class ScriptingManager<
 
             const methods: AllowedScriptApiManifest["namespaces"][number]["methods"] = [];
 
-            for (const [methodName, enabled] of Object.entries(schema)) {
-                // Schema meta keys (name, description, sensitive, doc maps, …) are
-                // not methods — without this they leak into the manifest as fake
+            for (const methodName of Object.keys(schema)) {
+                // Also skips schema meta keys (name, description, sensitive, doc
+                // maps, …) — without that they leak into the manifest as fake
                 // method entries for ingested namespaces.
-                if (WORKER_SCHEMA_META_KEYS.has(methodName)) continue;
-
-                if (!schema.__self__ && !enabled) continue;
+                if (!isScriptMethodConsented(schema, methodName)) continue;
 
                 methods.push(this._buildMethodManifestEntry(schema, methodName));
             }
@@ -2911,19 +2916,10 @@ export class ScriptingManager<
 
             const schema = this.namespaces[namespace];
             const methodSchema = schema ? (schema as Record<string, unknown>)[method] : undefined;
-            // Mirrors the dispatchWorkerApiCall consent guard: a real method is a
-            // boolean schema entry; it is callable when individually consented or
-            // blanket-allowed via the namespace's `__self__`.
+            // The same rule dispatchWorkerApiCall enforces, so docs never leak past
+            // consent and a callable method never reports found:false.
             const isRealMethod = methodSchema === true || methodSchema === false;
-            const consented = !WORKER_SCHEMA_META_KEYS.has(method) && isRealMethod
-                && (methodSchema === true || schema?.__self__ === true);
-
-            // `consented` already encodes "individually granted OR blanket __self__"
-            // (and is false for unknown namespaces/methods), matching
-            // dispatchWorkerApiCall + getAllowedApiManifest. Do NOT additionally
-            // require blanket __self__ here or individually-consented methods that
-            // genuinely work would report found:false with no docs.
-            if (!consented) {
+            if (!isScriptMethodConsented(schema, method)) {
                 // "Does not exist" and "exists, not granted to you" call for opposite
                 // reactions — abandon the call, versus ask the user to enable it — and
                 // reporting both the same way told a caller that a method it was about
@@ -2969,8 +2965,7 @@ export class ScriptingManager<
         const found: Array<{ namespace: string; tsSignature?: string; description?: string }> = [];
         for (const [namespace, schema] of Object.entries(this.namespaces || {})) {
             if (namespace === exclude || !schema) continue;
-            const entry = (schema as Record<string, unknown>)[method];
-            if (entry !== true && !(entry === false && (schema as any).__self__ === true)) continue;
+            if (!isScriptMethodConsented(schema, method)) continue;
             found.push({
                 namespace,
                 tsSignature: (schema as any).tsSignature?.[method],
@@ -3146,12 +3141,24 @@ export class ScriptingManager<
         }
     }
 
+    /**
+     * Grant or revoke a whole namespace. Revoking also withdraws every method granted on
+     * its own through `setConsent`, so a namespace switched off refuses all of its calls.
+     */
     grantNamespaceConsent(namespace: string, value: boolean): void {
         if (!this.namespaces[namespace]) this.namespaces[namespace] = { __self__: false };
-        if (this.namespaces[namespace]["__self__"] !== value) {
-            this.namespaces[namespace]["__self__"] = value;
-            this._manifestGeneration++;
+        const schema = this.namespaces[namespace] as Record<string, unknown>;
+        let changed = schema["__self__"] !== value;
+        schema["__self__"] = value;
+        if (!value) {
+            for (const method of Object.keys(schema)) {
+                if (schema[method] === true && !WORKER_SCHEMA_META_KEYS.has(method)) {
+                    schema[method] = false;
+                    changed = true;
+                }
+            }
         }
+        if (changed) this._manifestGeneration++;
     }
 
     /**

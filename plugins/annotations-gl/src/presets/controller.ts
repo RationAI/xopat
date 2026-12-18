@@ -72,8 +72,18 @@ export class PresetController {
         return this.gl.editingEnabled && this.gl.interactionEnabled && this.gl.visible;
     }
 
+    /**
+     * Classes in picker order: the preferred ones first, the rest after them,
+     * each part keeping the engine's order. Class slots follow this order.
+     */
+    ordered(): Preset[] {
+        const all = this.all();
+        if (!this._preferred.size) return all;
+        return [...all.filter(p => this._preferred.has(p.presetID)), ...all.filter(p => !this._preferred.has(p.presetID))];
+    }
+
     rows(): PresetRow[] {
-        return this.all().map((p, i) => ({
+        return this.ordered().map((p, i) => ({
             id: p.presetID,
             name: this.nameOf(p),
             color: p.color,
@@ -104,7 +114,7 @@ export class PresetController {
     ensureBound(button: Button = "primary"): string | null {
         const bound = this.boundId(button);
         if (bound) return bound;
-        const first = this.all()[0] ?? (this.host.presetModify ? this.create() : undefined);
+        const first = this.ordered()[0] ?? (this.host.presetModify ? this.create() : undefined);
         if (!first) return null;
         this.gl.setActivePreset(first.presetID, button);
         return first.presetID;
@@ -112,7 +122,7 @@ export class PresetController {
 
     // ------------------------------------------------------------ preferred classes
 
-    /** Classes an integration wants offered first; the others are dimmed in pickers. Empty = no preference. */
+    /** Classes an integration wants offered first; the others are listed after them, dimmed. Empty = no preference. */
     setPreferred(ids: Iterable<string>) {
         this._preferred.clear();
         for (const id of ids) this._preferred.add(id);

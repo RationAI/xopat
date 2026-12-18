@@ -153,7 +153,11 @@ OpenSeadragon.Tools = class {
 
         if (key) {
             const cached = cache.get(key);
-            if (cached) return cached;
+            // A source its owner has since released (`ready` back to false — the
+            // webtiff cache closes idle slides) would serve only failing tiles;
+            // resolve it again instead. Its owner hands back a fresh one.
+            if (cached && cached.__xopatSource?.ready !== false) return cached;
+            if (cached) cache.delete(key);
 
             // Reuse the already-open item's source instead of re-fetching. Matched
             // on the pipeline's load key (protocol-free by design — it is the same
@@ -163,6 +167,7 @@ OpenSeadragon.Tools = class {
                 const item = viewer.world.getItemAt(i);
                 if (item?.__xopatLoadKey === loadKey && item.source) {
                     const resolved = Promise.resolve(item.source);
+                    (resolved as any).__xopatSource = item.source;
                     cache.set(key, resolved);
                     return resolved;
                 }
@@ -192,6 +197,9 @@ OpenSeadragon.Tools = class {
             ).then(result => result.source)
         ).then(source => {
             if (client && source && !source.__xopatHttpClient) source.__xopatHttpClient = client;
+            // Remembered on the promise so a later hit can tell a released source
+            // from a live one without awaiting.
+            (promise as any).__xopatSource = source;
             return source;
         });
 

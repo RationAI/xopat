@@ -383,3 +383,112 @@ test("the reported channel is the channel that was measured", { tag: ["@syntheti
     expect(measured.r.mean, "R channel mean").toBeCloseTo((LIGHT_R + DARK_R) / 2, 0);
     expect(measured.g.mean, "G channel mean").toBeCloseTo(((200 - TINT) + (120 - TINT)) / 2, 0);
 });
+
+// ─── pixels that are not slide ────────────────────────────────────────────────
+
+/** Measure one annotation on R with a kept debug frame; returns outcome + inspector facts. */
+function measureR(xopat, incrementId, extra = {}) {
+    return xopat.page.evaluate(async ({ id, extra }) => {
+        const module = window.OSDAnnotations.instance();
+        const fabric = module.getFabric(window.VIEWER);
+        const object = fabric.canvas.getObjects().find((o) => o.incrementId === id);
+        const engine = window.xmodules["annotation-measurements"].instance().getEngine();
+        const cfg = { source: "rendered", channel: "R", threshold: 150, keepDebug: true, ...extra };
+        const outcome = await engine.computeForObject(window.VIEWER, object, cfg);
+        return {
+            reason: outcome.reason,
+            stats: outcome.stats && { mean: outcome.stats.mean, coverage: outcome.stats.coverage,
+                percentPositive: outcome.stats.percentPositive, pixelCount: outcome.stats.pixelCount },
+            facts: window.AnnotationMeasurements.debug.last(),
+            views: window.AnnotationMeasurements.ui.inspector.views(window.AnnotationMeasurements.debug.frame()),
+        };
+    }, { id: incrementId, extra });
+}
+
+test("a region hanging over the slide edge is measured on its slide half only", { tag: ["@synthetic", "@integration"] }, async ({ xopat }) => {
+    // 128 px wide, 64 of them left of x = 0. The inside half lies in tile (0, 1):
+    // tint = ((0*53 + 1*97) % 64) - 32 = 1, so R is 201 on light cells and 121 on
+    // dark ones, four of each → mean 161. Measured against an opaque backdrop the
+    // outside half reads as white data: mean ≈ 208 and 75 % "positive".
+    await boot(xopat);
+    const [roi] = await drawRects(xopat, [{ left: -64, top: TILE + CELL, width: 128, height: 128 }]);
+    const m = await measureR(xopat, roi.incrementId);
+
+    expect(m.reason, "half a region is still a measurement").toBe(null);
+    expect(m.stats.coverage).toBeGreaterThan(0.45);
+    expect(m.stats.coverage).toBeLessThan(0.55);
+    expect(m.stats.mean).toBeGreaterThan(157);
+    expect(m.stats.mean).toBeLessThan(165);
+    expect(m.stats.percentPositive).toBeCloseTo(0.5, 1);
+    // The inspector agrees with the result it explains.
+    expect(m.facts.coverage).toBeCloseTo(m.stats.coverage, 9);
+    expect(m.facts.coveredPixels).toBe(m.stats.pixelCount);
+    expect(m.views).toContain("counted");
+});
+
+test("a region off the slide is refused, and the render is kept to look at", { tag: ["@synthetic", "@integration"] }, async ({ xopat }) => {
+    await boot(xopat);
+    const [roi] = await drawRects(xopat, [{ left: -600, top: TILE, width: 128, height: 128 }]);
+    const m = await measureR(xopat, roi.incrementId);
+
+    expect(m.reason).toBe("no-coverage");
+    expect(m.stats).toBe(null);
+    expect(m.facts.coveredPixels).toBe(0);
+    expect(m.views).toEqual(["sampled"]);
+});
+
+// ─── what a cached number is still worth ──────────────────────────────────────
+
+test("a cached result does not answer for other settings or another shape", { tag: ["@synthetic", "@integration"] }, async ({ xopat }) => {
+    await boot(xopat);
+    const [roi] = await drawRects(xopat, [ROI]);
+    await measureR(xopat, roi.incrementId);
+
+    const states = await xopat.page.evaluate((id) => {
+        const module = window.OSDAnnotations.instance();
+        const fabric = module.getFabric(window.VIEWER);
+        const object = fabric.canvas.getObjects().find((o) => o.incrementId === id);
+        const engine = window.xmodules["annotation-measurements"].instance().getEngine();
+        const cfg = { source: "rendered", channel: "R", threshold: 150, targetMpp: engine.lastConfig.targetMpp };
+        const out = {
+            same: engine.cacheState(object, cfg, window.VIEWER),
+            otherThreshold: engine.cacheState(object, { ...cfg, threshold: 100 }, window.VIEWER),
+            otherChannel: engine.cacheState(object, { ...cfg, channel: "G" }, window.VIEWER),
+        };
+        object.set({ width: object.width / 2 });
+        object.setCoords();
+        out.resized = engine.cacheState(object, cfg, window.VIEWER);
+        return out;
+    }, roi.incrementId);
+
+    expect(states).toEqual({ same: "current", otherThreshold: "stale", otherChannel: "none", resized: "stale" });
+});
+
+test("the slide-only source gives the slide's own values", { tag: ["@synthetic", "@integration"] }, async ({ xopat }) => {
+    // With one plain background and no visualization, "rendered" and "background"
+    // must agree — a difference means one of the two stacks is not what it says.
+    await boot(xopat);
+    const [roi] = await drawRects(xopat, [ROI]);
+    const rendered = await measureR(xopat, roi.incrementId);
+    const raw = await measureR(xopat, roi.incrementId, { source: "background-raw" });
+
+    expect(raw.reason).toBe(null);
+    expect(raw.stats.mean).toBeCloseTo((LIGHT_R + DARK_R) / 2, 0);
+    expect(raw.stats.mean).toBeCloseTo(rendered.stats.mean, 0);
+    expect(raw.stats.coverage).toBe(1);
+});
+
+test("the measured region's own fill does not enter its mean", { tag: ["@synthetic", "@integration"] }, async ({ xopat }) => {
+    // The annotation is drawn in solid red on its own overlay. Were the overlay
+    // part of the sampled composite, R would be pulled toward 255.
+    await boot(xopat);
+    const [roi] = await drawRects(xopat, [ROI]);
+    await xopat.page.evaluate((id) => {
+        const fabric = window.OSDAnnotations.instance().getFabric(window.VIEWER);
+        const object = fabric.canvas.getObjects().find((o) => o.incrementId === id);
+        object.set({ fill: "#ff0000", opacity: 1 });
+        fabric.canvas.requestRenderAll();
+    }, roi.incrementId);
+    const m = await measureR(xopat, roi.incrementId);
+    expect(m.stats.mean).toBeCloseTo((LIGHT_R + DARK_R) / 2, 0);
+});

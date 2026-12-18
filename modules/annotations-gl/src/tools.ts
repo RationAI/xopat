@@ -168,6 +168,13 @@ export function wheelDirection(e: any): number {
 }
 
 export abstract class Tool {
+    /**
+     * The tool's registry id: the toolbar marks the active tool by it, and
+     * `annotation-drawn` reports it as `tool`. An extension may reuse a built-in
+     * tool under its own id by setting `id` on the instance its `create()`
+     * returns (`empaia-app-ui`'s quick-ROI tool does) — so a built-in tool must
+     * never decide what it does from `id`; it keeps that in its own fields.
+     */
     abstract readonly id: string;
     /** CSS cursor over the slide while the tool is active. */
     cursor = "crosshair";
@@ -784,8 +791,12 @@ export class DragShapeTool extends CreateTool {
     private _now: Pt | null = null;
     private _square = false;
 
-    constructor(host: ToolHost, readonly id: "rect" | "ellipse" | "line" | "arrow") {
+    /** Registry identity — reassignable (see `Tool.id`); the geometry follows `shape`. */
+    id: string;
+
+    constructor(host: ToolHost, readonly shape: "rect" | "ellipse" | "line" | "arrow") {
         super(host);
+        this.id = shape;
     }
 
     get busy(): boolean { return this._start !== null; }
@@ -798,12 +809,12 @@ export class DragShapeTool extends CreateTool {
         const [sx, sy] = toScreen(v, a.x, a.y);
         const [ex, ey] = toScreen(v, b.x, b.y);
         let w = ex - sx, h = ey - sy;
-        if (this._square && (this.id === "rect" || this.id === "ellipse")) {
+        if (this._square && (this.shape === "rect" || this.shape === "ellipse")) {
             const m = Math.max(Math.abs(w), Math.abs(h));
             w = Math.sign(w || 1) * m;
             h = Math.sign(h || 1) * m;
         }
-        switch (this.id) {
+        switch (this.shape) {
             case "rect": {
                 const ring = screenBoxCorners(v, sx, sy, w, h);
                 return {type: Shape.RECT, presetId: "", rings: [ring], params: rectFromCorners(ring)};

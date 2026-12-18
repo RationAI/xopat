@@ -667,7 +667,8 @@ off that description. Sources:
 | `pixelmap` | a pixel map of the scope, picked in the form | `{"type": "nominal_pixelmap", "reference": "io.my_wsi"}` |
 | `collection` | a list filled in the form (slides, parameters, classes, maps; nested ≤ 8) | `{"type": "collection", "items": {"type": "integer"}}` |
 | `from-job` | an earlier job's output | postprocessing's `my_cells` |
-| `unsupported` | nothing — the mode is blocked, with a reason | a `fhir_questionnaire` |
+| `platform` | the platform only — never an app UI | a `fhir_questionnaire` (see *FHIR* below) |
+| `unsupported` | nothing — the mode is blocked, with a reason | an io type this reader does not know |
 
 Region types are `rectangle`, `polygon`, `circle`, `point`, `line` and `arrow` —
 each drawn with the matching annotation tool.
@@ -726,16 +727,32 @@ sources this viewer can fill, or it names a blocker; never neither.
 | TA04, TA10 | one float/class per output point | runs; the value lands on the annotation (`meta`) |
 | TA05 | per-point classes | runs; classes arrive inlined and become presets |
 | TA09 | slide collection only, depth-2 region collections, element-wise float inputs | **refused**, by name, before any job is created |
-| TA11 | pre + standalone + postprocessing (`containerized: false`) | standalone runs; postprocessing is listed and refused — the app computes that step in its own UI |
+| TA11 | pre + standalone + postprocessing (`containerized: false`) | standalone runs; postprocessing is **authored** — the user records `tumor_ratio` in the form (see *Authored jobs*) |
 | TA12 | pre + postprocessing, no standalone | postprocessing runs, consuming the preprocessing job's outputs |
 | TA13 | preprocessing, pixel map out | results shown; nothing to start |
-| TA14 | `fhir_questionnaire` io | listed, refused with the io type named |
+| TA14 | preprocessing with `fhir_questionnaire` in, `fhir_questionnaire_response` out | listed read-only like any preprocessing; the FHIR io is platform-supplied |
+| `report01` (not a tutorial app) | standalone + `report` | report outputs are a form; saving rewrites the one report job |
 
 **Not supported, deliberately:** jobs whose only slide input is a list
 (`collection<wsi>` with no single `wsi` — the job would belong to no slide, and
-jobs are listed per slide), element-wise references between lists,
-non-containerized postprocessing, and `fhir_*` io. Apps declaring no slide at
-all stay refused for the same reason.
+jobs are listed per slide), element-wise references between lists, and reading
+or writing FHIR resources. Apps declaring no slide at all stay refused for the
+same reason.
+
+### FHIR
+
+EAD v3 declares two FHIR io types, `fhir_questionnaire` (with optional
+`selectors`) and `fhir_questionnaire_response`. The platform's validator allows a
+questionnaire only as a **preprocessing** input. The medical data service picks
+it by selector tagging (indication + procedure) and binds it to the job. The
+container reads it and writes the response through the App API.
+
+The **workbench scope API has no FHIR routes**, and VACI carries only scope,
+token and wbs-url. An app UI can therefore neither fill a questionnaire nor read
+a response. The reference `generic-app-ui-v3` has no FHIR UI either. So FHIR io
+gets the source `platform`. That is not a blocker in preprocessing, which is
+platform-run anyway. In any other mode it is refused, because nothing here can
+bind it.
 
 ---
 
@@ -791,9 +808,53 @@ Which earlier result? **The one whose output is currently shown**, falling back 
 the newest completed candidate. That is the App-UI flow diagram's "display
 preprocessing results → user interacts → run postprocessing" — the pathologist
 chooses by looking, so the eye in the analyses window *is* the choice, and the
-panel names what it resolved to. `containerized: false` is refused: that flag
-means the app computes the step inside its own interface and posts the result
-back as the job's outputs, and there is no such interface here.
+panel names what it resolved to. `containerized: false` makes the step
+**authored** (next section): the user records the result instead of a container
+computing it.
+
+### Authored jobs: `report` and non-containerized postprocessing
+
+Some jobs have outputs that the app UI writes, not a container. `report` mode is
+always such a job, and the platform refuses `containerized: true` on it.
+Postprocessing becomes one when the app declares `containerized: false`. The
+workbench choreography (`workbench_service` v3, `scopes/jobs.py`):
+
+```
+POST /jobs {mode, containerized: false, creator_type: "SCOPE"}
+→ PUT  /jobs/{id}/inputs/{key}   {id}          (as for any job)
+→ store each output value (primitive / class / collection / the region itself)
+→ PUT  /jobs/{id}/outputs/{key}  {id}          (400 for other modes, 412 if containerized)
+```
+
+- **No `/run`.** The workbench answers 400 ("Only containerized jobs can be
+  run").
+- **Report:** one job per scope, kept in `ASSEMBLY`. `getReportJob()` finds it,
+  and every save **rewrites** it. An unchanged binding is skipped, and a changed
+  one is `DELETE`d, then `PUT`. `/finalize` answers 412 for a report. The
+  workbench finalizes it itself when the examination closes, as `COMPLETED`.
+  Every other unfinished non-containerized job becomes `ERROR` at that point.
+- **Postprocessing:** a new job each time. It is finalized (`PUT /finalize`)
+  once its outputs are bound.
+
+**A report mostly *selects* results.** The spec defines report mode as "select
+the most important diagnostic results", and its example reports `tumor_ratio`,
+the key that standalone produces. So a report output whose io key another mode
+produces is `from-job` (`reportSelectableKeys`). Every finished analysis that
+produced such a key gets an **In report** toggle in the analyses list, and the
+toggle binds that job's output id. Toggling saves at once, through a queue so
+two quick clicks do not create two report jobs. A report key holds one value,
+so including another job replaces the previous one
+(`setJobInReport` → `JobRunner.setReportOutputs`). A report needs no slide: the
+spec example declares `"inputs": []`. Non-containerized postprocessing does the
+opposite and computes its outputs, so there every output is typed, even one
+whose key standalone also has.
+
+Outputs the report does not select are typed. They are described in the input
+vocabulary (`resolveAuthoredOutputs`, `output: true`). `getInputPlan` appends them after the inputs, so the same form,
+validation and value writer serve both. A region output is drawn in the form.
+A *list* of regions as an output has no form control and is refused
+(`ead.blocked.outputRegionList`). A staged multi-region batch in an authored
+mode is refused too (`ead.blocked.authoredBatch`).
 
 `PREPROCESSING` jobs are listed read-only — nobody presses start on them, the
 platform schedules them when the examination opens. Read-only follows the **row's**
@@ -1156,11 +1217,11 @@ others stay. Areas that are not on the canvas never count as overlapping. See
 ## Not supported
 
 - Workbench v1 / v2 (`/v1`, `/v2` scopes, EAD with top-level `inputs`/`outputs`).
-- `REPORT` job mode, and `fhir_questionnaire` / `fhir_questionnaire_response` io.
+- Reading or writing FHIR questionnaires / responses. The workbench scope API has
+  no FHIR routes (see *FHIR*); FHIR io is only ever platform-bound.
+- A list of regions as an authored (report / non-containerized) output.
 - Jobs whose only slide input is a list (TA09), element-wise references between
   lists, and region collections nested more than one deep.
-- **Non-containerized** postprocessing: `containerized: false` means the app
-  computes that step in its own interface and posts the result back.
 - Two region *collections* of the same type in one mode (the batch routes regions
   by type). Two single regions of a type are fine — the second is a form field.
 - Standalone operation: without a workbench client embedding it, the module
@@ -1168,8 +1229,11 @@ others stay. Areas that are not on the canvas never count as overlapping. See
 
 ## Annotation engine
 
-The workbench addresses the WebGL annotation engine (`singletonModule("annotations")`;
-`annotations-gl` before the engine rename) through `annotation-engine.ts`:
+The workbench addresses the WebGL annotation engine through `annotation-engine.ts`.
+The engine is `annotations-gl` today (`modules/annotations` is still the fabric
+engine); after the pending engine rename it becomes `annotations`. The lookup accepts
+both ids, but `include.json` must `requires` the one that exists — currently
+`annotations-gl`:
 
 - The EMPAIA linkage (`empaiaId`, `empaiaJobId`, `empaiaCreatorType`, `nppCreated`, …)
   is declared with `registerProps` and lives in each record's `props`. Annotations

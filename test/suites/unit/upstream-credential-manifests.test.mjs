@@ -18,7 +18,8 @@ import { readFileSync, readdirSync, existsSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
-import { parse } from "comment-json";
+import jsonc from "../../../server/utils/node/jsonc.js";
+const { parse } = jsonc;
 
 const require = createRequire(import.meta.url);
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");

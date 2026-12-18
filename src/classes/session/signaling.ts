@@ -216,6 +216,17 @@ export interface RelayAnswer {
 
 const RELAY_PATH = "/session-relay/answer";
 
+/**
+ * The relay lives at the origin root, not under the application path, so the
+ * URL is absolute; it still goes through the application's client (never the
+ * native `fetch`). A non-2xx throws, which every caller below treats as "no relay".
+ */
+function relayRequest(query: string, init: Record<string, any>): Promise<Response> {
+    const client = (globalThis as any).APPLICATION_CONTEXT?.httpClient;
+    if (!client) return Promise.reject(new Error("no HttpClient"));
+    return client.fetchRaw(`${new URL(RELAY_PATH, window.location.origin).href}${query}`, { maxRetries: 0, ...init });
+}
+
 export async function relayPostAnswer(
     sessionId: string,
     inviteId: string,
@@ -223,11 +234,10 @@ export async function relayPostAnswer(
     guestUserId: string,
 ): Promise<boolean> {
     try {
-        const r = await fetch(RELAY_PATH, {
+        const r = await relayRequest("", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ sessionId, inviteId, blob, guestUserId }),
-            credentials: "same-origin",
         });
         return r.ok;
     } catch (e) {
@@ -238,10 +248,7 @@ export async function relayPostAnswer(
 
 export async function relayPollAnswers(sessionId: string): Promise<RelayAnswer[]> {
     try {
-        const r = await fetch(`${RELAY_PATH}?sessionId=${encodeURIComponent(sessionId)}`, {
-            method: "GET",
-            credentials: "same-origin",
-        });
+        const r = await relayRequest(`?sessionId=${encodeURIComponent(sessionId)}`, { method: "GET" });
         if (!r.ok) return [];
         const j = await r.json();
         return Array.isArray(j?.answers) ? j.answers : [];
@@ -252,10 +259,7 @@ export async function relayPollAnswers(sessionId: string): Promise<RelayAnswer[]
 
 export async function relayClearSession(sessionId: string): Promise<void> {
     try {
-        await fetch(`${RELAY_PATH}?sessionId=${encodeURIComponent(sessionId)}`, {
-            method: "DELETE",
-            credentials: "same-origin",
-        });
+        await relayRequest(`?sessionId=${encodeURIComponent(sessionId)}`, { method: "DELETE" });
     } catch { /* ignore */ }
 }
 

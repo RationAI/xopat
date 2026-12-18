@@ -313,11 +313,17 @@ export function registerEmpaiaPixelmapTileSource(): void {
         }
 
         async _fetchTile(url: string, signal: AbortSignal): Promise<ArrayBuffer | undefined> {
-            const client = this.__xopatHttpClient;
-            const res = client?.fetchRaw
-                ? await client.fetchRaw(url, { signal })
-                : await fetch(url, { signal });
-            // A missing tile inside the declared bounds is normal for sparse maps.
+            const client = this.resolveHttpClient();
+            if (!client) throw new Error("Pixelmap tile request refused: no HttpClient available.");
+            let res: Response;
+            try {
+                res = await client.fetchRaw(url, { signal });
+            } catch (e: any) {
+                // `fetchRaw` throws on a non-2xx. A missing tile inside the
+                // declared bounds is normal for sparse maps.
+                if (e?.statusCode === 404) return undefined;
+                throw e;
+            }
             if (res.status === 404 || res.status === 204) return undefined;
             if (!res.ok) throw new Error(`Pixelmap tile request failed: HTTP ${res.status}`);
             return res.arrayBuffer();

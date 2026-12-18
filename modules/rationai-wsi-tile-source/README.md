@@ -109,6 +109,37 @@ for the full design. The four contract pieces, all in `tile-source.js`:
 Slides with a single focal plane are unaffected; the viewer's depth slider,
 Alt+scroll, and `[` / `]` shortcuts appear automatically when `count > 1`.
 
+### Tile batching
+
+Each overlay is its own TiledImage — own shader, adjustments, opacity, cache and
+focal plane — so a viewport over N overlays would cost N requests per tile
+position. The source opts into OpenSeadragon's job batching instead
+(`batchEnabled` / `batchCompatible` / `downloadTileBatchStart`), on top of
+WSI-Service's arbitrary-tile endpoint:
+
+```
+/v3/files/batch/?paths=<id1>,<id2>,…&levels=…&xs=…&ys=…&<shared query>
+```
+
+- One entry per tile: any slide, any level, any position. The answer is a ZIP of
+  `t1…tN` in request order; `tN.err` (or a missing entry) fails that tile only.
+- Sources batch together when they share `tilesUrl`, the HttpClient (a layer
+  behind another auth context never rides in another layer's request) and the
+  query (format, quality, channels, plugin, `z`). A batch is therefore one
+  request and takes one `imageLoaderLimit` slot.
+- `batchMaxJobs` is 8: WSI-Service reads one batch's tiles in sequence, so large
+  batches lose server parallelism. Against a live service with
+  `imageLoaderLimit` 6, batches of 8 loaded a 120-tile viewport about 45% faster
+  than single requests; 16 and 32 gained less.
+- A lone tile uses the ordinary `/v3/slides` request. A failed batch request
+  falls back to per-layer requests; a 404/405/501 turns batching off for that
+  service for the rest of the page.
+- The request is shared, so it is aborted only once every layer waiting on it has
+  given up.
+- Not batched: MVT vector sources, multiplexed `/v3/files` sources, ids containing
+  a comma, and any job whose URL is not a plain `/v3/slides/tile/…` (e.g. the
+  synthetic preview level).
+
 ### Virtual-region splits
 
 A slide can be split into virtual regions (`src/VIRTUAL_VIEWPORTS_SPLIT.md`) when

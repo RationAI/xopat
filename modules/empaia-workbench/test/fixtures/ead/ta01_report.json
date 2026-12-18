@@ -1,0 +1,40 @@
+{
+    "$schema": "https://gitlab.com/empaia/integration/definitions/-/raw/main/ead/ead-schema.v3.json",
+    "name": "Tutorial App 01 v3 with report",
+    "name_short": "TA01Rv3",
+    "namespace": "org.empaia.vendor_name.tutorial_app_01_report.v3.0",
+    "description": "TA01 plus a report mode: the report selects standalone results (tumor_cell_count) and takes a typed conclusion.",
+    "io": {
+        "my_wsi": {
+            "type": "wsi"
+        },
+        "my_rectangle": {
+            "type": "rectangle",
+            "reference": "io.my_wsi"
+        },
+        "tumor_cell_count": {
+            "type": "integer"
+        },
+        "conclusion": {
+            "type": "string"
+        }
+    },
+    "modes": {
+        "standalone": {
+            "inputs": [
+                "my_wsi",
+                "my_rectangle"
+            ],
+            "outputs": [
+                "tumor_cell_count"
+            ]
+        },
+        "report": {
+            "inputs": [],
+            "outputs": [
+                "tumor_cell_count",
+                "conclusion"
+            ]
+        }
+    }
+}

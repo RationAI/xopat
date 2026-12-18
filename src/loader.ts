@@ -30,6 +30,7 @@ import { stripShaderIdNamespace } from "./classes/visualization/shader-id-namesp
 import { serializeScene, mergeViewerLiveIntoConfig, snapshotViewport } from "./classes/app/canonical-scene";
 import type { IOPipeline } from "./classes/io";
 import { IOResourceImpl } from "./classes/io";
+import { elementUpstreamClient } from "./classes/app/element-upstreams";
 
 
 /** Token symbol for per-element synchronous cache. */
@@ -1670,6 +1671,45 @@ export function initXOpatLoader(ENV: XOpatCoreConfig, PLUGINS: Record<string, XO
         }
 
         /**
+         * The `HttpClient` for one of this element's declared upstreams.
+         *
+         * Declare the upstream in `include.json` (overridable per deployment in
+         * `ENV.plugins.<id>` / `ENV.modules.<id>`), next to `authMode` /
+         * `authContext`:
+         *
+         * ```json
+         * "upstreams": { "default": { "proxy": "my-alias", "baseURL": "/api/v1" } }
+         * ```
+         *
+         * and call `this.httpClient().request("items")`. The client is bound to
+         * the element's auth context, the context is declared to the auth broker
+         * for you, and the instance is cached per name. Passing `overrides`
+         * (`baseURL`, `proxy`, `timeoutMs`, `maxRetries`, `maxMessageBytes`)
+         * builds a new, uncached client; auth is the declaration's alone.
+         * See src/HTTP_CLIENT.md → "From a plugin or module".
+         *
+         * @throws when no such entry is declared
+         */
+        httpClient(name: string = "default", overrides?: ElementUpstreamOverrides): any {
+            return elementUpstreamClient(this as any, "http", name, overrides);
+        }
+
+        /**
+         * The `SocketClient` for one of this element's declared upstreams — same
+         * entry, same auth binding as {@link httpClient}, so one declaration
+         * serves both transports.
+         *
+         * This is for a THIRD-PARTY socket; the element's own server routes are
+         * `this.openServerSocket(route)`. A socket through a proxy alias works
+         * only when the operator set `proxies.<alias>.websocket` — and a browser
+         * cannot tell why an upgrade was refused, so a missing opt-in surfaces as
+         * a generic `SocketError` (502). See src/TRANSPORT.md.
+         */
+        socketClient(name: string = "default", overrides?: ElementUpstreamOverrides): any {
+            return elementUpstreamClient(this as any, "socket", name, overrides);
+        }
+
+        /**
          * Roles & capabilities — sugar over `XOpatUser.instance().can(...)`.
          * Returns `true` when the current user is granted the capability.
          * Unknown capability ids default to allow.
@@ -2203,6 +2243,20 @@ export function initXOpatLoader(ENV: XOpatCoreConfig, PLUGINS: Record<string, XO
         }
 
         /**
+         * Open a socket route of this element (one registered server-side with
+         * `registerSocketRoute`). Resolves with a `SocketChannel` once the server
+         * accepted the handshake — see src/TRANSPORT.md.
+         */
+        openServerSocket(route: string, options: XOpatServerSocketOptions = {}): Promise<XOpatSocketChannel> {
+            const fn = this._serverScope()?.$socket?.[route];
+            if (typeof fn !== "function") {
+                return Promise.reject(new Error(
+                    `Server socket route '${this.xoContext}.${this.id}.${route}' is not available.`));
+            }
+            return fn({ ...options, socketClient: options.socketClient || APPLICATION_CONTEXT.socketClient });
+        }
+
+        /**
          * Ergonomic proxy so callers can do:
          *   await this.server().getChatMessages({...})
          * or
@@ -2228,6 +2282,19 @@ export function initXOpatLoader(ENV: XOpatCoreConfig, PLUGINS: Record<string, XO
                         });
                     }
 
+                    // Socket sub-scope mirror: this.server().$socket.route(options)
+                    if (prop === "$socket") {
+                        return new Proxy({}, {
+                            get: (_s, route) => {
+                                if (typeof route !== "string") return undefined;
+                                return (options: XOpatServerSocketOptions = {}) => this.openServerSocket(route, {
+                                    contextId: defaultOptions.contextId,
+                                    ...options,
+                                });
+                            }
+                        });
+                    }
+
                     return async (payload?: any, callOptions: XOpatServerCallOptions = {}) => {
                         return await this.callServer(prop, payload, {
                             ...defaultOptions,
@@ -2238,6 +2305,7 @@ export function initXOpatLoader(ENV: XOpatCoreConfig, PLUGINS: Record<string, XO
                 }
             }) as Record<string, (payload?: any, callOptions?: XOpatServerCallOptions) => Promise<any>> & {
                 $stream: Record<string, (payload?: any, callOptions?: XOpatServerCallOptions) => XOpatServerStreamHandle>;
+                $socket: Record<string, (options?: XOpatServerSocketOptions) => Promise<XOpatSocketChannel>>;
             };
         }
     }
@@ -4844,6 +4912,7 @@ form.submit();
         _singletonsKey: symbol;
         _cellSeq: number;
         _dupWarnedUids: Set<string>;
+        _emptyPageHolds: Map<symbol, string>;
 
         /**
          * Create a ViewerManager.
@@ -4866,6 +4935,9 @@ form.submit();
             this.broadcastEvents = {} as typeof this.broadcastEvents;
             this.active = null;
             this._singletonsKey = Symbol('singletons');
+            // Outstanding `holdEmptyPage` tokens (token -> owner id). Must exist
+            // before the first viewer is added: its empty boot open reads it.
+            this._emptyPageHolds = new Map();
 
             // uniqueIds we have already warned about sharing across viewports.
             // See _warnOnDuplicateUniqueId — keyed by uniqueId, cleared on destroy
@@ -4894,6 +4966,65 @@ form.submit();
             // this.setActive(0, 'initial');
             (window as any).LAYOUT.bindViewerManager?.();
             (window as any).LAYOUT.syncActiveViewerMobile?.();
+        }
+
+        /**
+         * Announce that content is about to be opened, so an empty viewer does not
+         * show the landing page ("No Slide Loaded", `show-demo-page`) in the meantime.
+         *
+         * While any hold is active the fullscreen loader stays up
+         * (`USER_INTERFACE.Loading.hold`, titled "Opening slide…") — the same
+         * loader every open shows, so boot, the wait and the open read as one
+         * loading — and a viewer that opened nothing gets no landing page:
+         * `show-demo-page` is not raised, and a page already shown is taken down.
+         * When the last hold is released, every viewer still waiting gets its
+         * normal page, so the landing page appears only when nothing is coming.
+         * A failure page (images requested, none opened) is never held: it
+         * reports a real error.
+         *
+         * This covers the gap `before-open` cannot: that event runs inside an
+         * open that has already started. Content an element opens later (after
+         * an embedder handshake, a fetched slide list) has no open yet to hook,
+         * and making the boot open wait for it would block every plugin's boot.
+         *
+         * Take the hold before the first open can complete (an element's
+         * constructor) and release it in a `finally`. `timeoutMs` (default 60 s,
+         * 0 = none) releases it automatically, so a provider that never answers
+         * degrades to the ordinary page instead of an endless spinner.
+         *
+         * @param ownerId who holds it, for diagnostics
+         * @returns release function; idempotent
+         */
+        holdEmptyPage(ownerId: string, opts: { timeoutMs?: number } = {}): () => void {
+            const token = Symbol(ownerId);
+            this._emptyPageHolds.set(token, ownerId);
+            const releaseLoader = (window as any).USER_INTERFACE?.Loading?.hold?.($.t("error.demoPage.opening"));
+            for (const v of this.viewers) {
+                if ((v as any).__demoState === "demo") v.toggleDemoPage(true);
+            }
+            const timeoutMs = opts.timeoutMs ?? 60000;
+            let timer: ReturnType<typeof setTimeout> | undefined;
+            const release = () => {
+                if (!this._emptyPageHolds.delete(token)) return;
+                if (timer !== undefined) clearTimeout(timer);
+                releaseLoader?.();
+                if (this._emptyPageHolds.size) return;
+                for (const v of this.viewers) {
+                    if ((v as any).__demoState === "pending") v.toggleDemoPage(true);
+                }
+            };
+            if (timeoutMs > 0) {
+                timer = setTimeout(() => {
+                    console.warn(`holdEmptyPage: '${ownerId}' did not release its hold within ${timeoutMs} ms; showing the empty page.`);
+                    release();
+                }, timeoutMs);
+            }
+            return release;
+        }
+
+        /** True while some element holds the empty page (see `holdEmptyPage`). */
+        get emptyPageHeld(): boolean {
+            return this._emptyPageHolds.size > 0;
         }
 
         _resolveViewer(v: number | string | OpenSeadragon.Viewer | undefined | null) {
@@ -5629,6 +5760,15 @@ form.submit();
 
                 if (enable) {
                     unmountDemoPage();
+                    // Nothing requested, but an element announced content is on
+                    // its way (`holdEmptyPage`): no landing page, no event yet —
+                    // the fullscreen loader it holds says what is happening.
+                    // `holdEmptyPage`'s release calls back here for the real page.
+                    if (!explainErrorHtml && this._emptyPageHolds.size) {
+                        (viewer as any).__demoState = "pending";
+                        return;
+                    }
+                    (viewer as any).__demoState = explainErrorHtml ? "failure" : "demo";
                     // `explainErrorHtml` is the legacy signal for "this is a
                     // failure, not an empty viewer". Its *content* is no longer
                     // rendered — the overlay builds its own structured markup and
@@ -5653,6 +5793,7 @@ form.submit();
 
                     doOverlay(undefined);
                 } else {
+                    (viewer as any).__demoState = undefined;
                     unmountDemoPage();
                     // Legacy path: an older build could leave the page mounted as
                     // a real OSD overlay. Clean that up too, once.

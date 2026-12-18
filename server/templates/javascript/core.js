@@ -1,4 +1,4 @@
-const {parse} = require("comment-json");
+const {parse} = require("../../utils/node/jsonc");
 const {isUiBundleFresh, isCoreBundleFresh} = require("./utils");
 const {applyDeployment, BASE_DEPLOYMENT} = require("./deployments");
 

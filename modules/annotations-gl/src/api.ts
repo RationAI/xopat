@@ -31,7 +31,7 @@
  *   `presetID`/`factoryID`: it *is* the stored record (native format and the
  *   `crud:preset` payload).
  */
-import type {AnnotationComment, AnnotationRecord, Bounds, CommentAuthor, GLAnnotationModel, LockState, PresetRecord} from "./types";
+import type {AnnotationComment, AnnotationRecord, Bounds, ColumnBatch, CommentAuthor, GLAnnotationModel, LockState, PresetRecord} from "./types";
 import type {AnnotationFilter, AnnotationRow, ChangeOrigin, FilterValue, FilterValues, LayerSettings, MutationOptions} from "./layer";
 import type {AnnotationFilterSpec, FilterType} from "./filters";
 import type {Layer as LayerInfo, LayerRegistry, Preset, PresetRegistry} from "./presets";
@@ -146,9 +146,17 @@ export interface LayerDataManagement {
     /**
      * Bring in annotations that are not the user's edits (a job's results, a
      * page fetched from a server); `group` tags the batch. Takes records or a
-     * decoded model. Events carry `origin: "load"`.
+     * decoded model. Events carry `origin: "load"`. `persist: false` marks the
+     * group as reference data that exports leave out (default: exported).
      */
-    load(records: unknown[] | GLAnnotationModel, options?: {group?: string}): number[];
+    load(records: unknown[] | GLAnnotationModel, options?: {group?: string; persist?: boolean}): number[];
+    /**
+     * `load` for typed arrays: many single-ring annotations of one kind and one
+     * class with no per-annotation object (DICOM Bulk Simple Annotations, cell
+     * segmentation output). Read-only and not exported unless the batch says
+     * otherwise. Returns the ids added.
+     */
+    addColumns(batch: ColumnBatch): number[];
     /** Drop annotations from this viewer only (the opposite of `load`). Returns how many. */
     evict(what: number[] | {group: string}): number;
     /** Move annotations into a group (null takes them out). */

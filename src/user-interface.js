@@ -576,14 +576,44 @@ function initXOpatUI() {
             })(),
             _allowDescription: false,
             _textTimeout: null,
+            // What `show()` callers last asked for, kept apart from `_holds`: the
+            // veil is up while either wants it. Seeded from the template, which
+            // renders the loader visible for the boot.
+            _requested: undefined,
+            _holds: 0,
             isVisible: function () {
                 return this._visible;
             },
             /**
-             * Show or hide full-page loading.
+             * Show or hide full-page loading. While a `hold()` is active a hide is
+             * deferred until the last hold is released.
              * @param loading
              */
             show: function(loading) {
+                this._requested = !!loading;
+                this._set(!!loading || this._holds > 0);
+            },
+            /**
+             * Keep the loader up until the returned function is called, whatever
+             * `show(false)` calls happen meanwhile — for work that spans several
+             * loads (e.g. content announced by `VIEWER_MANAGER.holdEmptyPage`).
+             * @param {string} [title] loader title while held
+             * @return {function(): void} release; idempotent
+             */
+            hold: function(title = undefined) {
+                if (this._requested === undefined) this._requested = this._visible;
+                this._holds++;
+                this._set(true);
+                if (title) this.text(title);
+                let released = false;
+                return () => {
+                    if (released) return;
+                    released = true;
+                    this._holds--;
+                    this._set(this._requested || this._holds > 0);
+                };
+            },
+            _set: function(loading) {
                 const loader = document.getElementById("fullscreen-loader");
                 // `show(true)` while ALREADY visible is the boot case: the template
                 // renders #fullscreen-loader visible, so the state never changes and

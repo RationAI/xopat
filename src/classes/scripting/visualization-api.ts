@@ -1987,7 +1987,13 @@ export class XOpatVisualizationScriptApi extends XOpatScriptingApi implements Vi
             .map(ti => ti?.source?.tileSourceId || ti?.source?.url || "unknown")
             .join("|");
 
-        const cached = viewer.__scriptRegionMirrorImages;
+        // One mirror set PER DRAWER: a mirror answers `getDrawer()` with the drawer it was made
+        // for, so the opaque and the transparent standalone drawer cannot share a set.
+        const sets: Map<any, { key: string; images: any[] }> =
+            viewer.__scriptRegionMirrorImages instanceof Map
+                ? viewer.__scriptRegionMirrorImages
+                : (viewer.__scriptRegionMirrorImages = new Map());
+        const cached = sets.get(drawer);
         if (cached && cached.key === key) {
             return cached.images;
         }
@@ -1995,7 +2001,7 @@ export class XOpatVisualizationScriptApi extends XOpatScriptingApi implements Vi
             for (const ti of cached.images) {
                 try { ti.destroy(); } catch (e) { /* already destroyed */ }
             }
-            viewer.__scriptRegionMirrorImages = null;
+            sets.delete(drawer);
         }
 
         // Settle every instantiation so a late failure does not orphan the mirrors that
@@ -2031,17 +2037,19 @@ export class XOpatVisualizationScriptApi extends XOpatScriptingApi implements Vi
         }
         const images = created;
 
-        viewer.__scriptRegionMirrorImages = { key, images };
+        sets.set(drawer, { key, images });
         if (!viewer.__scriptRegionMirrorCloseHook) {
             viewer.__scriptRegionMirrorCloseHook = true;
             viewer.addHandler("close", () => {
                 const current = viewer.__scriptRegionMirrorImages;
-                if (current) {
-                    for (const ti of current.images) {
-                        try { ti.destroy(); } catch (e) { /* already destroyed */ }
+                if (current instanceof Map) {
+                    for (const set of current.values()) {
+                        for (const ti of set.images) {
+                            try { ti.destroy(); } catch (e) { /* already destroyed */ }
+                        }
                     }
+                    current.clear();
                 }
-                viewer.__scriptRegionMirrorImages = null;
             });
         }
         return images;
@@ -2104,7 +2112,12 @@ export class XOpatVisualizationScriptApi extends XOpatScriptingApi implements Vi
 
         const announcedRefIndex = Number.isInteger(options.refIndex) ? Number(options.refIndex) : 0;
         const pass = await this.runSerializedRegionTask(viewer, async () => {
-            const drawer = this.getCurrentStandaloneDrawer();
+            // `transparent`: composite onto alpha 0, so the alpha channel says where a layer
+            // actually painted (outside the slide, an unloaded tile). The default drawer paints
+            // the presentation backdrop there, which reads back as opaque white "data".
+            const drawer = options.transparent
+                ? this.getTransparentStandaloneDrawer()
+                : this.getCurrentStandaloneDrawer();
             const mirrors = await this.getRegionMirrorImages(viewer, drawer);
 
             const refIndex = announcedRefIndex;

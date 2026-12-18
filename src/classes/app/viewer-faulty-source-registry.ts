@@ -78,8 +78,9 @@ export class ViewerFaultySourceRegistry {
      * handful of failed requests among thousands is a transient blip worth
      * tolerating. It is exactly wrong for a small source: a single-level,
      * single-tile overlay — a prediction grid, a thumbnail-only mask — can only
-     * ever produce one failure, and `tileRetryMax` defaults to 0, so it could
-     * never reach five and failed in complete silence. One tile out of one is
+     * ever produce one failure (only a tile's FINAL attempt is counted, after
+     * OSD's `tileRetryMax` retries), so it could never reach five and failed in
+     * complete silence. One tile out of one is
      * not a blip, it is the whole layer missing.
      *
      * So the budget is the smaller of the default and the number of tiles the

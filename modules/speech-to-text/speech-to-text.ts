@@ -14,6 +14,8 @@ import {LanguagePin, primaryLanguage} from "./languagePin";
 import {bypassesVoicedFloor} from "./speechGate";
 import {MicButton, MicButtonOptions} from "./ui/MicButton";
 import {CaptionOverlay} from "./ui/CaptionOverlay";
+import {RealtimePreview} from "./realtimePreview";
+import type {LiveText, RealtimePreviewConfig} from "./realtimePreview";
 
 /**
  * Deadline for one archive window (~90 s of audio). Generous because it runs in the
@@ -164,6 +166,13 @@ export interface ContinuousDictationOptions extends TranscriptionOptions {
     onAlive?: (beat: CaptureAliveBeat) => void;
     /** Fired as each in-order segment is transcribed and appended. */
     onPartial?: (partial: ContinuousPartial) => void;
+    /**
+     * PROVISIONAL text of the utterance being spoken, from the live preview
+     * (deployment option `realtime.enabled`; never fires otherwise). It is not
+     * part of the transcript and is superseded by the next `onPartial` — show it,
+     * never store it or feed it to a model. Also raised as `transcription-live`.
+     */
+    onLiveText?: (live: LiveText) => void;
     /** Max transcriptions in flight at once (throttles a remote endpoint). Default 2. */
     maxConcurrent?: number;
     /**
@@ -385,6 +394,8 @@ class SpeechToTextModule extends (XOpatModuleSingleton as any) {
     private _drivers: Map<string, TranscriptionDriver>;
     private _activeDriverId: string | null;
     private _capture: AudioCapture;
+    /** Provisional live text beside the checked per-segment path. See realtimePreview.ts. */
+    private _livePreview: RealtimePreview;
     private _defaults: { language?: string; silenceMs?: number; prompt?: string };
     /** The language hint policy of the current dictation (see languagePin.ts). */
     private _langPin: LanguagePin = new LanguagePin("auto");
@@ -494,6 +505,12 @@ class SpeechToTextModule extends (XOpatModuleSingleton as any) {
         let moduleRoot: string | undefined;
         try { moduleRoot = this.MODULE_ROOT; workletUrl = `${moduleRoot}/vad-worklet.js`; }
         catch (_e) { workletUrl = undefined; /* uninitialized module: rAF fallback */ }
+        // Live preview: a deployment decision (it bills a second transcription of
+        // the same audio), hence static meta and off by default.
+        this._livePreview = new RealtimePreview(this.getStaticMeta("realtime", null) as RealtimePreviewConfig | null, {
+            workletUrl: moduleRoot ? `${moduleRoot}/pcm-tap-worklet.js` : undefined,
+            warn: (detail, message) => APPLICATION_CONTEXT.log("module.speech-to-text:live").warn(detail, message),
+        });
         // Silero VAD (default engine). Deployment knob, hence static meta (§7); the
         // assets are copied out of node_modules into dist/silero/ by the module build.
         const vadCfg = (this.getStaticMeta("vad", {}) || {}) as Record<string, any>;
@@ -1139,6 +1156,7 @@ class SpeechToTextModule extends (XOpatModuleSingleton as any) {
             captureEnded = true;
             queue.length = 0;
             releaseAbort();
+            this._livePreview.stop();
             this.raiseEvent("recording-stopped");
             this.raiseEvent("transcription-error", {error: err});
             if (reject) rejectDone(err);
@@ -1162,6 +1180,7 @@ class SpeechToTextModule extends (XOpatModuleSingleton as any) {
             }
             settled = true;
             releaseAbort();
+            this._livePreview.stop();
             this.raiseEvent("recording-stopped");
             resolveDone({text: fullText.trim(), language: langPin.language});
         };
@@ -1385,7 +1404,19 @@ class SpeechToTextModule extends (XOpatModuleSingleton as any) {
                 // Recording actually began — a UI that says "listening" before this
                 // invites the speaker to start a second early, and the opening words are
                 // never captured.
-                onStarted: () => this.raiseEvent("capture-started"),
+                onStarted: () => {
+                    this.raiseEvent("capture-started");
+                    // Same microphone, second consumer. No-op unless the deployment
+                    // enabled it; a failure inside never reaches the dictation.
+                    this._livePreview.start(this._capture.liveStream, {
+                        language: langPin.hint(),
+                        onText: (live) => {
+                            if (settled || captureEnded) return;
+                            this.raiseEvent("transcription-live", live);
+                            try { opts.onLiveText?.(live); } catch (_e) { /* consumer callback error is theirs */ }
+                        },
+                    });
+                },
                 onAlive: opts.onAlive,
                 turnSilenceMs: opts.turnSilenceMs,
                 onTurnIdle: () => {
@@ -1492,6 +1523,8 @@ class SpeechToTextModule extends (XOpatModuleSingleton as any) {
                     pump();
                 },
                 onStopped: () => {
+                    // The microphone is gone; trailing segments may still be decoding.
+                    this._livePreview.stop();
                     if (settled) return;
                     captureEnded = true;
                     finalize();

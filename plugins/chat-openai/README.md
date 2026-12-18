@@ -72,6 +72,13 @@ Both keys are read via `getStaticMeta` (ENV/`include.json`), never
 
 ## Speech-to-text
 
+The adapter also implements `resolveStreamingTranscriptionModel`
+(`gpt-realtime-whisper`, override with the provider config key
+`defaultStreamingTranscriptionModelId`), which backs the speech-to-text **live
+preview** when a deployment enables it (`"speech-to-text": { "realtime": {
+"enabled": true } }`). The realtime session is dialled through the core's
+SSRF-guarded WebSocket, like every other request this plugin makes.
+
 The adapter implements the chat SDK's optional `resolveTranscriptionModel`
 capability natively (`openai.transcription(modelId)`), so the provider can
 back the `speech-to-text` module's `vercel` driver:

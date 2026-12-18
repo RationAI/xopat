@@ -1,11 +1,9 @@
-import { createEmpaiaPanel } from "./panel.mjs";
 import { JobsWindow } from "./jobs-window.mjs";
 import { displayStatus, statusGroup } from "./sections/job-status.mjs";
 import { QUICK_ROI_MODE_ID, registerQuickRoiMode } from "./quick-roi-mode.mjs";
 import { AppInputs } from "./app-inputs.mjs";
 import { describeRegion, drawRefusal, refusalGroups, runRefusal } from "./sections/region-eligibility.mjs";
 
-const { div } = globalThis.van.tags;
 
 /** Fields of a described region the panel renders — a change in any is a change. */
 const SELECTION_FIELDS = [
@@ -76,6 +74,8 @@ addPlugin("empaia-app-ui", class extends XOpatPlugin {
             // painted. The set itself is NOT mirrored here: the module owns it,
             // and a second copy is a second thing to keep in step.
             visibilityRevision: van.state(0),
+            /** Bumped when the report's contents change (our write landed). */
+            reportRevision: van.state(0),
             // Same idiom for the staged batch: the module owns the draft, this
             // only makes the reads of it re-run.
             batchRevision: van.state(0),
@@ -96,28 +96,18 @@ addPlugin("empaia-app-ui", class extends XOpatPlugin {
         this._inputsMode = undefined;
     }
 
-    /** Open this plugin's panel — where the input form and the region sections live. */
+    /** Show where a run is set up — the analyses window's "New analysis" tab. */
     openPanel() {
-        USER_INTERFACE.AppBar.Plugins.openSubmenu?.(this.id, "empaia-app-ui");
+        this.showJobsWindow(undefined, undefined, "run");
     }
 
     async pluginReady() {
         await this._localeReady;
 
-        const container = div({ id: "empaia-app-ui-container" });
-        USER_INTERFACE.AppBar.Plugins.setMenu(
-            this.id,
-            "empaia-app-ui",
-            this.t("panel.title"),
-            container,
-            "ph-flask",
-            { chrome: "plain" }
-        );
-        globalThis.van.add(container, createEmpaiaPanel(this));
-
-        // Analyses are watched while looking at the slide, so they get a tool
-        // entry and a window of their own rather than a section of a fullscreen
-        // menu the user has to leave the slide to reach.
+        // Everything — setting a run up, the analyses, the report — lives in one
+        // window over the slide, reached from this tool entry. It used to be
+        // split with a fullscreen plugin menu that covered the very slide the
+        // user draws regions on, and duplicated what the window showed.
         USER_INTERFACE.AppBar.Tools.register("empaia.analyses", {
             section: "empaia",
             sectionTitle: this.t("panel.title"),
@@ -157,6 +147,9 @@ addPlugin("empaia-app-ui", class extends XOpatPlugin {
             this.inputs.onSlideChanged();
         });
         wb.addHandler("mode-changed", () => this._syncModeState());
+        wb.addHandler("report-changed", () => {
+            this.state.reportRevision.val = this.state.reportRevision.val + 1;
+        });
         // Job lists are per slide now, so an event for a slide this panel is not
         // showing is not this panel's business.
         wb.addHandler("jobs-changed", (e) => {
@@ -242,8 +235,21 @@ addPlugin("empaia-app-ui", class extends XOpatPlugin {
 
     _syncModeState() {
         const wb = this.workbench;
-        this.state.modes.val = wb.getAvailableModes();
-        this.state.mode.val = wb.getActiveMode();
+        let active = wb.getActiveMode();
+        // The report is written in the analyses window (its report card), not
+        // set up here — it has no regions and nothing to run. Only an app whose
+        // ONLY mode is the report keeps it as a step, so the panel is not empty.
+        const all = wb.getAvailableModes();
+        const modes = all.filter(mode => mode !== "report");
+        const steps = modes.length ? modes : all;
+        if (!steps.includes(active) && steps.length) {
+            // Landed on the report (an old session, or the EAD's order): move
+            // to a step this panel shows. Re-enters through `mode-changed`.
+            wb.setActiveMode(steps[0]);
+            return;
+        }
+        this.state.modes.val = steps;
+        this.state.mode.val = active;
         // Another step asks for other inputs: start the form over.
         if (this._inputsMode !== this.state.mode.val) {
             this._inputsMode = this.state.mode.val;
@@ -1322,6 +1328,71 @@ addPlugin("empaia-app-ui", class extends XOpatPlugin {
         await this._jobAction("jobs.stopFailed", runner => runner.stop(jobId));
     }
 
+    /**
+     * Put a finished analysis's results into the examination report, or take
+     * them out. Saved immediately — the report is a background summary the
+     * workbench finalizes when the examination closes, not a form to submit.
+     */
+    async toggleJobInReport(job) {
+        if (!this.can("empaia-app-ui.job.run")) {
+            Dialogs.show(this.t("jobs.notPermitted"), 5000, Dialogs.MSG_WARN);
+            return;
+        }
+        const include = !this.workbench.isJobInReport(job);
+        this.state.error.val = "";
+        try {
+            await this.workbench.setJobInReport(job, include);
+        } catch (e) {
+            this.state.error.val = this.workbench.describeError(e, this.t("jobs.reportFailed"));
+            Dialogs.show(this.t("jobs.reportFailed"), 6000, Dialogs.MSG_ERR);
+        }
+    }
+
+    /** Empty one report slot (the report card's remove button). */
+    async removeFromReport(key) {
+        if (!this.can("empaia-app-ui.job.run")) {
+            Dialogs.show(this.t("jobs.notPermitted"), 5000, Dialogs.MSG_WARN);
+            return;
+        }
+        this.state.error.val = "";
+        try {
+            await this.workbench.removeFromReport(key);
+        } catch (e) {
+            this.state.error.val = this.workbench.describeError(e, this.t("jobs.reportFailed"));
+            Dialogs.show(this.t("jobs.reportFailed"), 6000, Dialogs.MSG_ERR);
+        }
+    }
+
+    /**
+     * The report's slots, reactive: re-read when the report is written or the
+     * poll brings new jobs. Empty for an app without a report.
+     */
+    reportSlots() {
+        void this.state.reportRevision.val;
+        void this.state.jobs.val;
+        return this.workbench.getReportSlots?.() ?? [];
+    }
+
+    /**
+     * Save the report's typed entries (the report card's editor). Rejects so
+     * the card can say what went wrong next to the button that was pressed.
+     */
+    async saveReportEntries(values) {
+        if (!this.can("empaia-app-ui.job.run")) throw new Error(this.t("jobs.notPermitted"));
+        return this.workbench.saveReportEntries(values);
+    }
+
+    /**
+     * The slide's analyses — every job except the report.
+     *
+     * The report is not an analysis: it is never run, its "assembling" state is
+     * permanent until the examination closes, and listing it as a row is what
+     * made it read as a stuck, empty run. It has its own card instead.
+     */
+    analysisJobs() {
+        return this.state.jobs.val.filter(job => !this.workbench.isReportJob?.(job));
+    }
+
     async deleteJob(jobId) {
         if (this.isCurrentBatch(jobId)) return this.discardBatch();
         const job = this.state.jobs.val.find(j => j.id === jobId);
@@ -1344,12 +1415,12 @@ addPlugin("empaia-app-ui", class extends XOpatPlugin {
      * `pluginReady` would put a floating window on screen before the workbench
      * session has resolved what to put in it.
      */
-    showJobsWindow(jobId = undefined, job = undefined) {
+    showJobsWindow(jobId = undefined, job = undefined, tab = undefined) {
         if (!this._jobsWindow) this._jobsWindow = new JobsWindow(this);
         // A fullscreen menu would cover the window it was asked to show.
         globalThis.UI?.Services?.FullscreenMenus?.close?.();
         if (jobId) this._jobsWindow.showJob(String(jobId), job);
-        else this._jobsWindow.open();
+        else this._jobsWindow.open(tab);
     }
 
     /**

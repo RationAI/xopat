@@ -1,5 +1,5 @@
 import {
-    DAY_GROUPS, dayGroupOf, FILTERS, jobTime, latestCompletedJob,
+    DAY_GROUPS, dayGroupOf, FILTERS, jobCounts, jobTime, latestCompletedJob,
     MODE_FILTERS, modeOf, selectJobs, statusGroup,
 } from "./sections/job-status.mjs";
 import { jobActions, jobMessages, jobRow } from "./sections/jobs.mjs";
@@ -8,9 +8,11 @@ import {
 } from "./sections/results.mjs";
 import { createPixelmapsSection } from "./sections/pixelmaps.mjs";
 import { errorBanner, statusBanner } from "./sections/banners.mjs";
+import { createReportCard } from "./sections/report.mjs";
+import { createRunSetup } from "./sections/run-setup.mjs";
 
 const van = globalThis.van;
-const { div, span, p, button, i, input } = van.tags;
+const { div, span, p, button, i, input, select, option } = van.tags;
 
 /** Rendered-row cap. Past this the search box is the right tool, not scrolling. */
 const MAX_ROWS = 200;
@@ -72,14 +74,25 @@ export class JobsWindow {
 
     t(key, args) { return this.plugin.t(key, args); }
 
-    open() {
+    /**
+     * Open the window, optionally on one tab (`run`, `analyses`, `report`).
+     * Without one it stays on whatever the user last looked at.
+     */
+    open(tab = undefined) {
         if (!this.window) this._build();
         this.window.open();
+        if (tab) this.showTab(tab);
+    }
+
+    /** Bring one tab forward. A tab the app does not have (report) is ignored. */
+    showTab(id) {
+        if (id === "report") this._ensureReportTab();
+        if (this.tabs?.tabs?.[id]) this.tabs.focus(id);
     }
 
     /** Open the window with one analysis expanded (toast "Open", a fresh run). */
     showJob(jobId, job = undefined) {
-        this.open();
+        this.open("analyses");
         if (!jobId) return;
         // Clear any filter that would hide it — the user asked for this row.
         this.view.filter.val = "all";
@@ -118,145 +131,225 @@ export class JobsWindow {
         this.window = null;
     }
 
+    /**
+     * Three tabs, one per thing the user comes here to do:
+     *
+     * - **New analysis** — set a run up: step, inputs, regions, batch.
+     * - **Analyses** — what has run, what is shown on the slide.
+     * - **Report** — what goes into the examination report (only for an app
+     *   that declares one).
+     *
+     * Banners and the slide line sit above the tabs: they describe the window,
+     * not one tab. Tabs are hidden, never removed, so their reactive content
+     * stays live while another tab is in front (van drops bindings of detached
+     * nodes).
+     */
     _build() {
         const UI = globalThis.UI;
+        const t = (key, args) => this.t(key, args);
+
+        this.tabs = new UI.TabsMenu({
+            id: "empaia-analyses-tabs",
+            focusCacheKey: "empaia-analyses-tab",
+        },
+            {
+                id: "run", icon: "ph-play-circle", title: t("jobs.tabs.run"),
+                body: [div({ class: "h-full overflow-y-auto" }, createRunSetup(this.plugin))],
+            },
+            {
+                id: "analyses", icon: "ph-list-bullets", title: t("jobs.tabs.analyses"),
+                body: [div({ class: "flex flex-col h-full min-h-0" },
+                    this._analysesHeader(),
+                    div({ class: "flex-1 overflow-y-auto px-2 pb-2", style: "min-height:0;" }, this._list()))],
+            });
+        this._reportTabAdded = false;
+        // The EAD (and so whether there is a report) may arrive after the
+        // window is built; add the tab when it does.
+        van.derive(() => {
+            if (this.plugin.reportSlots().length) queueMicrotask(() => this._ensureReportTab());
+        });
+
         const body = div({ class: "flex flex-col h-full text-sm", style: "min-height:0;" },
             // Errors from window actions (run, stop, visibility) belong where the
-            // user pressed the button — the panel may not even be open.
+            // user pressed the button.
             div({ class: "flex flex-col gap-1 px-2 pt-2 empty:hidden" },
                 statusBanner(this.plugin),
                 errorBanner(this.plugin)),
-            this._header(),
-            div({ class: "flex-1 overflow-y-auto px-2 pb-2", style: "min-height:0;" },
-                this._list()),
+            this._contextLine(),
+            div({ class: "flex-1 min-h-0 flex flex-col" }, this.tabs.create()),
         );
 
         this.window = new UI.DockableWindow({
             id: this.windowId,
-            title: this.t("jobs.windowTitle"),
+            title: this.t("panel.title"),
             icon: "ph-flask",
             defaultMode: "floating",
             // Fitted to the viewport: a fixed 620 px ran off the bottom of a
             // laptop screen, hiding the newest rows behind the window edge.
-            floating: { ...fittedSize(480, 620), resizable: true, closable: true },
+            floating: { ...fittedSize(500, 680), resizable: true, closable: true },
         }, body);
         USER_INTERFACE.addHtml(this.window, this.plugin.id);
     }
 
+    _ensureReportTab() {
+        if (this._reportTabAdded || !this.tabs || !this.plugin.reportSlots().length) return;
+        this._reportTabAdded = true;
+        // `addTab` does not steal focus (only an empty strip, or the tab the
+        // user last had open, takes it).
+        this.tabs.addTab({
+            id: "report", icon: "ph-file-text", title: this.t("jobs.tabs.report"),
+            body: [div({ class: "h-full overflow-y-auto p-2" },
+                createReportCard(this.plugin, { onLocate: (jobId) => this._locate(jobId) }))],
+        });
+    }
+
     // ── header ──────────────────────────────────────────────────────────────
 
-    _header() {
-        const s = this.plugin.state;
+    /**
+     * Which slide (and app) the window belongs to. Without it the window is a
+     * list of UUIDs with no anchor — and in a grid the user genuinely cannot
+     * tell which viewport it describes.
+     */
+    _contextLine() {
+        return () => div({ class: "flex items-center gap-2 text-xs opacity-60 px-2 py-1" },
+            i({ class: "ph-light ph-image" }),
+            span({ class: "truncate" }, this._slideLabel()),
+            span({ class: "ml-auto truncate font-medium" },
+                this.plugin.workbench.getAppName() ?? ""),
+        );
+    }
 
-        return div({ class: "flex flex-col gap-2 p-2 border-b border-base-300 bg-base-100 sticky top-0 z-10" },
-            // Which slide this list belongs to. Without it the window is a list
-            // of UUIDs with no anchor — and in a grid the user genuinely cannot
-            // tell which viewport it describes.
-            () => div({ class: "flex items-center gap-2 text-xs opacity-60" },
-                i({ class: "ph-light ph-image" }),
-                span({ class: "truncate" }, this._slideLabel()),
-                span({ class: "ml-auto truncate" },
-                    this.plugin.workbench.getAppName() ?? ""),
-            ),
-
-            input({
-                type: "search",
-                class: "input input-bordered input-xs w-full",
-                placeholder: this.t("jobs.searchPlaceholder"),
-                // Keep what was typed across a header rebuild.
-                value: this.view.search.val,
-                oninput: (e) => this._searchInput(e.target.value),
-            }),
-
-            div({ class: "flex items-center gap-1 flex-wrap" },
-                ...FILTERS.map(id => this._filterChip(id)),
-            ),
-
-            // Which step, not just which state. The list holds every mode's jobs
-            // for the slide — a postprocessing run is built on a preprocessing
-            // result, so both have to be reachable at once — and without this row
-            // the two were indistinguishable.
+    /** The Analyses tab's toolbar, and a one-line report status linking to its tab. */
+    _analysesHeader() {
+        return div({ class: "flex flex-col gap-1 p-2 border-b border-base-300 bg-base-100" },
+            this._toolbar(),
             () => {
-                const present = new Set(s.jobs.val.map(modeOf).filter(Boolean));
-                if (present.size <= 1) return div();
-                return div({ class: "flex items-center gap-1 flex-wrap" },
-                    ...MODE_FILTERS
-                        .filter(id => id === "all" || present.has(id))
-                        .map(id => this._modeChip(id)));
-            },
-
-            () => {
-                const jobs = s.jobs.val;
-                const shown = this.plugin.visibleJobIds().length;
-                return div({ class: "flex items-center gap-2" },
-                    span({ class: "text-xs opacity-60 flex-1 truncate" },
-                        this.t("jobs.shownCount", { shown, total: jobs.length })),
-                    button({
-                        type: "button",
-                        class: "btn btn-ghost btn-xs",
-                        title: this.t("jobs.soloLatestHint"),
-                        onclick: () => this.plugin.showLatestOnly(),
-                    }, i({ class: "ph-light ph-eye mr-1" }), this.t("jobs.soloLatest")),
-                    button({
-                        type: "button",
-                        class: "btn btn-ghost btn-xs",
-                        title: this.t("jobs.showAllHint"),
-                        onclick: () => this.plugin.showAllOutputs(this._matchedJobs()),
-                    }, i({ class: "ph-light ph-eye mr-1" }), this.t("jobs.showAll")),
-                    button({
-                        type: "button",
-                        class: "btn btn-ghost btn-xs",
-                        disabled: shown ? undefined : "disabled",
-                        onclick: () => this.plugin.hideAllOutputs(),
-                    }, i({ class: "ph-light ph-eye-slash mr-1" }), this.t("jobs.hideAll")),
-                );
+                const slots = this.plugin.reportSlots();
+                if (!slots.length) return div();
+                const filled = slots.filter(slot => slot.valueId).length;
+                return button({
+                    type: "button",
+                    class: "flex items-center gap-1 text-xs opacity-70 hover:opacity-100 self-start",
+                    title: this.t("jobs.report.openTab"),
+                    onclick: () => this.showTab("report"),
+                }, i({ class: "ph-light ph-file-text" }),
+                    this.t("jobs.report.summary", { filled, total: slots.length }),
+                    i({ class: "ph-light ph-caret-right text-[10px]" }));
             },
         );
     }
 
-    _filterChip(id) {
-        return () => {
-            const active = this.view.filter.val === id;
-            const count = id === "all"
-                ? this.plugin.state.jobs.val.length
-                : this.plugin.state.jobs.val.filter(job => statusGroup(job) === id).length;
-            return button({
-                type: "button",
-                class: `btn btn-xs ${active ? "btn-primary" : "btn-ghost"}`,
-                onclick: () => { this.view.filter.val = id; },
-            }, this.t(`jobs.filter.${id}`), span({ class: "ml-1 opacity-60" }, String(count)));
-        };
+    _toolbar() {
+        return div({ class: "flex items-center gap-1" },
+            input({
+                type: "search",
+                class: "input input-bordered input-xs flex-1 min-w-0",
+                placeholder: this.t("jobs.searchPlaceholder"),
+                "aria-label": this.t("jobs.searchPlaceholder"),
+                // Keep what was typed across a header rebuild.
+                value: this.view.search.val,
+                oninput: (e) => this._searchInput(e.target.value),
+            }),
+            () => this._statusSelect(),
+            () => this._modeSelect(),
+            () => this._visibilityGroup(),
+        );
     }
 
-    _modeChip(id) {
-        return () => {
-            const active = this.view.mode.val === id;
-            const count = id === "all"
-                ? this.plugin.state.jobs.val.length
-                : this.plugin.state.jobs.val.filter(job => modeOf(job) === id).length;
-            return button({
-                type: "button",
-                class: `btn btn-xs ${active ? "btn-secondary" : "btn-ghost"}`,
-                onclick: () => { this.view.mode.val = id; },
-            }, this.t(`jobs.mode.${id}`), span({ class: "ml-1 opacity-60" }, String(count)));
-        };
+    /** Status filter, counts in the option text — five chips' worth in one control. */
+    _statusSelect() {
+        const counts = jobCounts(this.plugin.analysisJobs()).status;
+        return select({
+            class: "select select-bordered select-xs w-auto shrink-0",
+            title: this.t("jobs.filterHint"),
+            "aria-label": this.t("jobs.filterHint"),
+            onchange: (e) => { this.view.filter.val = e.target.value; },
+        }, ...FILTERS.map(id => option({
+            value: id,
+            selected: this.view.filter.val === id ? "selected" : undefined,
+        }, `${this.t(`jobs.filter.${id}`)} (${counts[id]})`)));
     }
 
     /**
-     * The rows the current search and chips select.
+     * Which step, not just which state — only when the slide holds runs of more
+     * than one. A postprocessing run is built on a preprocessing result, so both
+     * are listed together and need telling apart.
+     */
+    _modeSelect() {
+        const counts = jobCounts(this.plugin.analysisJobs()).mode;
+        const present = MODE_FILTERS.filter(id => id !== "all" && counts[id] > 0);
+        if (present.length <= 1) return span();
+        return select({
+            class: "select select-bordered select-xs w-auto shrink-0",
+            title: this.t("jobs.modeHint"),
+            "aria-label": this.t("jobs.modeHint"),
+            onchange: (e) => { this.view.mode.val = e.target.value; },
+        }, ...["all", ...present].map(id => option({
+            value: id,
+            selected: this.view.mode.val === id ? "selected" : undefined,
+        }, `${this.t(`jobs.mode.${id}`)} (${counts[id]})`)));
+    }
+
+    /** What is painted on the slide: a count and three icon actions. */
+    _visibilityGroup() {
+        const total = this.plugin.analysisJobs().length;
+        const shown = this.plugin.visibleJobIds().length;
+        const iconButton = (icon, hint, onclick, disabled = false) => button({
+            type: "button",
+            class: "btn btn-ghost btn-xs px-1",
+            title: this.t(hint),
+            "aria-label": this.t(hint),
+            disabled: disabled ? "disabled" : undefined,
+            onclick,
+        }, i({ class: `ph-light ${icon}` }));
+
+        return div({ class: "flex items-center shrink-0" },
+            span({
+                class: "badge badge-ghost badge-xs tabular-nums mr-0.5",
+                title: this.t("jobs.shownCount", { shown, total }),
+            }, i({ class: "ph-light ph-eye mr-0.5" }), `${shown}/${total}`),
+            iconButton("ph-clock-clockwise", "jobs.soloLatestHint", () => this.plugin.showLatestOnly()),
+            iconButton("ph-eye", "jobs.showAllHint", () => this.plugin.showAllOutputs(this._matchedJobs())),
+            iconButton("ph-eye-slash", "jobs.hideAllHint", () => this.plugin.hideAllOutputs(), !shown),
+        );
+    }
+
+    /**
+     * The rows the current search and filters select.
      *
      * "Show all" means what is on screen, not every analysis on the slide —
      * filtering to today's failures and then showing 200 unrelated runs is not
      * what the button reads as.
      */
     _matchedJobs() {
-        return selectJobs(this.plugin.state.jobs.val, {
+        return selectJobs(this.plugin.analysisJobs(), {
             filter: this.view.filter.val,
             mode: this.view.mode.val,
             search: this.view.search.val,
             appName: this.plugin.workbench.getAppName(),
             statusLabel: (status) => this.t(`jobs.status.${status}`),
         });
+    }
+
+    /** Bring one run into view from the report card: expanded, filters cleared. */
+    _locate(jobId) {
+        const job = this.plugin.state.jobs.val.find(entry => String(entry.id) === String(jobId));
+        if (!job) {
+            Dialogs.show(this.t("jobs.report.locateElsewhere"), 5000, Dialogs.MSG_INFO);
+            return;
+        }
+        this.showTab("analyses");
+        this.view.search.val = "";
+        this.view.filter.val = "all";
+        this.view.mode.val = "all";
+        if (this.view.expandedJobId.val !== job.id) this._expand(job.id, job);
+        // After the list re-renders with the row expanded.
+        setTimeout(() => document.getElementById(this._rowDomId(job.id))
+            ?.scrollIntoView?.({ block: "nearest", behavior: "smooth" }), 0);
+    }
+
+    _rowDomId(jobId) {
+        return `empaia-job-row-${String(jobId).replace(/[^A-Za-z0-9_-]/g, "")}`;
     }
 
     /**
@@ -272,8 +365,11 @@ export class JobsWindow {
     _slideLabel() {
         const slideId = this.plugin.state.activeSlideId.val;
         if (!slideId) return this.t("jobs.noSlide");
-        const slide = this.plugin.state.slides.val.find(entry => entry.id === slideId);
-        return slide?.local_id || slideId;
+        const slides = this.plugin.state.slides.val.filter(entry => !entry.deleted);
+        const index = slides.findIndex(entry => entry.id === slideId);
+        const slide = slides[index];
+        // Same naming as the slide list: local id, else its position.
+        return slide?.local_id || (index >= 0 ? this.t("slides.nth", { n: index + 1 }) : slideId);
     }
 
     // ── list ────────────────────────────────────────────────────────────────
@@ -285,17 +381,13 @@ export class JobsWindow {
             if (s.status.val !== "ready") {
                 return p({ class: "text-xs opacity-60 p-2" }, this.t("status.connecting"));
             }
+            // The rows carry the report checkbox, so they follow the report too.
+            void s.reportRevision.val;
 
-            const all = s.jobs.val;
+            const all = this.plugin.analysisJobs();
             if (!all.length) return p({ class: "text-xs opacity-60 p-2" }, this.t("jobs.empty"));
 
-            const matched = selectJobs(all, {
-                filter: this.view.filter.val,
-                mode: this.view.mode.val,
-                search: this.view.search.val,
-                appName: this.plugin.workbench.getAppName(),
-                statusLabel: (status) => this.t(`jobs.status.${status}`),
-            });
+            const matched = this._matchedJobs();
             if (!matched.length) return p({ class: "text-xs opacity-60 p-2" }, this.t("jobs.noMatches"));
 
             const shown = matched.slice(0, MAX_ROWS);
@@ -305,6 +397,7 @@ export class JobsWindow {
             const latestId = latestCompletedJob(all)?.id;
             const showMode = new Set(all.map(modeOf).filter(Boolean)).size > 1;
             const visible = new Set(this.plugin.visibleJobIds());
+            const reportColumn = this.plugin.reportSlots().some(slot => slot.kind === "select");
 
             const groups = [];
             for (const group of DAY_GROUPS) {
@@ -312,7 +405,7 @@ export class JobsWindow {
                 if (!rows.length) continue;
                 groups.push(div({ class: "text-[10px] uppercase tracking-wide opacity-50 mt-2 mb-1" },
                     this.t(`jobs.group.${group}`)));
-                for (const job of rows) groups.push(this._row(job, { latestId, visible, showMode }));
+                for (const job of rows) groups.push(this._row(job, { latestId, visible, showMode, reportColumn }));
             }
 
             if (matched.length > shown.length) {
@@ -323,19 +416,26 @@ export class JobsWindow {
         };
     }
 
-    _row(job, { latestId, visible, showMode }) {
+    _row(job, { latestId, visible, showMode, reportColumn }) {
         const expanded = this.view.expandedJobId.val === job.id;
         const readOnly = modeOf(job) === "preprocessing";
+        const workbench = this.plugin.workbench;
         const row = jobRow(this.plugin, job, {
             visible: visible.has(job.id),
             latest: job.id === latestId,
             expanded,
             showMode,
+            report: {
+                column: reportColumn,
+                can: reportColumn && !!workbench.reportKeysOf?.(job)?.length,
+                included: reportColumn && !!workbench.isJobInReport?.(job),
+            },
             onToggleVisible: () => this.plugin.toggleJobOutput(job.id),
             onSolo: () => this.plugin.showOnlyJobOutput(job.id),
             onExpand: () => this._expand(job.id, job),
         });
-        return expanded ? div({ class: "flex flex-col" }, row, this._detail(job, readOnly)) : row;
+        return div({ id: this._rowDomId(job.id), class: "flex flex-col" },
+            row, expanded ? this._detail(job, readOnly) : span());
     }
 
     /**

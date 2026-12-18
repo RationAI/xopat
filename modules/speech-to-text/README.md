@@ -789,6 +789,47 @@ the whole conversation, turns queued while the assistant is busy and submitted
 the moment it is idle — the user can keep talking during a reply and nothing is
 dropped.
 
+### Live preview (provisional text while speaking)
+
+Segments are transcribed after the silence that ends them, so text appears a beat
+behind the speaker. With the live preview on, the same microphone audio is also
+streamed (PCM16, 24 kHz) to a realtime recognizer and its partial text is reported
+as it forms:
+
+```jsonc
+"speech-to-text": {
+  "realtime": { "enabled": true }          // optional: "providerId", "model"
+}
+```
+
+```ts
+stt.startContinuousDictation({
+    onLiveText: ({ text, settled }) => ghostLine.show(text),   // provisional — display only
+    onPartial:  ({ appended }) => { ghostLine.clear(); commit(appended); },
+});
+stt.addHandler("transcription-live", ({ text, provisional, settled }) => { /* same payload */ });
+```
+
+- **It is a preview, not the transcript.** `text` is the utterance in progress and
+  replaces the previous value; `settled: true` means the recognizer closed that
+  utterance and the next text starts a new one. It is not gated, filtered or
+  language-pinned, and it may disagree with the segment that later arrives through
+  `onPartial` — which is the only text to keep. That is why the callback is
+  `onLiveText` and not a flavour of `onPartial`.
+- **Cost.** While enabled, every dictation is transcribed twice — the stream and
+  the per-segment upload — and both are billed. Hence deployment-only (static
+  meta) and off by default.
+- **Needs** the `vercel-ai-chat-sdk` module with a provider whose adapter can
+  stream transcription (`chat-openai`), and a server with socket routes
+  (`src/TRANSPORT.md`); behind a reverse proxy the WebSocket upgrade must be
+  forwarded (`server/README.md` → *WebSockets*).
+- **Failure is silent to the user.** No provider, a refused socket, a missing
+  AudioWorklet: one `warn` on `module.speech-to-text:live`, no preview, dictation
+  unchanged. A backlog drops preview audio rather than delaying it.
+
+The chat panel republishes it as the `voice-partial` chat event
+(`modules/vercel-ai-chat-sdk/EVENTS.md`).
+
 ## Diagnostics
 
 The module logs through the client broker (`APPLICATION_CONTEXT.log`, see

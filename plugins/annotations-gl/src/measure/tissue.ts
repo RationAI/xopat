@@ -43,7 +43,8 @@ export function tissueAvailable(): boolean {
 /** Width of the current view in image px — the unit `factor` is a fraction of. */
 function viewWidthImagePx(viewer: any): number {
     const image = viewer?.scalebar?.getReferencedTiledImage?.() || viewer?.world?.getItemAt?.(0);
-    const bounds = viewer?.viewport?.getBounds?.();
+    // Unrotated: a turned view is as wide as it was before it was turned.
+    const bounds = viewer?.viewport?.getBoundsNoRotate?.() ?? viewer?.viewport?.getBounds?.();
     if (!image || !bounds) return NaN;
     const tl = image.viewportToImageCoordinates(bounds.x, bounds.y);
     const br = image.viewportToImageCoordinates(bounds.x + bounds.width, bounds.y + bounds.height);

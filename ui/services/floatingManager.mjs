@@ -13,6 +13,17 @@
  */
 
 /**
+ * Whether a registered element is on screen. A closed `FloatingWindow` stays in
+ * the document with `display: none` (so its content keeps working when it is
+ * opened again); it must not take Escape or outside clicks meanwhile.
+ * @param {Element} el
+ * @returns {boolean}
+ */
+function isShown(el) {
+    return el.isConnected && el.style?.display !== "none";
+}
+
+/**
  * The z-index an element must exceed to paint above `anchor`'s stacking
  * context: the largest numeric `z-index` of `anchor` and its positioned
  * ancestors, plus one. `0` when nothing on the way up sets one.
@@ -354,6 +365,7 @@ export class FloatingManager {
             const entry = this._byToken.get(token); if (!entry) continue;
             const el = entry.elRef.deref();
             if (!el) continue; // will be swept
+            if (!isShown(el)) continue;
             if (!el.contains(e.target)) this._invoke(entry.ownerRef, entry.onOutsideClick, e);
         }
     }
@@ -364,7 +376,8 @@ export class FloatingManager {
         let pick = null;
         for (const token of this._tokens) {
             const entry = this._byToken.get(token); if (!entry) continue;
-            if (!entry.elRef.deref()) continue;
+            const el = entry.elRef.deref();
+            if (!el || !isShown(el)) continue;
             if (!pick || entry.z > pick.z) pick = entry;
         }
         if (pick) this._invoke(pick.ownerRef, pick.onEscape, e);

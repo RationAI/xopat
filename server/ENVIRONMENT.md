@@ -54,6 +54,8 @@ variables are documented in each element's own README — see
 | `XOPAT_RPC_ABORT_GRACE_MS` | After an RPC's abort fires, how long the runtime still waits for a handler that ignores `ctx.signal` before releasing its slot and answering | `60000` | — | `server/node/server-runtime.js` |
 | `XOPAT_RESCAN_INTERVAL_MS` | Minimum spacing between request-triggered plugin/module rescans. Dev only — production never rescans on the request path | `2000` | — | `server/node/server-runtime.js` |
 | `XOPAT_PROXY_TIMEOUT_MS` | Default upstream timeout for `/proxy/*`. Override per alias with `proxies.<alias>.timeoutMs` | `300000` | — | `server/node/index.js` |
+| `XOPAT_SOCKET_MAX_MESSAGE_BYTES` | Process-wide ceiling for one WebSocket message, whatever a route or alias declares | `16777216` | — | `server/node/transport/socket-server.js` |
+| `XOPAT_SOCKET_MAX_PENDING` | WebSockets allowed to sit in the hello handshake at once (further upgrades get 503) | `256` | — | `server/node/transport/socket-server.js` |
 | `XOPAT_SSRF_MAX_RESPONSE_BYTES` | Ceiling on a `safeRequest` response body (it is fully materialized; `safeFetch` streams instead) | `536870912` (512 MiB) | — | `server/node/ssrf-guard.js` |
 
 `<% VAR %>` placeholders inside the config are resolved from `process.env` via

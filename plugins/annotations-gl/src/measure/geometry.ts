@@ -52,23 +52,56 @@ function pointToSegment(px: number, py: number, ax: number, ay: number, bx: numb
     return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
 }
 
+/** Call `fn` with each segment of an outline; an open one has no closing segment. */
+function eachSegment(ring: ArrayLike<number>, closed: boolean, fn: (ax: number, ay: number, bx: number, by: number) => boolean | void): boolean {
+    const n = ring.length >> 1;
+    if (n === 1) return fn(ring[0], ring[1], ring[0], ring[1]) === true;
+    for (let i = closed && n > 2 ? 0 : 1; i < n; i++) {
+        const j = i === 0 ? n - 1 : i - 1;
+        if (fn(ring[j * 2], ring[j * 2 + 1], ring[i * 2], ring[i * 2 + 1]) === true) return true;
+    }
+    return false;
+}
+
 /** Smallest distance from a vertex of `a` to the outline of `b`. */
-function vertexToRing(a: ArrayLike<number>, b: ArrayLike<number>): number {
-    const nb = b.length >> 1;
+function vertexToRing(a: ArrayLike<number>, b: ArrayLike<number>, closedB: boolean): number {
     let min = Infinity;
     for (let k = 0; k + 1 < a.length; k += 2) {
-        for (let i = 0, j = nb - 1; i < nb; j = i++) {
-            const d = pointToSegment(a[k], a[k + 1], b[j * 2], b[j * 2 + 1], b[i * 2], b[i * 2 + 1]);
+        eachSegment(b, closedB, (ax, ay, bx, by) => {
+            const d = pointToSegment(a[k], a[k + 1], ax, ay, bx, by);
             if (d < min) min = d;
-        }
+        });
     }
     return min;
 }
 
-/** Distance between two outlines (vertex to edge, both ways). */
-export function ringDistance(a: ArrayLike<number>, b: ArrayLike<number>): number {
-    return Math.min(vertexToRing(a, b), vertexToRing(b, a));
+const orient = (ax: number, ay: number, bx: number, by: number, cx: number, cy: number) => Math.sign((bx - ax) * (cy - ay) - (by - ay) * (cx - ax));
+const within = (ax: number, ay: number, bx: number, by: number, px: number, py: number) =>
+    Math.min(ax, bx) <= px && px <= Math.max(ax, bx) && Math.min(ay, by) <= py && py <= Math.max(ay, by);
+
+/** Do segments a–b and c–d share a point (crossing, touching or overlapping)? */
+export function segmentsIntersect(ax: number, ay: number, bx: number, by: number, cx: number, cy: number, dx: number, dy: number): boolean {
+    const o1 = orient(ax, ay, bx, by, cx, cy), o2 = orient(ax, ay, bx, by, dx, dy);
+    const o3 = orient(cx, cy, dx, dy, ax, ay), o4 = orient(cx, cy, dx, dy, bx, by);
+    if (o1 !== o2 && o3 !== o4) return true;
+    return (o1 === 0 && within(ax, ay, bx, by, cx, cy)) || (o2 === 0 && within(ax, ay, bx, by, dx, dy))
+        || (o3 === 0 && within(cx, cy, dx, dy, ax, ay)) || (o4 === 0 && within(cx, cy, dx, dy, bx, by));
 }
+
+/**
+ * Distance between two outlines: 0 when they cross or touch, else the smallest
+ * vertex-to-edge distance either way. One lying wholly inside the other keeps
+ * its distance to the boundary — that is a margin. Vertex-to-edge alone gave
+ * two crossing squares several pixels of clearance.
+ */
+export function ringDistance(a: ArrayLike<number>, b: ArrayLike<number>, closedA = true, closedB = true): number {
+    const crossing = eachSegment(a, closedA, (ax, ay, bx, by) =>
+        eachSegment(b, closedB, (cx, cy, dx, dy) => segmentsIntersect(ax, ay, bx, by, cx, cy, dx, dy)));
+    return crossing ? 0 : Math.min(vertexToRing(a, b, closedB), vertexToRing(b, a, closedA));
+}
+
+/** An outline that encloses an area; a path (NaN or zero area) has no closing edge. */
+const isClosed = (o: Outline) => o.areaPx > 0;
 
 /** How far a candidate is from a subject: 0 when the subject's centre lies inside it. Null without usable outlines. */
 export function proximity(subject: Outline, candidate: Outline): number | null {
@@ -76,7 +109,7 @@ export function proximity(subject: Outline, candidate: Outline): number | null {
     if (!s?.length || !c?.length) return null;
     const centre = centroid(s);
     if (c.length >= 6 && pointInRing(centre.x, centre.y, c)) return 0;
-    return ringDistance(s, c);
+    return ringDistance(s, c, isClosed(subject), isClosed(candidate));
 }
 
 /** Candidates nearest first; ties keep their order. */
@@ -135,7 +168,7 @@ export function nearestDistance(from: Outline[], targets: Outline[]): {distanceP
         if (!f.rings[0]?.length) continue;
         for (const t of targets) {
             if (t.id === f.id || !t.rings[0]?.length) continue;
-            const d = ringDistance(f.rings[0], t.rings[0]);
+            const d = ringDistance(f.rings[0], t.rings[0], isClosed(f), isClosed(t));
             if (!best || d < best.distancePx) best = {distancePx: d, from: f, target: t};
         }
     }

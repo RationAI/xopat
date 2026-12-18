@@ -2,7 +2,7 @@
     "meta": {
         "name": "EMPAIA App UI",
         "description": "Run EMPAIA analyses from xOpat: pick a slide, draw regions of interest, submit a job and read the results.",
-        "longDescription": "The user-facing half of the EMPAIA Workbench v3 integration. Lists the examination's slides, lets the pathologist mark regions of interest with xOpat's own annotation tools, submits them to the app as a STANDALONE job, tracks progress, and renders the results — annotations, class values, scalar primitives and pixel-map overlays. Requires the 'empaia-workbench' module and a workbench client embedding the viewer."
+        "longDescription": "The user-facing half of the EMPAIA Workbench v3 integration. Lists the examination's slides, lets the pathologist mark regions of interest with xOpat's own annotation tools, submits them to the app as standalone or postprocessing jobs, records reports the app declares, tracks progress, and renders the results — annotations, class values, scalar primitives and pixel-map overlays. Requires the 'empaia-workbench' module and a workbench client embedding the viewer."
     },
     "panel": {
         "title": "EMPAIA Analysis"
@@ -21,7 +21,8 @@
     "slides": {
         "title": "Slides",
         "empty": "This examination contains no slides.",
-        "open": "open"
+        "open": "open",
+        "nth": "Slide {{n}}"
     },
     "mode": {
         "label": "Mode",
@@ -32,7 +33,8 @@
         "builtOn": "Built on analysis",
         "builtOnChange": "Change",
         "builtOnPick": "Show a different earlier analysis to build this step on it.",
-        "waitingFor": "Waiting for the {{mode}} analysis"
+        "waitingFor": "Waiting for the {{mode}} analysis",
+        "report": "Report"
     },
     "roi": {
         "title": "Regions of interest",
@@ -82,7 +84,7 @@
         "notStoredCount": "{{count}} region(s) could not be stored in the workbench.",
         "createJobRoi": "Create job ROI",
         "notAccepted": "Regions are stored, but this analysis cannot take them as input.",
-        "large": "This region is {{width}} × {{height}} px ({{mp}} MP), larger than {{limit}} MP, so it was not analysed straight away. Run it from the panel if you mean to — it may take long."
+        "large": "This region is {{width}} × {{height}} px ({{mp}} MP), larger than {{limit}} MP, so it was not analysed straight away. Run it from the New analysis tab if you mean to — it may take long."
     },
     "jobs": {
         "title": "Analyses",
@@ -91,7 +93,6 @@
         "empty": "No analyses for this slide yet.",
         "noMatches": "No analysis matches this search.",
         "noSlide": "No slide open",
-        "summary": "{{total}} analyses · {{running}} running · {{shown}} shown on the slide.",
         "searchPlaceholder": "Search by id, app, status or error…",
         "shownCount": "{{shown}} of {{total}} analyses shown on the slide",
         "capped": "Showing {{shown}} of {{total}} — refine the search to see the rest.",
@@ -104,9 +105,7 @@
         "delete": "Delete analysis",
         "showOutput": "Show this analysis on the slide (right-click: only this one)",
         "hideOutput": "Take this analysis off the slide (right-click: only this one)",
-        "soloLatest": "Newest only",
         "soloLatestHint": "Show only the newest finished analysis — the default view.",
-        "hideAll": "Hide all",
         "noCompleted": "No analysis has finished yet.",
         "visibilityFailed": "The analysis results could not be shown.",
         "runningBadge": "{{count}} analysis running",
@@ -153,19 +152,20 @@
         },
         "draft": "staging",
         "draftHint": "The run you are assembling. Add regions to it, then run it.",
-        "showAll": "Show all",
         "showAllHint": "Show every analysis the list is filtered to, up to the display limit.",
         "showAllCapped": "Showing the {{shown}} newest of {{total}} — more at once makes the slide unreadable.",
         "mode": {
             "all": "All steps",
             "standalone": "Standalone",
             "preprocessing": "Preprocessing",
-            "postprocessing": "Postprocessing"
+            "postprocessing": "Postprocessing",
+            "report": "Report"
         },
         "modeShort": {
             "standalone": "run",
             "preprocessing": "pre",
-            "postprocessing": "post"
+            "postprocessing": "post",
+            "report": "report"
         },
         "pollFailed": "The analyses list stopped updating because the workbench did not answer. Any action starts it again.",
         "noInputsToFocus": "This analysis has no regions on the slide to go to.",
@@ -173,7 +173,41 @@
         "finished": "Analysis {{id}} finished.",
         "finishedFailed": "Analysis {{id}} {{status}}.",
         "openAnalysis": "Open",
-        "focusInputs": "Show regions"
+        "focusInputs": "Show regions",
+        "reportOpen": "open",
+        "reportOpenHint": "Recorded by you, not run. It stays editable and the workbench finalizes it when the examination closes.",
+        "reportAdd": "Put this analysis's results into the examination report. Saved right away; a result already in the report under the same name is replaced.",
+        "reportRemove": "Take this analysis's results out of the examination report.",
+        "reportFailed": "The report could not be updated.",
+        "hideAllHint": "Take every analysis off the slide.",
+        "filterHint": "Filter analyses by state",
+        "modeHint": "Filter analyses by step",
+        "report": {
+            "title": "Report",
+            "draft": "draft",
+            "draftHint": "The examination report. Changes are saved right away; the workbench finalizes the report when the examination is closed.",
+            "filledCount": "{{filled}} of {{total}} filled",
+            "emptySlot": "not chosen yet",
+            "fromRun": "from analysis",
+            "fromElsewhere": "from an analysis not listed for this slide",
+            "locateHint": "Show this analysis in the list",
+            "locateElsewhere": "That analysis is not listed for this slide — it was run on another slide.",
+            "removeHint": "Take this result out of the report",
+            "howToAdd": "On the Analyses tab, tick the box at the end of a finished analysis to put its results into the report.",
+            "summary": "Report: {{filled}} of {{total}} results chosen.",
+            "entriesTitle": "Your entries",
+            "save": "Save report",
+            "saved": "Saved to the report.",
+            "unsaved": "Unsaved changes",
+            "loadFailed": "The saved entries could not be read; what you save now replaces them.",
+            "openTab": "Open the report"
+        },
+        "tabs": {
+            "run": "New analysis",
+            "analyses": "Analyses",
+            "report": "Report"
+        },
+        "showAnalyses": "Show analyses"
     },
     "results": {
         "title": "Results",
@@ -308,6 +342,12 @@
         "regionReady": "Region ready",
         "stillNeeded": "Still needed: {{names}}",
         "run": "Run analysis",
-        "missingToast": "{{count}} analysis input(s) still need a value. They are marked in the panel."
+        "missingToast": "{{count}} analysis input(s) still need a value. They are marked on the New analysis tab.",
+        "hintReport": "Values you write into the report yourself. Saving again replaces them; the workbench finalizes the report when the examination is closed.",
+        "hintAuthored": "This step is not computed by the app — you record its result here, and it is submitted as the step's output.",
+        "outputsTitle": "Results you record",
+        "saveReport": "Save report",
+        "submitResult": "Submit result",
+        "titleReportTyped": "Your entries"
     }
 }
