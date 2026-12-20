@@ -52,6 +52,10 @@ composable deployment setup.
 * Storage: an update or delete queued behind a refused create is dropped instead of getting stuck.
 * Split slides wait for every background item and report their errors.
 * Region links land on the right spot in a flipped viewport.
+* RPC auth: a verifier that cannot reach its identity backend no longer reads as a logout. It throws
+  `XOPAT_SERVER.RpcAuthUnavailableError` and core answers 503 `RPC_VERIFIER_UNAVAILABLE`, retriable
+  (still refused); refusals stay 401. `HttpClient` waits at least `Retry-After` (up to 30 s) before
+  retrying a 429 / 503 from its own origin.
 
 
 ### 3.3.2

@@ -35,12 +35,12 @@ const listen = (server) => new Promise((resolve) => server.listen(0, "127.0.0.1"
 const closeServer = (server) => new Promise((resolve) => { server.closeAllConnections?.(); server.close(() => resolve()); });
 
 /** A viewer server: real runtime, real socket server, faked session/deployment hooks. */
-async function startViewer({ secure = {}, cookieless = false, bound = true, modules = { demo: { enabled: true } }, onWarn } = {}) {
+async function startViewer({ secure = {}, cookieless = false, bound = true, modules = { demo: { enabled: true } }, onWarn, auth = {} } = {}) {
     const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "xo-transport-"));
     const quiet = { info() {}, warn(...args) { onWarn?.(args.join(" ")); }, error() {}, debug() {}, log() {} };
     const runtime = new XopatServerRuntime({
         root: scratch, pluginsDir: path.join(scratch, "plugins"), modulesDir: path.join(scratch, "modules"),
-        cacheDir: path.join(scratch, "cache"), logger: quiet, auth: {},
+        cacheDir: path.join(scratch, "cache"), logger: quiet, auth,
     });
     const session = { id: SESSION_ID, csrfToken: CSRF, allowedProxies: "ALL" };
     const coreView = {
@@ -317,6 +317,28 @@ test("capabilities gate a route like an RPC method: fail closed without a verifi
         const { ws } = await rawUpgrade(viewer.url("gated"), viewer.headers());
         ws.send(JSON.stringify({ type: core.SOCKET_HELLO, csrf: CSRF }));
         expect(await closeOf(ws)).toEqual({ code: 4403, reason: "RPC_CAP_DENIED" });
+    } finally { await viewer.close(); }
+});
+
+test("a verifier with no verdict closes 4503 (retriable), not 4401 @unit @security", async () => {
+    // Same gate as RPC: an identity backend that timed out is "try again", not "logged out".
+    const authJs = require(`${NODE}/auth.js`);
+    authJs.registerRpcAuthVerifier("test-socket-down", async () => {
+        throw new authJs.RpcAuthUnavailableError("backend timed out");
+    });
+    const viewer = await startViewer({
+        auth: { verifyRpcAuth: authJs.verifyRpcAuth },
+        secure: { rpcVerifiers: { default: { verifiers: ["test-socket-down"] } } },
+    });
+    try {
+        let ran = false;
+        viewer.runtime.registerSocketRoute("verified", async () => { ran = true; }, {}, viewer.owner);
+        const { ws } = await rawUpgrade(viewer.url("verified"), viewer.headers());
+        ws.send(JSON.stringify({ type: core.SOCKET_HELLO, csrf: CSRF }));
+        const closed = await closeOf(ws);
+        expect(closed).toEqual({ code: 4503, reason: "RPC_VERIFIER_UNAVAILABLE" });
+        expect(core.isRetriableStatus(core.statusForCloseCode(closed.code))).toBe(true);
+        expect(ran).toBe(false);
     } finally { await viewer.close(); }
 });
 

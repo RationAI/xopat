@@ -199,6 +199,29 @@ function xopatSessionHeaders(): Record<string, string> {
 }
 
 /**
+ * Longest server-requested wait (`Retry-After`) a retry honours. A server asking
+ * for more is saying "not within this request": the failure is surfaced instead
+ * of retrying early against its wish, or sleeping past the request deadline.
+ */
+const MAX_RETRY_AFTER_MS = 30_000;
+
+/**
+ * `Retry-After` in ms — delta-seconds or an HTTP-date (RFC 9110 §10.2.3) — or
+ * `null` when absent or unreadable.
+ */
+export function parseRetryAfterMs(value: string | null | undefined, now: number = Date.now()): number | null {
+    if (typeof value !== "string") return null;
+    const text = value.trim();
+    if (!text) return null;
+    if (/^\d+$/.test(text)) return Number(text) * 1000;
+    // An HTTP-date always names its day and month; without letters `Date.parse`
+    // happily reads "-1" or "1.5" as a year.
+    if (!/[a-z]/i.test(text)) return null;
+    const at = Date.parse(text);
+    return Number.isFinite(at) ? Math.max(0, at - now) : null;
+}
+
+/**
  * The form of a URL that may appear in an error message.
  *
  * `HTTPError.message` reaches the console, toasts, logs and LLM transcripts, so it
@@ -437,6 +460,28 @@ export class HttpClient extends XOpatRemoteEndpoint {
         }
     }
 
+    /**
+     * Wait before retry number `attempt` after the error response `res`, or
+     * `null` when the server asked for longer than `MAX_RETRY_AFTER_MS` (do not
+     * retry).
+     *
+     * Exponential backoff, stretched to `Retry-After` on a 429 / 503. Only from
+     * OUR origin, for the same reason `_isRetriable` only takes `retriable` from
+     * it: a foreign upstream must not dictate our retry timing (stall every
+     * request for 30 s, or cancel our retries outright). Our server sends it when
+     * a verifier's backend is down (`RPC_VERIFIER_UNAVAILABLE`), so retries
+     * against a cold backend spread out instead of piling up.
+     */
+    private _retryDelay(attempt: number, res: Response, url?: string): number | null {
+        const backoff = Math.min(1000 * 2 ** (attempt - 1), 8000);
+        if (res.status !== 429 && res.status !== 503) return backoff;
+        if (!this._isAppOriginUrl(url)) return backoff;
+        const requested = parseRetryAfterMs(res.headers?.get?.("Retry-After"));
+        if (requested === null) return backoff;
+        if (requested > MAX_RETRY_AFTER_MS) return null;
+        return Math.max(backoff, requested);
+    }
+
     /** Backoff wait; ends early when `signal` aborts, so the next attempt sees the abort at once. */
     private _delay(ms: number, signal?: AbortSignal | null): Promise<void> {
         if (signal?.aborted) return Promise.resolve();
@@ -602,10 +647,11 @@ export class HttpClient extends XOpatRemoteEndpoint {
                         }
                     }
 
-                    if (this._isRetriable(res.status, text, url) && attempt < this.maxRetries) {
+                    const wait = this._isRetriable(res.status, text, url) && attempt < this.maxRetries
+                        ? this._retryDelay(attempt + 1, res, url) : null;
+                    if (wait !== null) {
                         attempt += 1;
-                        const backoff = Math.min(1000 * 2 ** (attempt - 1), 8000);
-                        await this._delay(backoff);
+                        await this._delay(wait, effectiveSignal);
                         continue;
                     }
 
@@ -814,10 +860,11 @@ export class HttpClient extends XOpatRemoteEndpoint {
                             }
                         }
 
-                        if (this._isRetriable(res.status, text, url) && attempt < maxRetries) {
+                        const wait = this._isRetriable(res.status, text, url) && attempt < maxRetries
+                            ? this._retryDelay(attempt + 1, res, url) : null;
+                        if (wait !== null) {
                             attempt += 1;
-                            const backoff = Math.min(1000 * 2 ** (attempt - 1), 8000);
-                            await this._delay(backoff, signal);
+                            await this._delay(wait, signal);
                             continue;
                         }
 

@@ -72,6 +72,9 @@ test("everything else is a transient and must keep its retries", { tag: ["@unit"
     expect(isAuthError({ statusCode: 500 })).toBe(false);
     expect(isAuthError({ statusCode: 502 })).toBe(false);
     expect(isAuthError({ code: "RPC_TIMEOUT" })).toBe(false);
+    // A verifier that could not reach its identity backend has no verdict: core answers
+    // 503 + retriable, and the code deliberately avoids the RPC_AUTH prefix.
+    expect(isAuthError({ statusCode: 503, code: "RPC_VERIFIER_UNAVAILABLE" })).toBe(false);
     expect(isAuthError(new Error("Failed to fetch"))).toBe(false);
     expect(isAuthError(null)).toBe(false);
     expect(isAuthError(undefined)).toBe(false);
