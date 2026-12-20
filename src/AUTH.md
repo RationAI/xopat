@@ -793,6 +793,12 @@ its verifier before any request. This mirrors the client
 `sub`/`oid`/`upn`/`preferred_username`/`email`. See the *"The principal"* section
 of `server/node/README.md`.
 
+**A verifier that cannot reach its backend throws `RpcAuthUnavailableError`, not a
+plain error.** A plain throw is a refusal (401, final); the unavailable error is
+still refused but leaves as 503 `RPC_VERIFIER_UNAVAILABLE` with `retriable: true`,
+so `HttpClient` retries it instead of the user seeing a logout. See *"Refused vs.
+no verdict"* in `server/node/README.md`.
+
 Enable per context under `core.server.secure.rpcVerifiers.<contextId>`:
 
 ```json

@@ -210,6 +210,13 @@ Available options:
   Absent the flag: `429` retries, `5xx` retries except `504` + `code:
   "RPC_TIMEOUT"`, everything else does not.
 
+  Retries back off exponentially (1 s, 2 s, 4 s, capped at 8 s). A `429` / `503`
+  from **our own origin** carrying `Retry-After` (seconds or an HTTP-date)
+  stretches the wait to at least that value; a `Retry-After` above 30 s is not
+  retried at all — the server said "not within this request". Our server sends
+  it with `RPC_VERIFIER_UNAVAILABLE` when a verifier's backend is down. A
+  cross-origin `Retry-After` is ignored, like a cross-origin `retriable`.
+
 ---
 
 ## 3. Making requests

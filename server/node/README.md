@@ -346,6 +346,41 @@ for a context runs against a cleared `req.user` and only a user it produced coun
 Otherwise an identity-less verifier in one context would inherit the identity
 another context had established.
 
+#### Refused vs. no verdict (`RpcAuthUnavailableError`)
+
+A verifier that calls out (a session backend, an introspection endpoint, a JWKS
+fetch, an LDAP bind) can fail in two ways that mean different things:
+
+- **refused** — the caller is not who it claims, or is not signed in. Return
+  `{ ok: false }` or throw any error. Answered **401 `RPC_AUTH_FAILED`**, final.
+- **no verdict** — the backend could not be reached, timed out or answered 5xx.
+  Throw `XOPAT_SERVER.RpcAuthUnavailableError` (also on the `serverApi` handed to
+  `register`):
+
+  ```js
+  throw new serverApi.RpcAuthUnavailableError("Could not reach the session backend", { retryAfterMs: 2000 });
+  ```
+
+  Answered **503 `RPC_VERIFIER_UNAVAILABLE`** with `retriable: true` (and
+  `Retry-After` when `retryAfterMs` is set). The client's retry loop picks it up
+  instead of treating a slow backend as a logout, and waits at least
+  `Retry-After` before the next attempt (up to 30 s; beyond that it gives up), so
+  set `retryAfterMs` to spread retries against a cold backend.
+
+Both stay **fail-closed**: the request is refused and nothing is authorized; only
+the status, the code and `retriable` differ. An error whose `code` is
+`"RPC_VERIFIER_UNAVAILABLE"` counts even without the class, so a verifier bundled
+with its own copy works. The code deliberately does not start with `RPC_AUTH`:
+clients match that prefix as a refusal.
+
+How a set combines (see *Verifier mode*): in `"all"`, any refusal refuses, and
+otherwise any unavailable verifier makes the whole set unavailable. In `"any"`,
+any pass passes; otherwise any unavailable verifier makes it unavailable, since
+the one that could not answer might have passed. Only a set where every verifier
+refused is a refusal. The same mapping applies to proxy verifiers (503), to socket
+routes (close `4503`, retriable) and to `requireRpcAuthContext` (an
+`RpcAuthContextError` with code `RPC_VERIFIER_UNAVAILABLE` and `retriable: true`).
+
 ### Configuring RPC verifiers
 
 Verifiers live under `server.secure.rpcVerifiers` (the legacy key
@@ -455,6 +490,7 @@ turned verification off" is not a licence to hand out an API key.
 | `{ enabled: false }` | `RPC_AUTH_CONTEXT_DISABLED` |
 | entry with no verifiers | `RPC_AUTH_CONTEXT_NO_VERIFIERS` |
 | verifiers ran and failed | `RPC_AUTH_CONTEXT_FAILED` |
+| a verifier had no verdict (backend unreachable) | `RPC_VERIFIER_UNAVAILABLE` (`retriable: true`) |
 | verified, but identity-less (e.g. `bearer` only) | `RPC_AUTH_CONTEXT_NO_PRINCIPAL` |
 | caller passed no context id at all | `RPC_AUTH_CONTEXT_INVALID` |
 

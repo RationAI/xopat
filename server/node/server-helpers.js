@@ -58,6 +58,7 @@ const {
     requireRpcAuthContext,
     resolveVerifierContext,
     RpcAuthContextError,
+    RpcAuthUnavailableError,
     setSessionAllowedProxies,
     proxyAliasAllowedForSession,
     checkProxyCredentialGate,
@@ -547,6 +548,10 @@ function createServerHelpers(runtime) {
     // ("core" / "default" / "") are aliases; a named sub-context never falls back.
     requireRpcAuthContext,
     RpcAuthContextError,
+    // Throw from a verifier that has NO verdict (backend unreachable / timed out /
+    // 5xx). Still refused, but as 503 RPC_VERIFIER_UNAVAILABLE + retriable instead
+    // of 401, so a slow identity backend does not read as a logout.
+    RpcAuthUnavailableError,
     // HS256 verify primitive, so a module that mints its own token (saml-auth)
     // can verify it without re-implementing JWT parsing.
     verifyJwtToken,

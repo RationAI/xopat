@@ -67,9 +67,59 @@ function getVerifierEntries(verifiers) {
     return [];
 }
 
+/**
+ * Thrown by a verifier that has NO verdict: its identity backend could not be
+ * reached, timed out, or answered 5xx. Distinct from a refusal (any other throw,
+ * or `{ok: false}`), which says the caller is not who it claims.
+ *
+ * Still fail-closed — the request is refused either way — but a refusal leaves
+ * as 401 `RPC_AUTH_FAILED` (final), and this leaves as 503
+ * `RPC_VERIFIER_UNAVAILABLE` with `retriable: true`, so the client's retry
+ * budget absorbs a slow backend instead of presenting it as a logout.
+ *
+ * The code deliberately does NOT start with `RPC_AUTH`: clients match that
+ * prefix as an auth refusal.
+ */
+class RpcAuthUnavailableError extends Error {
+    constructor(message, { retryAfterMs, cause } = {}) {
+        super(message, cause !== undefined ? { cause } : undefined);
+        this.name = "RpcAuthUnavailableError";
+        this.code = "RPC_VERIFIER_UNAVAILABLE";
+        this.retriable = true;
+        if (Number.isFinite(retryAfterMs) && retryAfterMs > 0) this.retryAfterMs = retryAfterMs;
+    }
+}
+
+/**
+ * By code as well as by class: a verifier bundled into its own `.server-dist`
+ * may hold a different copy of the class, and the code is the contract.
+ */
+function isVerifierUnavailable(error) {
+    return error instanceof RpcAuthUnavailableError || error?.code === "RPC_VERIFIER_UNAVAILABLE";
+}
+
+/** `Retry-After` header (seconds) for an unavailable verdict, or nothing. */
+function retryAfterHeaders(error) {
+    const ms = Number(error?.retryAfterMs);
+    return Number.isFinite(ms) && ms > 0 ? { "Retry-After": String(Math.ceil(ms / 1000)) } : {};
+}
+
+/**
+ * Run a verifier set. Three outcomes:
+ *   - `{ok: true}` — passed;
+ *   - `{ok: false, error}` — refused;
+ *   - `{ok: false, unavailable: true, error}` — no verdict (see RpcAuthUnavailableError).
+ *
+ * "all": any refusal refuses (a later refusal outranks an earlier unavailable,
+ * so an unavailable verifier does not stop the loop); otherwise any unavailable
+ * is unavailable. "any": any pass passes; otherwise any unavailable is
+ * unavailable, because the verifier that could not answer might have passed;
+ * only a set where every verifier refused is a refusal.
+ */
 async function runVerifierSet(verifierRegistry, verifierEntries, mode, contextBuilder) {
     let passedCount = 0;
     let firstError = null;
+    let unavailableError = null;
     // Last *successful* verifier's return value + name. In "any" mode we return
     // on the first pass; in "all" mode every verifier must pass, and the last one
     // that produced a user wins (mirrors `req.user` being overwritten in order).
@@ -102,6 +152,10 @@ async function runVerifierSet(verifierRegistry, verifierEntries, mode, contextBu
                 if (mode === "all") break;
             }
         } catch (e) {
+            if (isVerifierUnavailable(e)) {
+                unavailableError = unavailableError || e;
+                continue;
+            }
             firstError = firstError || e;
             if (mode === "all") break;
         }
@@ -110,8 +164,14 @@ async function runVerifierSet(verifierRegistry, verifierEntries, mode, contextBu
     const shouldPass =
         (mode === "all" && passedCount === verifierEntries.length) ||
         (mode === "any" && passedCount > 0);
+    if (shouldPass) return { ok: true, error: null, result: lastResult, verifierName: lastName };
 
-    return { ok: shouldPass, error: firstError, result: lastResult, verifierName: lastName };
+    // "all" with a refusal is a refusal; otherwise an unavailable verifier means
+    // there is no verdict (in "any", every pass already returned above).
+    if (unavailableError && !(mode === "all" && firstError)) {
+        return { ok: false, unavailable: true, error: unavailableError, result: null, verifierName: null };
+    }
+    return { ok: false, error: firstError, result: lastResult, verifierName: lastName };
 }
 
 // ── The principal ────────────────────────────────────────────────────────────
@@ -342,6 +402,13 @@ async function verifyProxyAuth(req, res, core, alias, proxyConfig, upstream) {
     const result = await runVerifierSet(proxyAuthVerifiers, verifierEntries, mode, (name, verifierConfig) => ({
         req, core, alias, proxyConfig, upstream, verifierName: name, verifierConfig
     }));
+    if (!result.ok && result.unavailable) {
+        // Still refused — only the status says "try again", not "you are not allowed".
+        authLog().warn(`Proxy auth unavailable for alias '${alias}':`, result.error);
+        res.writeHead(503, { "Content-Type": "text/plain", ...retryAfterHeaders(result.error) });
+        res.end(`Service unavailable: could not verify the caller for '${alias}'`);
+        return false;
+    }
     if (!result.ok) {
         authLog().warn(`Proxy auth failed for alias '${alias}':`, result.error || "all verifiers failed");
         res.writeHead(401, { "Content-Type": "text/plain" });
@@ -406,7 +473,11 @@ async function runRpcVerifiers(req, core, verifierContextCfg, meta = {}) {
         // or identity-less one must not leave the previous context's user behind.
         if (req.user === undefined) req.user = priorUser;
     }
-    if (!result.ok) return { ok: false, user: null, error: result.error };
+    if (!result.ok) {
+        return result.unavailable
+            ? { ok: false, unavailable: true, user: null, error: result.error }
+            : { ok: false, user: null, error: result.error };
+    }
 
     // Prefer the verifier's explicit return value over the `req.user` side
     // channel: the former may already be a mapped principal, the latter is the
@@ -421,11 +492,21 @@ async function runRpcVerifiers(req, core, verifierContextCfg, meta = {}) {
 
 async function verifyRpcAuth(req, res, core, verifierContextCfg, meta = {}) {
     const result = await runRpcVerifiers(req, core, verifierContextCfg, meta);
+    const target = `${meta.kind || "unknown"}/${meta.item?.id || meta.itemId || "unknown"}/${meta.method || "unknown"}`;
+    if (!result.ok && result.unavailable) {
+        // Fail-closed all the same; 503 + retriable tells the client this is
+        // "no verdict yet", not "logged out" (see RpcAuthUnavailableError).
+        authLog().warn(`[rpc-auth] unavailable for ${target}:`, result.error);
+        res.writeHead(503, { "Content-Type": "application/json", ...retryAfterHeaders(result.error) });
+        res.end(JSON.stringify({
+            error: "Service unavailable: could not verify the caller",
+            code: "RPC_VERIFIER_UNAVAILABLE",
+            retriable: true,
+        }));
+        return { ok: false };
+    }
     if (!result.ok) {
-        authLog().warn(
-            `[rpc-auth] failed for ${meta.kind || "unknown"}/${meta.item?.id || meta.itemId || "unknown"}/${meta.method || "unknown"}:`,
-            result.error || "all verifiers failed"
-        );
+        authLog().warn(`[rpc-auth] failed for ${target}:`, result.error || "all verifiers failed");
         res.writeHead(401, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ error: `Unauthorized: RPC auth failed`, code: "RPC_AUTH_FAILED" }));
         return { ok: false };
@@ -667,6 +748,14 @@ async function requireRpcAuthContext(ctx, contextId) {
             itemId: ctx.itemId,
             method: ctx.method,
         });
+        if (!result.ok && result.unavailable) {
+            const err = new RpcAuthContextError(
+                `Auth context '${canonicalId}' could not be verified now: ${result.error?.message || "verifier unavailable"}`,
+                "RPC_VERIFIER_UNAVAILABLE"
+            );
+            err.retriable = true;
+            throw err;
+        }
         if (!result.ok) {
             throw new RpcAuthContextError(
                 `Auth context '${canonicalId}' verification failed: ${result.error?.message || "all verifiers failed"}`,
@@ -862,6 +951,8 @@ module.exports = {
     registerRpcAuthVerifier,
     verifyRpcAuth,
     runRpcVerifiers,
+    RpcAuthUnavailableError,
+    isVerifierUnavailable,
     requireRpcAuthContext,
     lookupVerifierContext,
     resolveVerifierContext,
