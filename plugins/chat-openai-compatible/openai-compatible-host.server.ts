@@ -26,13 +26,14 @@ function providerFactoryFor(
     apiKey: string | undefined,
     headers: Record<string, string>,
     includeUsage: boolean,
+    structuredOutputs: boolean,
     fetchImpl: any
 ): (modelId: string) => any {
     // `includeUsage` belongs in the digest like every other connection-shaping input:
     // it is baked into the factory, so a cache keyed without it would keep serving the
     // old setting and make toggling the switch look like it does nothing until a restart.
     const digest = createHash("sha256")
-        .update(JSON.stringify([instanceId, baseURL, apiKey || "", headers, includeUsage]))
+        .update(JSON.stringify([instanceId, baseURL, apiKey || "", headers, includeUsage, structuredOutputs]))
         .digest("hex");
     let factory = providerFactoryCache.get(digest);
     if (!factory) {
@@ -40,7 +41,11 @@ function providerFactoryFor(
         // otherwise fetches with the global `fetch`, so only the baseURL was ever vetted and
         // everything the SDK derived from it afterwards egressed unguarded. `safeFetch` vets the
         // destination (private/metadata IP rejection, no-redirect) on every request it makes.
-        factory = createOpenAICompatible({ name: instanceId, baseURL, apiKey, headers, includeUsage, fetch: fetchImpl }) as any;
+        factory = createOpenAICompatible({
+            name: instanceId, baseURL, apiKey, headers, includeUsage,
+            supportsStructuredOutputs: structuredOutputs,
+            fetch: fetchImpl,
+        }) as any;
         providerFactoryCache.set(digest, factory!);
     }
     return factory!;
@@ -251,6 +256,17 @@ function buildOpenAICompatibleProviderType(input: {
                     + "(stream_options.include_usage), so the Token usage panel can show them. "
                     + "If turns start failing after enabling this, the backend rejects the field — turn it back off.",
             },
+            // Off by default for the same reason as includeUsage: the SDK sends
+            // `response_format: json_schema` only when told the endpoint honours it,
+            // and otherwise falls back to plain JSON mode. Only the operator knows.
+            {
+                key: "structuredOutputs",
+                label: "Structured outputs (JSON schema)",
+                input: "checkbox",
+                defaultValue: false,
+                description: "The endpoint honours response_format json_schema (vLLM guided decoding, "
+                    + "llama.cpp grammar, recent Ollama). When off, a caller's JSON schema is sent as plain JSON mode.",
+            },
         ],
     };
 }
@@ -350,6 +366,8 @@ export async function ensureChatProviderRegistered(ctx: any, _clientInput: any =
     // configSchema entry for why this is opt-in rather than opt-out.
     // `"true"` too: ENV-substituted booleans arrive as strings (`<% VAR:-false %>`).
     const includeUsage = defaults.includeUsage === true || defaults.includeUsage === "true";
+    // Same rules as includeUsage: deployment-only, explicit true, ENV strings tolerated.
+    const structuredOutputs = defaults.structuredOutputs === true || defaults.structuredOutputs === "true";
     // `providerDefaults.apiKey` carries three states: a string is the operator key,
     // absent/"" means "a key is required but none is configured" (discovery stays
     // off until someone supplies one — BYOK included), and `false` is the operator
@@ -390,6 +408,7 @@ export async function ensureChatProviderRegistered(ctx: any, _clientInput: any =
             defaultModelId,
             defaultTranscriptionModelId,
             includeUsage,
+            structuredOutputs,
             transcriptionPromptMaxChars,
         },
         fixedSecrets: {
@@ -479,7 +498,8 @@ export async function ensureChatProviderRegistered(ctx: any, _clientInput: any =
                 // their backend accepts `stream_options` turns this on. Anything other than
                 // an explicit true stays false, so a stray string can never enable it.
                 const includeUsage = config.includeUsage === true || config.includeUsage === "true";
-                return providerFactoryFor(instance.id, baseURL, apiKey, headers, includeUsage, modelFetch)(modelId);
+                const structuredOutputs = config.structuredOutputs === true || config.structuredOutputs === "true";
+                return providerFactoryFor(instance.id, baseURL, apiKey, headers, includeUsage, structuredOutputs, modelFetch)(modelId);
             },
             // OPTIONAL transcription capability: `@ai-sdk/openai-compatible`
             // ships no transcription model, so the module's reusable shim

@@ -181,6 +181,9 @@ export async function ensureMedGemmaProvider(ctx: any, _clientInput: any = {}) {
     const baseUrl = pick(defaults.baseUrl, input.baseUrl, "")!;
     const defaultModelId = pick(defaults.defaultModelId, input.defaultModelId, "medgemma-4b-it")!;
     const apiKey = pick(defaults.apiKey, input.apiKey, "")!;
+    // Deployment-only (never `input`): the endpoint honours `response_format: json_schema`.
+    // Off sends a caller's schema as plain JSON mode. See chat-openai-compatible.
+    const structuredOutputs = defaults.structuredOutputs === true || defaults.structuredOutputs === "true";
     // NOTE: there is deliberately no `validateUpstream` switch any more. Self-hosted
     // MedGemma usually runs on an internal host, which the SSRF guard rejects by
     // design — the supported way to reach it is the operator allowlist
@@ -195,7 +198,7 @@ export async function ensureMedGemmaProvider(ctx: any, _clientInput: any = {}) {
         contextId,
         authType,
         requiresLogin,
-        fixedConfig: { baseUrl, defaultModelId },
+        fixedConfig: { baseUrl, defaultModelId, structuredOutputs },
         fixedSecrets: { apiKey },
         contexts,
     });
@@ -237,7 +240,8 @@ export async function ensureMedGemmaProvider(ctx: any, _clientInput: any = {}) {
                 await validateUpstreamUrl(baseURL);
                 const key = typeof secrets.apiKey === "string" && secrets.apiKey ? String(secrets.apiKey) : undefined;
                 const headers = buildHeaders(config, secrets);
-                return createOpenAICompatible({ name: instance.id, baseURL, apiKey: key, headers })(modelId);
+                const supportsStructuredOutputs = config.structuredOutputs === true || config.structuredOutputs === "true";
+                return createOpenAICompatible({ name: instance.id, baseURL, apiKey: key, headers, supportsStructuredOutputs })(modelId);
             },
         },
         providerType,

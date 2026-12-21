@@ -161,6 +161,100 @@ test("a fenced reply under jsonMode is returned as raw text, not thrown @unit", 
     expect(out.finishReason).toBe("stop");
 });
 
+// ---- JSON schema -------------------------------------------------------------
+
+const SCHEMA = {
+    type: "object",
+    properties: { grade: { type: "string", enum: ["G1", "G2"] } },
+    required: ["grade"],
+    additionalProperties: false,
+};
+
+/** A `fetch` that fails each request whose body matches `reject(body)` with a 400 naming the format. */
+function rejectingFetch(reject, reply) {
+    const bodies = [];
+    const fetch = async (_url, init) => {
+        const body = JSON.parse(String(init.body));
+        bodies.push(body);
+        if (reject(body)) {
+            return new Response(JSON.stringify({ error: { message: "Invalid parameter: response_format json_schema is not supported", type: "invalid_request_error" } }),
+                { status: 400, headers: { "content-type": "application/json" } });
+        }
+        return new Response(JSON.stringify(reply(body)), { status: 200, headers: { "content-type": "application/json" } });
+    };
+    return { fetch, bodies };
+}
+
+test("jsonSchema reaches the OpenAI Responses API as text.format json_schema @unit", async () => {
+    const { fetch, bodies } = recordingFetch(responsesReply('{"grade":"G1"}'));
+    install({ model: createOpenAI({ apiKey: "k", fetch })("m-1") });
+    const { runVisionInference } = await loadInference();
+    const out = await runVisionInference({}, ask({ jsonSchema: SCHEMA, jsonSchemaName: "chunk 1" }));
+    expect(bodies[0].text?.format?.type).toBe("json_schema");
+    expect(bodies[0].text?.format?.name).toBe("chunk_1");
+    expect(bodies[0].text?.format?.schema?.properties?.grade?.enum).toEqual(["G1", "G2"]);
+    expect(out.outputFormat).toBe("schema");
+    expect(out.text).toBe('{"grade":"G1"}');
+});
+
+test("jsonSchema reaches Chat Completions as response_format.json_schema @unit", async () => {
+    const { fetch, bodies } = recordingFetch(chatCompletion('{"grade":"G2"}'));
+    install({ model: createOpenAI({ apiKey: "k", fetch }).chat("m-1") });
+    const { runVisionInference } = await loadInference();
+    const out = await runVisionInference({}, ask({ jsonSchema: SCHEMA }));
+    expect(bodies[0].response_format?.type).toBe("json_schema");
+    expect(bodies[0].response_format?.json_schema?.name).toBe("reply");
+    expect(out.outputFormat).toBe("schema");
+});
+
+test("openai-compatible sends json_schema only with structured outputs @unit", async () => {
+    const on = recordingFetch(chatCompletion('{"grade":"G1"}'));
+    install({ model: createOpenAICompatible({ name: "i", baseURL: "https://llm.example/v1", apiKey: "k", supportsStructuredOutputs: true, fetch: on.fetch })("m-1"), adapter: "openai-compatible" });
+    let { runVisionInference } = await loadInference();
+    let out = await runVisionInference({}, ask({ jsonSchema: SCHEMA }));
+    expect(on.bodies[0].response_format?.type).toBe("json_schema");
+    expect(out.outputFormat).toBe("schema");
+
+    const off = recordingFetch(chatCompletion('{"grade":"G1"}'));
+    install({ model: createOpenAICompatible({ name: "i", baseURL: "https://llm.example/v1", apiKey: "k", fetch: off.fetch })("m-1"), adapter: "openai-compatible" });
+    ({ runVisionInference } = await loadInference());
+    out = await runVisionInference({}, ask({ jsonSchema: SCHEMA }));
+    expect(off.bodies[0].response_format?.type).toBe("json_object");
+    expect(out.outputFormat).toBe("json");
+});
+
+test("a rejected json_schema steps down to JSON mode, then to no format @unit", async () => {
+    const { fetch, bodies } = rejectingFetch((b) => !!b.response_format, chatCompletion('{"grade":"G1"}'));
+    install({ model: createOpenAI({ apiKey: "k", fetch, }).chat("m-1") });
+    const { runVisionInference } = await loadInference();
+    const out = await runVisionInference({}, ask({ jsonSchema: SCHEMA }));
+    const formats = bodies.map((b) => b.response_format?.type ?? null);
+    // The SDK may retry a 400 itself; what matters is the order of formats tried.
+    expect([...new Set(formats)]).toEqual(["json_schema", "json_object", null]);
+    expect(out.outputFormat).toBe("none");
+});
+
+test("jsonSchema is refused at the boundary when too large or referencing outside itself @unit @security", async () => {
+    const { fetch, bodies } = recordingFetch(chatCompletion("x"));
+    install({ model: createOpenAI({ apiKey: "k", fetch }).chat("m-1") });
+    const { runVisionInference, admitJsonSchema } = await loadInference();
+    const big = { type: "object", description: "x".repeat(70 * 1024) };
+    await expect(runVisionInference({}, ask({ jsonSchema: big }))).rejects.toThrow(/exceeds/);
+    await expect(runVisionInference({}, ask({ jsonSchema: { $ref: "https://evil.example/s.json" } }))).rejects.toThrow(/\$ref/);
+    await expect(runVisionInference({}, ask({ jsonSchema: [1] }))).rejects.toThrow(/plain JSON object/);
+    expect(bodies.length).toBe(0);
+    expect(admitJsonSchema({ $defs: { a: { type: "string" } }, $ref: "#/$defs/a" })).toBeTruthy();
+});
+
+test("without jsonSchema the request carries no schema and reports its format @unit", async () => {
+    const { fetch, bodies } = recordingFetch(chatCompletion('{"ok":true}'));
+    install({ model: createOpenAI({ apiKey: "k", fetch }).chat("m-1") });
+    const { runVisionInference } = await loadInference();
+    const out = await runVisionInference({}, ask({ jsonMode: true }));
+    expect(bodies[0].response_format).toEqual({ type: "json_object" });
+    expect(out.outputFormat).toBe("json");
+});
+
 // ---- reasoning effort / service tier ----------------------------------------
 
 test("reasoning effort and service tier are dropped unless the operator allows them @unit @security", async () => {

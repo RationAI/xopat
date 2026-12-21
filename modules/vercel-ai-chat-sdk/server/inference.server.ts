@@ -1,4 +1,4 @@
-import { generateText, Output, NoObjectGeneratedError } from 'ai';
+import { generateText, Output, NoObjectGeneratedError, jsonSchema as toJsonSchema } from 'ai';
 import { ChatServerRegistry, resolveUserScope, normalizeContexts, isProviderAccessError, CHAT_ERR_UNKNOWN_PROVIDER, assertLanguageModelCompatible, type ResolvedTranscriptionModel } from './chatRegistry.server';
 import type { TranscriptionModelV4 } from '@ai-sdk/provider';
 import { createTimeoutLinkedSignal, errorText } from './abort-utils';
@@ -177,6 +177,28 @@ export interface RunVisionInferenceInput {
      */
     jsonMode?: boolean | null;
     /**
+     * A JSON Schema the reply should satisfy. Implies JSON output. Sent to the provider
+     * as its structured-output format (`text.format` / `response_format: json_schema`),
+     * so a provider that supports constrained decoding cannot emit a key, enum value or
+     * range outside it.
+     *
+     * Enforced is NOT verified: the reply is only parsed here, never validated against
+     * the schema, and an endpoint may accept the format and ignore it. Keep the caller's
+     * own checks on every path; `outputFormat` in the result is for measurement only.
+     *
+     * openai-compatible endpoints receive the schema only when the provider instance
+     * sets `structuredOutputs: true`; otherwise the call runs in JSON mode and the result
+     * says `outputFormat: "json"`. Strict mode is on by default there and on OpenAI:
+     * list every property in `required`, set `additionalProperties: false`, and make an
+     * optional key nullable instead of omitting it.
+     *
+     * Bounded at the boundary: a plain object, at most 64 KB serialized, and `$ref` only
+     * to `#/…` inside itself.
+     */
+    jsonSchema?: Record<string, unknown> | null;
+    /** Name for the schema where the provider wants one (OpenAI: `json_schema.name`). Default `reply`. */
+    jsonSchemaName?: string | null;
+    /**
      * Reasoning effort for this call (`none` … `xhigh`). Honoured only when the
      * operator lists it in `inference.allowedReasoningEfforts`; otherwise the
      * operator's `inference.defaultReasoningEffort` (if any) applies and the request
@@ -205,6 +227,62 @@ export interface RunVisionInferenceResult {
     reasoningEffort: string | null;
     /** Service tier passed to the provider (null = provider default). The OpenAI provider itself still drops a tier the model does not support, with a warning. */
     serviceTier: string | null;
+    /**
+     * The response format the successful attempt used: `schema` (the schema was sent),
+     * `json` (JSON mode, including a schema the adapter could not send), `none`.
+     * Says what was ASKED for, not what the reply satisfies.
+     */
+    outputFormat: OutputFormat;
+}
+
+type OutputFormat = 'schema' | 'json' | 'none';
+
+/** Serialized cap on a caller schema: a 10-field reporting chunk with enums is 3–6 KB. */
+const JSON_SCHEMA_MAX_BYTES = 64 * 1024;
+
+/**
+ * The caller's schema, admitted or refused. Refusal throws: a malformed schema is a
+ * caller bug, not a provider limitation, and silently dropping it would hide it.
+ */
+export function admitJsonSchema(raw: unknown): Record<string, unknown> | null {
+    if (raw == null) return null;
+    if (typeof raw !== 'object' || Array.isArray(raw)) throw new Error('jsonSchema must be a plain JSON object.');
+    const proto = Object.getPrototypeOf(raw);
+    if (proto !== Object.prototype && proto !== null) throw new Error('jsonSchema must be a plain JSON object.');
+    let serialized: string;
+    try {
+        serialized = JSON.stringify(raw);
+    } catch {
+        throw new Error('jsonSchema must be serializable JSON.');
+    }
+    if (Buffer.byteLength(serialized, 'utf8') > JSON_SCHEMA_MAX_BYTES) {
+        throw new Error(`jsonSchema exceeds ${JSON_SCHEMA_MAX_BYTES} bytes.`);
+    }
+    // Neither the SDK nor any provider here resolves a reference, so this is defence in
+    // depth: a schema that points outside itself is refused rather than forwarded.
+    const walk = (node: unknown): void => {
+        if (Array.isArray(node)) { node.forEach(walk); return; }
+        if (!node || typeof node !== 'object') return;
+        for (const [k, v] of Object.entries(node as Record<string, unknown>)) {
+            if (k === '$ref' && (typeof v !== 'string' || !v.startsWith('#'))) {
+                throw new Error('jsonSchema may only $ref within itself (#/…).');
+            }
+            walk(v);
+        }
+    };
+    walk(raw);
+    return JSON.parse(serialized);
+}
+
+/** OpenAI's `json_schema.name` grammar: `[A-Za-z0-9_-]{1,64}`. */
+function schemaName(raw: unknown): string {
+    const name = typeof raw === 'string' ? raw.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 64) : '';
+    return name || 'reply';
+}
+
+/** The SDK's own note that it sent JSON mode in place of the schema (openai-compatible without structured outputs). */
+function schemaDowngraded(warnings: unknown): boolean {
+    return Array.isArray(warnings) && warnings.some((w: any) => w?.type === 'unsupported' && w?.feature === 'responseFormat');
 }
 
 export async function runVisionInference(ctx: any, input: RunVisionInferenceInput): Promise<RunVisionInferenceResult> {
@@ -212,6 +290,7 @@ export async function runVisionInference(ctx: any, input: RunVisionInferenceInpu
     if (!input?.providerId) {
         throw new Error("runVisionInference requires a providerId (a dedicated pathology provider instance).");
     }
+    const schema = admitJsonSchema(input.jsonSchema);
     // Spends a provider credential — require an identified caller at the call
     // site so a misconfigured `rpcVerifiers` cannot re-expose it.
     resolveUserScope(ctx);
@@ -292,13 +371,18 @@ export async function runVisionInference(ctx: any, input: RunVisionInferenceInpu
     // Support is per adapter AND per model, and neither is knowable here, so the only
     // honest test is to ask — a caller must never lose an extraction because it wanted
     // stricter output than the endpoint offers.
-    let wantJson = !!input.jsonMode;
+    // Steps down one level at a time (schema → json → none), never up, so every
+    // fallback below is bounded by the number of levels.
+    let format: OutputFormat = schema ? 'schema' : input.jsonMode ? 'json' : 'none';
+    const stepDown = (): OutputFormat => (format === 'schema' ? 'json' : 'none');
+    const outputOption = () => format === 'schema'
+        ? { output: Output.object({ schema: toJsonSchema(schema!), name: schemaName(input.jsonSchemaName) }) }
+        : format === 'json' ? { output: Output.json() } : {};
     // An EMPTY reply is a failure the SDK does not raise. A reasoning model that spends the
     // whole output budget thinking returns `finishReason: "length"` and no text; some also
     // answer nothing under `json_object`. Each condition gets exactly one bounded retry —
     // first more room, then the plain format — so a review is not silently unchecked.
     let raisedCap = false;
-    let droppedJson = false;
     let attempts = 0;
     for (let attempt = 0; ; attempt++) {
         try {
@@ -322,20 +406,21 @@ export async function runVisionInference(ctx: any, input: RunVisionInferenceInpu
                     // its native switch (`text.format` on the OpenAI Responses API,
                     // `response_format` on Chat Completions and openai-compatible).
                     // A raw `providerOptions.openai.response_format` reached none of them.
-                    ...(wantJson ? { output: Output.json() } : {}),
+                    ...outputOption(),
                 });
             } catch (e) {
                 // `Output.json()` parses eagerly and throws on a reply that is not
                 // bare JSON (a fenced block, a truncated object). The caller has
                 // always received raw text and owns the salvage parser — keep that
                 // contract instead of losing the extraction to a stricter parse.
-                if (!wantJson || !NoObjectGeneratedError.isInstance(e)) throw e;
+                if (format === 'none' || !NoObjectGeneratedError.isInstance(e)) throw e;
                 vision.debug('reply under JSON mode did not parse; returning raw text', { modelId, finishReason: e.finishReason ?? null });
                 result = {
                     text: e.text ?? lastStep?.text ?? '',
                     finishReason: e.finishReason ?? lastStep?.finishReason,
                     usage: e.usage ?? lastStep?.usage,
                     reasoningText: lastStep?.reasoningText,
+                    warnings: lastStep?.warnings,
                 } as any;
             }
             const replyText = typeof result?.text === 'string' ? result.text.trim() : '';
@@ -349,10 +434,10 @@ export async function runVisionInference(ctx: any, input: RunVisionInferenceInpu
                     maxOutputTokens = next;
                     continue;
                 }
-                if (!droppedJson && wantJson) {
-                    droppedJson = true;
-                    vision.warn({ modelId, finishReason: finish || null, maxOutputTokens }, 'empty reply under json_object; retrying with the plain format');
-                    wantJson = false;
+                if (format !== 'none') {
+                    const next = stepDown();
+                    vision.warn({ modelId, finishReason: finish || null, maxOutputTokens, format, next }, 'empty reply under a response format; retrying with a looser one');
+                    format = next;
                     continue;
                 }
             }
@@ -368,10 +453,11 @@ export async function runVisionInference(ctx: any, input: RunVisionInferenceInpu
                 maxOutputTokens = Math.max(256, Math.floor(maxOutputTokens / 2));
                 continue;
             }
-            if (wantJson && (msg.includes('response_format') || msg.includes('text.format')
-                || msg.includes('json_object') || msg.includes('responseformat'))) {
-                vision.debug('provider rejected the JSON response format; retrying without it', { modelId });
-                wantJson = false;
+            if (format !== 'none' && (msg.includes('response_format') || msg.includes('text.format')
+                || msg.includes('json_object') || msg.includes('json_schema') || msg.includes('responseformat'))) {
+                const next = stepDown();
+                vision.debug('provider rejected the response format; retrying with a looser one', { modelId, format, next });
+                format = next;
                 continue;
             }
             if (reasoningEffort && (msg.includes('reasoning') || msg.includes('thinking'))) {
@@ -384,6 +470,11 @@ export async function runVisionInference(ctx: any, input: RunVisionInferenceInpu
         }
     }
 
+    if (format === 'schema' && schemaDowngraded((result as any)?.warnings)) {
+        vision.debug({ modelId }, 'adapter cannot send a JSON schema (structuredOutputs off); ran in JSON mode');
+        format = 'json';
+    }
+    const outputFormat = format;
     const text = typeof result?.text === 'string' ? result.text : '';
     // Why the reply looks the way it does — what the client's trace needs to tell a cut-off
     // answer from a model that had nothing to say.
@@ -404,9 +495,9 @@ export async function runVisionInference(ctx: any, input: RunVisionInferenceInpu
         ctx?.requestId && typeof vision.with === 'function' ? vision.with({ requestId: ctx.requestId }) : vision,
         String(ctx?.requestId || `vc${++visionCallSeq}`),
         input,
-        { providerId: runtime.instance.id, model: modelId, text, durationMs: Date.now() - startedAt, finishReason, usage, reasoningChars: reasoning, attempts, reasoningEffort, serviceTier },
+        { providerId: runtime.instance.id, model: modelId, text, durationMs: Date.now() - startedAt, finishReason, usage, reasoningChars: reasoning, attempts, reasoningEffort, serviceTier, outputFormat },
     );
-    return { text, finishReason, usage, reasoningChars: reasoning, attempts, reasoningEffort, serviceTier };
+    return { text, finishReason, usage, reasoningChars: reasoning, attempts, reasoningEffort, serviceTier, outputFormat };
 }
 
 /**
