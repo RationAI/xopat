@@ -36,6 +36,8 @@ export interface VisionCallOutcome {
     reasoningEffort?: string | null;
     /** OpenAI service tier sent (null = provider default). */
     serviceTier?: string | null;
+    /** Response format the successful attempt asked for (`schema` | `json` | `none`). */
+    outputFormat?: string | null;
 }
 
 export interface VisionCallInput {
@@ -123,6 +125,7 @@ export function logVisionCall(
             durationMs: outcome.durationMs,
             ...(outcome.reasoningEffort ? { reasoningEffort: outcome.reasoningEffort } : {}),
             ...(outcome.serviceTier ? { serviceTier: outcome.serviceTier } : {}),
+            ...(outcome.outputFormat ? { outputFormat: outcome.outputFormat } : {}),
         }, 'VISION_CALL');
     } catch (e: any) {
         logger.debug?.({ error: e?.message || String(e) }, 'vision call not logged');

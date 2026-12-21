@@ -383,9 +383,10 @@ runVisionInference(ctx, {
   mediaType,                  // e.g. "image/png"
   maxOutputTokens,            // optional: clamps the server cap DOWN only
   jsonMode,                   // optional: ask the provider for a bare JSON object
+  jsonSchema, jsonSchemaName, // optional: ask the provider to constrain the reply to a schema
   reasoningEffort,            // optional: honoured only if the operator allow-lists it
   serviceTier,                // optional: OpenAI adapter only, allow-listed
-}) // → { text, finishReason, usage, reasoningChars, attempts, reasoningEffort, serviceTier }
+}) // → { text, finishReason, usage, reasoningChars, attempts, reasoningEffort, serviceTier, outputFormat }
 ```
 
 This is the seam the pathology-foundation `vercel`/analyze driver uses; combine it with a hidden
@@ -397,6 +398,20 @@ provider maps to its native switch: `text.format` on the OpenAI Responses API (t
 endpoints. It is best-effort: a provider that rejects it is retried once without it, and a reply
 that still does not parse (a fenced block, a truncated object) is returned as raw text — callers
 keep their salvage parser. Pinned by `test/unit/inference-call-options.test.mjs`.
+
+**`jsonSchema`** goes one step further: `Output.object` sends the schema as `text.format` /
+`response_format: json_schema`, so an endpoint with constrained decoding cannot emit a key,
+enum value or range outside it. It is admitted only as a plain object of at most 64 KB with no
+`$ref` outside itself (`#/…`). Fallbacks step down one level at a time — schema, then JSON mode,
+then no format — on a provider rejecting the format or an empty reply. Two caveats:
+
+- **openai-compatible endpoints get the schema only when the provider sets
+  `structuredOutputs: true`** (chat-openai-compatible, pathology-medgemma). Otherwise the SDK
+  sends JSON mode and the result says `outputFormat: "json"`. Strict mode is on by default:
+  every property in `required`, `additionalProperties: false`, optional keys nullable.
+- **Enforced is not verified.** The reply is parsed, never validated against the schema, and an
+  endpoint may accept the format and ignore it. `outputFormat` reports what was *asked for*; it
+  is for measurement, never a reason to skip the caller's own checks.
 
 **Operator config** (`core.server.secure.modules["vercel-ai-chat-sdk"].inference`, server-only —
 never session config, AGENTS.md §7):

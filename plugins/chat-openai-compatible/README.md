@@ -87,6 +87,14 @@ position (ollama, vLLM, TGI). A private host also needs the operator SSRF
 allowlist (`XOPAT_SSRF_ALLOWED_HOSTS` / `XOPAT_SSRF_ALLOWED_CIDRS`). See the chat
 SDK's [README](../../modules/vercel-ai-chat-sdk/README.md) → "No key, no discovery".
 
+### `structuredOutputs`
+
+Off by default. Set `providerDefaults.structuredOutputs: true` only for an endpoint
+known to honour `response_format: {type: "json_schema"}` (vLLM guided decoding,
+llama.cpp grammars, recent Ollama, OpenAI). With it on, a `runVisionInference` caller's
+`jsonSchema` reaches the endpoint and constrains decoding; with it off the schema is
+sent as plain JSON mode. It changes the output format only, not who can call what.
+
 ## Transcription (speech-to-text)
 
 The adapter also implements the chat SDK's optional
