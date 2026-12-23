@@ -48,8 +48,15 @@ otherwise repeat on every request or cost the client extra round-trips:
    `window.XOPAT_BAKED_DTS`; the client's `fetchDtsCached` resolves them without
    requests. Files over 256 KB are skipped with a warning.
 
-Invalidation is restart-only — production means "baked". Dev mode never caches
-or bakes, keeping locale/declaration files hot-editable. PHP recomputes bakes
+Invalidation is restart-only — production means "baked". Without
+`client.production` nothing is baked, keeping locale/declaration files
+hot-editable, and the core scan is cached only until one of its sources changes
+(`server/node/core-sources.js`: `src/config.json`, the ENV file, each element's
+directory and `include.json` / `package.json` / `server.json`). A page load
+always checks first, so "edit, reload" needs no restart; RPC, proxy and socket
+requests check in the background, so one sent right after an edit may still see
+the previous configuration. A new file matched only by a *nested* include glob is
+not noticed — touch `include.json`. PHP recomputes bakes
 per request by design (opcache does not cover `glob`/`file_get_contents`);
 behavior is identical to Node, only latency differs. Deployments serving PHP
 statics through Apache/nginx should additionally configure long-lived cache

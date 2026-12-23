@@ -658,6 +658,15 @@ function sweepStaleTempBuildDirs(outDir) {
     }
 }
 
+/**
+ * How long a "bundle is current" verdict is trusted. Reaching it takes a
+ * synchronous stat of every build input, and `#loadItem` asks for every server
+ * file of the element on EVERY RPC, before the auth gate — on a slow mount that
+ * blocks the event loop per call. Only the positive verdict is kept.
+ */
+const FRESH_VERDICT_MS = 1000;
+const freshVerdicts = new Map();     // outFile → { at, mtimeMs }; bounded by the server files on disk
+
 async function doCompileServerTs(file, outFile, opts = {}) {
     // A packaged build has no compiler and a read-only filesystem. The single
     // gate is in `loadServerModuleFromFile`; this assertion exists so a future
@@ -665,6 +674,12 @@ async function doCompileServerTs(file, outFile, opts = {}) {
     if (constants.PACKAGED) {
         throw new Error(`refusing to compile ${file} in a packaged build — server bundles must be prebuilt`);
     }
+    const verdict = freshVerdicts.get(outFile);
+    if (!opts.force && verdict && performance.now() - verdict.at < FRESH_VERDICT_MS) {
+        return { file: outFile, mtimeMs: verdict.mtimeMs };
+    }
+    freshVerdicts.delete(outFile);
+
     const stat = fs.statSync(file);
     const outDir = path.dirname(outFile);
 
@@ -675,7 +690,10 @@ async function doCompileServerTs(file, outFile, opts = {}) {
     // isArtifactFresh. The build task applies the identical rule.
     const isFresh = () => !opts.force && isArtifactFresh(file, outFile, buildKey);
 
-    if (isFresh()) return { file: outFile, mtimeMs: stat.mtimeMs };
+    if (isFresh()) {
+        freshVerdicts.set(outFile, { at: performance.now(), mtimeMs: stat.mtimeMs });
+        return { file: outFile, mtimeMs: stat.mtimeMs };
+    }
 
     await withBuildLock(outFile, async () => {
         // Re-check under the lock: while we waited, the holder probably built

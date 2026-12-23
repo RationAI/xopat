@@ -39,6 +39,7 @@ const { getServerStorage, setStorageConfig } = require("./storage");
 const { validateUpstreamUrl, SsrfBlockedError } = require("./ssrf-guard");
 const compression = require("./compression");
 const { createSocketServer } = require("./transport/socket-server");
+const { createCoreSourceWatch } = require("./core-sources");
 
 
 const PROJECT_PATH = "";
@@ -862,13 +863,13 @@ function normalizeLanguage(raw) {
     return AVAILABLE_LOCALES.has(value) ? value : null;
 }
 
-// Production-only core cache. The scan output (CORE + PLUGINS + MODULES)
+// Production core cache. The scan output (CORE + PLUGINS + MODULES)
 // depends solely on disk, ENV and the requested language, yet every request
 // re-parsed config.json and synchronously re-walked all plugins/modules
 // directories — blocking the event loop and queueing concurrent requests
 // behind it. Keyed by (serverOnly, withPlugins, language); invalidated only
-// by process restart, which matches production semantics ("baked"). Dev mode
-// never populates the cache, so include.json hot-editing keeps working.
+// by process restart, which matches production semantics ("baked"). Every other
+// deployment uses `_devCoreCache` below, so include.json hot-editing keeps working.
 //
 // Bounded even though `normalizeLanguage` already caps the key space: each entry
 // is large, and a bound plus `stats()` visibility is what keeps a future key
@@ -879,6 +880,29 @@ const _productionCoreCache = SERVER_CACHE.create({
     // by the env, never by request input).
     maxEntries: 128,
 });
+
+/**
+ * The same memo for deployments without `client.production`, dropped as soon as
+ * a source file changes (see ./core-sources.js). Rebuilding per request froze the
+ * event loop for the whole scan, on every RPC and before its auth gate.
+ */
+const _devCoreCache = SERVER_CACHE.create({ name: "core:dev-core", maxEntries: 128 });
+
+const coreSources = createCoreSourceWatch({
+    absPath: constants.ABSPATH,
+    envPath: process.env.XOPAT_ENV,
+    onChange: () => _devCoreCache.clear(),
+});
+
+/**
+ * Await before building the core of a PAGE, so "edit, reload" always serves the
+ * edit. Other requests take the cached core and check in the background instead.
+ * Skipped where only production cores exist: those are restart-to-invalidate.
+ */
+async function refreshCoreSources() {
+    if (_productionCoreCache.size > 0 && _devCoreCache.size === 0) return;
+    await coreSources.check();
+}
 
 /**
  * Request-facing view over a cached core. Writes shadow the cached master via
@@ -969,6 +993,11 @@ const initViewerCoreAndPlugins = (req, res, serverOnly=false, withPlugins=!serve
     const cacheKey = `${serverOnly ? "s" : "c"}:${withPlugins ? "p" : "-"}:${language || ""}:${deploymentId}`;
     const cached = _productionCoreCache.get(cacheKey);
     if (cached) return _perRequestCoreView(cached, requested);
+    const cachedDev = _devCoreCache.get(cacheKey);
+    if (cachedDev) {
+        coreSources.touch();
+        return _perRequestCoreView(cachedDev, requested);
+    }
 
     const core = getCore(constants.ABSPATH, PROJECT_PATH,
         fs.existsSync,
@@ -1001,12 +1030,9 @@ const initViewerCoreAndPlugins = (req, res, serverOnly=false, withPlugins=!serve
         setServerConfigSnapshot(core);
     }
 
-    if (core.CORE?.client?.production === true && !core.exception) {
-        _productionCoreCache.set(cacheKey, core);
-        return _perRequestCoreView(core, requested);
-    }
-
-    return core;
+    const cache = core.CORE?.client?.production === true ? _productionCoreCache : _devCoreCache;
+    cache.set(cacheKey, core);
+    return _perRequestCoreView(core, requested);
 }
 
 function normalizeSchemePluginRecords(plugins) {
@@ -1940,6 +1966,7 @@ async function responseViewer(req, res, session) {
         logger.warn(e);
         postData = {};
     }
+    await refreshCoreSources();
     const core = initViewerCoreAndPlugins(req, res, false, true, requestedDeploymentOfPost(postData));
     if (!core) return;
     await bindViewerDeployment(session, core);
@@ -2048,6 +2075,7 @@ ${core.requireBrandingCss()}`;
 }
 
 async function responseDeveloperSetup(req, res) {
+    await refreshCoreSources();
     // Parse the request url
     const core = initViewerCoreAndPlugins(req, res);
     if (!core) return;
@@ -2088,6 +2116,7 @@ ${core.requireCore("deps")}`;
 }
 
 async function responseScheme(req, res, templateName="scheme.html") {
+    await refreshCoreSources();
     const core = initViewerCoreAndPlugins(req, res);
     if (!core) return;
 
@@ -2270,8 +2299,8 @@ const server = http.createServer(async (req, res) => {
             // getSecurePluginConfig can fall back on author-shipped server.json
             // defaults during RPC. serverOnly mode preserves CORE.server.secure
             // (deployer tier); loading plugins additionally fills the author
-            // tier — and in production the scan comes from the core cache
-            // instead of re-walking the plugin directories per RPC call.
+            // tier. The scan comes from the core cache instead of re-walking the
+            // plugin directories per RPC call.
             const session = await getSession(req, res);
             const bound = boundDeploymentOrRefuse(req, res, urlObj, session);
             if (!bound) return;
@@ -2543,6 +2572,8 @@ function publishDeploymentSnapshots() {
 }
 
 Promise.resolve()
+    // Baseline for change detection, before anything can be cached.
+    .then(() => coreSources.check())
     .then(() => publishDeploymentSnapshots())
     .then(() => serverRuntime.loadServerExtensions())
     // Anonymous principals are derived from the browser session, so anything a

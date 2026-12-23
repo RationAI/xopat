@@ -3,8 +3,8 @@
  *
  * ## Why a copy
  *
- * The server re-reads its configuration on **every request**
- * (`initViewerCoreAndPlugins`, `server/node/index.js`), which makes rewriting
+ * The server notices a changed configuration on the **next page load**
+ * (`refreshCoreSources`, `server/node/index.js`), which makes rewriting
  * the ENV file the cheapest possible way to test a different deployment shape.
  * The catch is that the file is shared: the pre-runner suite could only do this
  * against one hardcoded scratch path (`test/env/runtime.json`) and had to skip

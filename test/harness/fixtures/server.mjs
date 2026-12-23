@@ -119,7 +119,7 @@ class XOpatServer {
     /**
      * Rewrite the deployment ENV this server reads.
      *
-     * Normally instant — the config is re-read per request. Under
+     * Normally applied by one page load (see `#applyEnv`). Under
      * `client.production` it is memoized until restart, so restart is the only
      * honest way to apply it; doing that silently here keeps callers from
      * having to special-case the production project.
@@ -129,8 +129,7 @@ class XOpatServer {
     async setEnv(partial) {
         const wasProduction = this.scratch.isProduction;
         this.scratch.patch(partial);
-        if (wasProduction || this.scratch.isProduction) await this.restart();
-        this.#session = null;
+        await this.#applyEnv(wasProduction);
         return this.scratch.read();
     }
 
@@ -138,9 +137,20 @@ class XOpatServer {
     async replaceEnv(next) {
         const wasProduction = this.scratch.isProduction;
         this.scratch.write(next);
-        if (wasProduction || this.scratch.isProduction) await this.restart();
-        this.#session = null;
+        await this.#applyEnv(wasProduction);
         return next;
+    }
+
+    /**
+     * Make the rewritten ENV effective for every kind of request. Only a page
+     * load waits for the server's change check; an RPC or proxy call sent first
+     * would still be answered under the previous configuration.
+     */
+    async #applyEnv(wasProduction) {
+        this.#session = null;
+        if (wasProduction || this.scratch.isProduction) return void await this.restart();
+        const res = await fetch(`${this.baseURL}/`, { signal: AbortSignal.timeout(60_000) });
+        await res.arrayBuffer();    // any status: a test may write a broken ENV on purpose
     }
 
     /**

@@ -295,6 +295,9 @@ module.exports.loadModules = function(core, fileExists, readFile, i18n) {
                     `    <script src="${directory}${item["directory"]}/${file}?v=${version}" type="module"></script>\n` :
                     `    <script src="${directory}${item["directory"]}/${file}?v=${version}"></script>\n`;
             } else if (isType(file, "object")) {
+                // A copy: the core outlives this render (it is cached), so
+                // rewriting `src` in place would prefix it again on the next one.
+                file = { ...file };
                 if (!/^https?:\/\//.test(file.src)) {
                     // normalize relative paths
                     if (file.src.startsWith('.')) {
