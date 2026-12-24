@@ -97,6 +97,11 @@ test("phone: panel titles are headers, with reorder but no close or pin", TAGS, 
     const bodyBox = await page.locator('[id$="-right-menu-menu-opendiv-shaders"]').first().boundingBox();
     expect(titleBox.y + titleBox.height).toBeLessThanOrEqual(bodyBox.y + 1);
     expect(titleBox.width).toBeGreaterThan(titleBox.height);
+    // The title row must not swallow the panel: the body keeps the full width.
+    const panelBox = await panel(page, "shaders").boundingBox();
+    expect(titleBox.height).toBeLessThan(50);
+    expect(bodyBox.width).toBeGreaterThan(panelBox.width * 0.9);
+    expect(bodyBox.height).toBeGreaterThan(0);
 
     await expect(control(page, "close", "shaders")).toBeHidden();
     await expect(control(page, "pin-", "shaders")).toBeHidden();

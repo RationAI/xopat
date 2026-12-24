@@ -207,7 +207,9 @@ class MultiPanelMenuTab extends MenuTab {
         this.mainDiv = new Div({
             id: this.fullId,
             extraClasses: {
-                base: "menu-panel", display: "", flex: "flex flex-row", position: "relative",
+                // No `flex-row` (it is the default anyway): Primer declares that class
+                // `!important`, which would beat the phone layout's column direction.
+                base: "menu-panel", display: "", flex: "flex", position: "relative",
                 // Cross-axis end of the menu's flex column = the tab-strip edge,
                 // and an end-aligned item sizes to its content instead of
                 // stretching. That is the whole hug behaviour, no width math.
