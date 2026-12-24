@@ -356,7 +356,12 @@
               tabs it does not name, e.g. {"*": false, "navigator": true}.
               null = every panel opens (minus the user's cached toggles).
              */
-            "sideMenuTabs": null
+            "sideMenuTabs": null,
+            /*
+              Ids of side-menu tabs that start hidden, strip included, until the
+              user shows them in the View menu, e.g. ["data"].
+             */
+            "sideMenuHiddenTabs": null
         },
         /*
           Per-sink IO for this session, `{"<sinkId>": true|false}` — e.g.

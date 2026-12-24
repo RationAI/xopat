@@ -145,3 +145,26 @@ export function resolveSideMenuTabOpen(tabId, fallback = true) {
     if (fromDefaults !== undefined) return fromDefaults;
     return fallback;
 }
+
+/**
+ * Whether a side-menu tab starts hidden, its strip included. It stays reachable
+ * in the View menu and in the menu's own "…" list.
+ *
+ * `ui.sideMenuHiddenTabs` lists tab ids. Precedence as in
+ * {@link resolveSideMenuTabOpen}: session param > what the user last chose in
+ * the View menu (`v::<tabId>`) > deployment default > shown.
+ *
+ * @param {string} tabId
+ * @returns {boolean}
+ */
+export function resolveSideMenuTabHidden(tabId) {
+    const readUi = (source) => {
+        const list = source?.ui?.sideMenuHiddenTabs;
+        return Array.isArray(list) ? list.includes(tabId) : undefined;
+    };
+    const fromParams = readUi(APPLICATION_CONTEXT.config?.params);
+    if (fromParams !== undefined) return fromParams;
+    const cached = APPLICATION_CONTEXT.AppCache?.get(`v::${tabId}`);
+    if (cached !== undefined && cached !== null) return cached === false || cached === "false";
+    return readUi(APPLICATION_CONTEXT.config?.defaultParams) ?? false;
+}

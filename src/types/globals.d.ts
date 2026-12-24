@@ -147,7 +147,7 @@ declare global {
      * Minimal shape of the `APPLICATION_CONTEXT.tutorials` singleton
      * (`classes/app/tutorial/`). Step authoring is documented in
      * `src/TUTORIALS.md`; a step is `{"<next|click|…> <css-selector>": "html",
-     * runIf?: () => boolean}` plus the optional per-step knobs.
+     * runIf?: () => boolean, visible?: string[]}` plus the optional per-step knobs.
      */
     interface TourEngineLike {
         /** True while a tour is on screen. */
@@ -162,6 +162,14 @@ declare global {
         }): void;
         /** Abort the running tour without firing `onEnd`. */
         stop(): void;
+        /**
+         * Let steps keep an element on screen by naming `id` in their `visible`
+         * key; `"<id>:<part>"` passes `part` to `hold`. `hold` shows the element
+         * without storing a user preference and returns what restores the former
+         * state. Returns a function removing the registration.
+         */
+        registerTarget(id: string, target: { hold(part?: string): (() => void) | void }): () => void;
+        hasTarget(id: string): boolean;
         /** Fire a `custom`-event step's trigger, or `"next"` / `"skip"`. */
         trigger(eventName: string): void;
         getCurrentStep(): number;

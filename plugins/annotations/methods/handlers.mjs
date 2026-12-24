@@ -126,9 +126,10 @@ export const handlerMethods = {
             this.t('annotations.tutorial.description'),
             'ph-pencil-simple-line',
             [
-                { 'click [id$="-right-menu-menu-b-opened-gui_annotations"]': this.t('annotations.tutorial.openPanel') },
-                { 'next [id$="-annotations-enable-toggle"]': this.t('annotations.tutorial.enable') },
-                { 'next [id$="-annotations-settings"]': this.t('annotations.tutorial.settings') },
+                { 'click [id$="-right-menu-menu-b-opened-gui_annotations"]': this.t('annotations.tutorial.openPanel'),
+                    runIf: () => !USER_INTERFACE.Tutorials.isSidePanelOpen('gui_annotations') },
+                { 'next [id$="-annotations-enable-toggle"]': this.t('annotations.tutorial.enable'), visible: ['side-menu:gui_annotations'] },
+                { 'next [id$="-annotations-settings"]': this.t('annotations.tutorial.settings'), visible: ['side-menu:gui_annotations'] },
                 { 'next #viewer-container': this.t('annotations.tutorial.canvas') },
             ]
         );

@@ -185,6 +185,10 @@ the pointer leaves it for the viewer (moving back in time keeps it open). Hoveri
 nothing — it sits beside the outermost viewer's side menu.
 The user's runtime pin toggle (persisted in AppCache) overrides this default.
 
+`params.ui.sideMenuHiddenTabs` (`string[]`) lists side-menu tabs that start hidden, strip
+included, e.g. `["data"]`. The user shows them in the View menu, and that choice
+overrides this deployment default.
+
 `params.ui.sideMenuTabs` (bool \| `Record<string, boolean>`) picks which panels of
 the **per-viewer right-side menu** boot open. A boolean applies to every tab; a map
 is keyed by tab id with `"*"` as the fallback for tabs it does not name — e.g.

@@ -16,6 +16,9 @@ The parameters of this plugin expect ``data`` element to be present, an array of
     - `gradient` — optional CSS background string overriding the default backdrop. The default is a theme-reactive pastel: fixed pastel hue stops multiplied against `oklch(var(--b1))` (the active theme's surface) via `background-blend-mode: multiply`, so light themes show soft sherbet and dark themes show a muted dim-pastel variant. Pass a CSS gradient string to override (e.g. `"linear-gradient(135deg, #6e3afe, #00c4ff)"`); the multiply still applies, so custom gradients also dim naturally in dark mode.
   Closing the dialog with X counts as decline.
 - [R]`content` - the tutorial content, a list of objects of `RULE -> TEXT` mapping that define what rule (context action + selector, e.g. `"click #item"`) maps to what textual description in each tutorial step
+    - a step may also name panels to keep on screen meanwhile, e.g. `{"next #my-list": "All your results.", "visible": ["my-window"]}`; see `src/TUTORIALS.md` for the names
+
+`data` may come from the session or, for tutorials every session offers, from the deployment (`plugins.extra-tutorials.data` in the env).
 
 ## Allowed HTML in text fields
 Every external string (`title`, `description`, all `confirm.*` text fields, every step description in `content`) is sanitised at plugin load via the `sanitize-html` module. The allowlist is intentionally narrow — only lightweight formatting tags survive:
