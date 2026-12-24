@@ -594,6 +594,83 @@ input[type="range"].range:focus-visible::-moz-range-thumb {
     background-color: transparent !important;
 }
 
+/* Phone layout of the per-viewer panels (MultiPanelMenuTab): the vertical tab
+   strip becomes a title row on top of the panel. Panels are always expanded
+   here, so the title must read as part of the panel, not as a control. */
+.right-side-menu.mobile .menu-panel {
+    flex-direction: column;
+}
+.right-side-menu.mobile .menu-panel > .menu-strip {
+    order: -1;
+    flex-direction: row;
+    width: 100%;
+    margin-left: 0;
+    border-bottom: 1px solid var(--fallback-b3, oklch(var(--b3) / 1));
+}
+.right-side-menu.mobile .menu-strip-header {
+    writing-mode: horizontal-tb;
+    width: auto;
+    min-width: 0;
+    height: 2rem;
+    margin: 0 !important;
+    padding: 0 0.5rem !important;
+    justify-content: flex-start;
+    flex-wrap: nowrap;
+    background: none;
+    border-color: transparent;
+    box-shadow: none;
+    font-size: 0.8125rem;
+    pointer-events: none !important;
+}
+.right-side-menu.mobile .menu-strip-header i,
+.right-side-menu.mobile .menu-strip-header span {
+    display: inline !important;
+    writing-mode: horizontal-tb;
+    transform: none !important;
+}
+.right-side-menu.mobile .menu-strip-flyout {
+    position: static;
+    display: flex;
+    flex-direction: row;
+    padding: 0;
+    background: none;
+    box-shadow: none;
+}
+.right-side-menu.mobile .menu-strip-flyout .btn {
+    width: 2rem;
+    height: 2rem;
+    background: none;
+    border-color: transparent;
+    box-shadow: none;
+}
+.right-side-menu.mobile .menu-strip-flyout .menu-strip-desktop-only {
+    display: none;
+}
+
+/* Badge beside the pointer while the visualization inspector is on. The colour
+   separates "shows the overlay here" from "hides it here". */
+.xopat-inspector-badge {
+    position: absolute;
+    top: 0;
+    left: 0;
+    z-index: 30;
+    display: none;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    border-radius: 9999px;
+    border: 2px solid var(--fallback-b1, oklch(var(--b1) / 1));
+    background-color: var(--fallback-p, oklch(var(--p) / 1));
+    color: var(--fallback-pc, oklch(var(--pc) / 1));
+    font-size: 14px;
+    pointer-events: none;
+}
+.xopat-inspector-badge[data-mode="reveal-outside"] {
+    background-color: var(--fallback-wa, oklch(var(--wa) / 1));
+    color: var(--fallback-wac, oklch(var(--wac) / 1));
+}
+
 .opaque-bg {
     background-color: rgba(0, 0, 0, 0.406);
 }

@@ -113,7 +113,8 @@ export class RightSideViewerMenu extends BaseComponent {
             title: $.t('main.menu.headerBehavior'),
             order: 10,
             build: () => [
-                {
+                // Phones show title rows instead of a strip; nothing to compact.
+                ...(window.innerWidth < this.maxMobileWidth ? [] : [{
                     id: "side-compact",
                     icon: "ph-arrows-in-line-vertical",
                     label: $.t('main.menu.compactStrip'),
@@ -123,7 +124,7 @@ export class RightSideViewerMenu extends BaseComponent {
                         APPLICATION_CONTEXT.AppCache.set("sideMenuCompact", this._compact);
                         this.setCompact(this._compact);
                     },
-                },
+                }]),
                 {
                     id: "side-reset-order",
                     icon: "ph-arrow-counter-clockwise",

@@ -1,14 +1,15 @@
-import {Div} from "../classes/elements/div.mjs";
+import {Popover} from "../classes/components/popover.mjs";
 
 export class MobileBottomBar {
     constructor() {
         this.context = null;
         this.root = null;
         this.viewerButton = null;
+        this.viewerSelectButton = null;
         this.viewerMenuButton = null;
         this.globalMenuButton = null;
         this.viewerPicker = null;
-        this._outsideHandler = null;
+        this._viewerPickerList = null;
         this._activeViewerId = null;
         this._activePanel = null;
         this._syncBound = () => this.sync();
@@ -40,6 +41,9 @@ export class MobileBottomBar {
         if (window.VIEWER_MANAGER?.addHandler) {
             VIEWER_MANAGER.addHandler("viewer-create", this._syncBound);
             VIEWER_MANAGER.addHandler("viewer-remove", this._syncBound);
+            // `viewer-create` fires before the viewer is listed, so on boot it
+            // alone leaves the Viewer Menu button disabled until some touch.
+            VIEWER_MANAGER.addHandler("after-open", this._syncBound);
         }
 
         this.sync();
@@ -50,7 +54,8 @@ export class MobileBottomBar {
         window.removeEventListener("pointerdown", this._syncBound, true);
         window.removeEventListener("focusin", this._syncBound, true);
         window.removeEventListener("pointerdown", this._canvasTapBound, true);
-        this._closeViewerPicker();
+        this.viewerPicker?.destroy();
+        this.viewerPicker = null;
         this.root?.remove();
         this.root = null;
     }
@@ -92,8 +97,21 @@ export class MobileBottomBar {
             "mobile-bottom-bar-viewer",
             $.t("main.bar.mobileViewer"),
             "ph-light ph-panorama",
-            () => this.showViewerPicker()
+            () => this.showViewer()
         );
+        this.viewerSelectButton = this._createButton(
+            "mobile-bottom-bar-viewer-select",
+            "",
+            "ph-light ph-caret-up",
+            () => this.toggleViewerPicker()
+        );
+        this.viewerSelectButton.title = $.t("main.bar.mobileSelectViewer");
+        this.viewerSelectButton.setAttribute("aria-label", $.t("main.bar.mobileSelectViewer"));
+        this.viewerSelectButton.setAttribute("aria-haspopup", "true");
+        this.viewerSelectButton.setAttribute("aria-expanded", "false");
+        this.viewerSelectButton.style.alignSelf = "stretch";
+        this.viewerSelectButton.style.height = "auto";
+        this.viewerSelectButton.style.flex = "0 0 2.25rem";
         this.viewerMenuButton = this._createButton(
             "mobile-bottom-bar-viewer-menu",
             $.t("main.bar.mobileViewerMenu"),
@@ -107,11 +125,17 @@ export class MobileBottomBar {
             () => this.showGlobalMenu()
         );
 
+        // Split button: the label leads to the slide, the caret selects a viewer.
+        const viewerGroup = document.createElement("div");
+        viewerGroup.className = "flex items-center";
+        viewerGroup.style.cssText = "flex: 1 1 0; min-width: 0; gap: 2px;";
+        viewerGroup.append(this.viewerButton, this.viewerSelectButton);
+
         this.viewerButton.style.flex = "1 1 0";
         this.viewerMenuButton.style.flex = "1 1 0";
         this.globalMenuButton.style.flex = "1 1 0";
 
-        root.append(this.viewerButton, this.viewerMenuButton, this.globalMenuButton);
+        root.append(viewerGroup, this.viewerMenuButton, this.globalMenuButton);
         return root;
     }
 
@@ -307,6 +331,12 @@ export class MobileBottomBar {
             this.viewerButton.disabled = false;
         }
 
+        if (this.viewerSelectButton) {
+            const selectable = this.getViewers().length > 1;
+            this.viewerSelectButton.style.display = selectable ? "inline-flex" : "none";
+            if (!selectable) this._closeViewerPicker();
+        }
+
         if (this.viewerMenuButton) {
             this.viewerMenuButton.disabled = this.getViewerMenus().length === 0;
         }
@@ -331,113 +361,78 @@ export class MobileBottomBar {
             if (this._isMobileWidth()) this._setToolbarsVisible(true);
         }
 
+        // With no menu open a phone shows the slide, which is the Viewer panel.
+        if (!this._activePanel && this._isMobileWidth()) this._activePanel = "viewer";
+
         this._setActivePanel(this._activePanel);
     }
 
-    showViewerPicker() {
-        if (!this.viewerButton) return;
-        if (this._activePanel === "viewer" && this.viewerPicker) return;
-
+    /** Leave whichever menu is open and show the active viewer's slide. */
+    showViewer() {
+        this._closeViewerPicker();
         this._hideViewerMenus();
         this._hideGlobalMenu();
+        this._setActivePanel("viewer");
+        this.sync();
+    }
+
+    /** Open or close the viewer selection; it covers the slide, not a menu. */
+    toggleViewerPicker() {
+        if (this.viewerPicker?.isOpen()) {
+            this._closeViewerPicker();
+            return;
+        }
+        this.showViewer();
         this._openViewerPicker();
-        if (this.viewerPicker) this._setActivePanel("viewer");
     }
 
     _openViewerPicker() {
-        const viewers = this.getViewers();
-        if (!viewers.length || !this.viewerButton) return;
+        if (this.getViewers().length < 2 || !this.viewerSelectButton) return;
 
-        this._closeViewerPicker();
-
-        const picker = document.createElement("div");
-        picker.id = "mobile-bottom-bar-viewer-picker";
-        picker.className = "position-absolute rounded-2 shadow-2 bg-white";
-        picker.style.cssText = [
-            "left: 0",
-            "bottom: calc(100% + 8px)",
-            "min-width: max(180px, 40vw)",
-            "max-width: min(320px, calc(100vw - 16px))",
-            "z-index: 980",
-            "padding: 0.25rem",
-            "display: flex",
-            "flex-direction: column",
-            "gap: 0.25rem"
-        ].join(";");
+        if (!this.viewerPicker) {
+            this._viewerPickerList = document.createElement("div");
+            this._viewerPickerList.className = "flex flex-col gap-1";
+            this.viewerPicker = new Popover({
+                id: "mobile-bottom-bar-viewer-picker",
+                anchor: () => this.viewerSelectButton,
+                trigger: () => this.viewerSelectButton,
+                width: 200,
+                onOpen: () => this.viewerSelectButton?.setAttribute("aria-expanded", "true"),
+                onClose: () => this.viewerSelectButton?.setAttribute("aria-expanded", "false"),
+            }, this._viewerPickerList);
+        }
 
         const activeViewer = this.getActiveViewer();
-        viewers.forEach((viewer, index) => {
+        this._viewerPickerList.replaceChildren(...this.getViewers().map((viewer) => {
             const item = document.createElement("button");
             item.type = "button";
-            item.className = "btn text-left";
-            item.style.cssText = [
-                "display: inline-flex",
-                "align-items: center",
-                "gap: 0.5rem",
-                "width: 100%",
-                "text-align: left",
-                "padding: 0.55rem 0.75rem",
-                "border-radius: 0.5rem"
-            ].join(";");
+            item.className = "btn btn-sm w-full";
+            item.style.justifyContent = "flex-start";
 
             const icon = document.createElement("i");
             icon.className = "ph-light ph-square";
             icon.setAttribute("aria-hidden", "true");
-            icon.style.fontSize = "0.9em";
 
             const text = document.createElement("span");
-            text.textContent = $.t("main.bar.mobileViewerN", { index: index + 1 });
+            text.textContent = this.getViewerLabel(viewer);
 
             item.append(icon, text);
             if (viewer === activeViewer) {
-                item.classList.add("pressed");
+                item.classList.add("btn-active");
                 item.setAttribute("aria-current", "true");
             }
-            item.addEventListener("click", (e) => {
-                e.preventDefault();
-                e.stopPropagation();
+            item.addEventListener("click", () => {
                 window.VIEWER_MANAGER?.setActive?.(viewer);
                 window.LAYOUT?.syncActiveViewerMobile?.();
-                this.sync();
-                this._closeViewerPicker();
-                this._setActivePanel("viewer");
+                this.showViewer();
             });
-            picker.appendChild(item);
-        });
-
-        this.root.appendChild(picker);
-        this.viewerPicker = picker;
-
-        const pickerRect = picker.getBoundingClientRect();
-        const viewportWidth = window.innerWidth;
-        const margin = 8;
-        let left = 0;
-        if (pickerRect.right > viewportWidth - margin) {
-            left -= pickerRect.right - (viewportWidth - margin);
-        }
-        if (pickerRect.left + left < margin) {
-            left += margin - (pickerRect.left + left);
-        }
-        picker.style.left = `${left}px`;
-
-        this._outsideHandler = (event) => {
-            if (!this.viewerPicker) return;
-            const target = event.target;
-            if (target instanceof Node && (this.viewerPicker.contains(target) || this.viewerButton.contains(target))) {
-                return;
-            }
-            this._closeViewerPicker();
-        };
-        window.addEventListener("pointerdown", this._outsideHandler, true);
+            return item;
+        }));
+        this.viewerPicker.open();
     }
 
     _closeViewerPicker() {
-        if (this._outsideHandler) {
-            window.removeEventListener("pointerdown", this._outsideHandler, true);
-            this._outsideHandler = null;
-        }
-        this.viewerPicker?.remove();
-        this.viewerPicker = null;
+        this.viewerPicker?.close();
     }
 
     _getViewerMenu(viewer = undefined) {
@@ -466,7 +461,9 @@ export class MobileBottomBar {
 
         const tabs = menu.menu?.tabs ? Object.values(menu.menu.tabs) : [];
         tabs.forEach((tab) => {
-            tab?.mainDiv?.setClass?.("display", "");
+            // Runs on every touch while the menu is open: a panel the user hid
+            // must stay hidden, or hiding it appears to do nothing.
+            tab?.mainDiv?.setClass?.("display", tab.hidden ? "hidden" : "");
             tab?.openDiv?.setClass?.("display", "");
             tab?.pin?.setClass?.("display", "");
             tab?._setFocus?.();

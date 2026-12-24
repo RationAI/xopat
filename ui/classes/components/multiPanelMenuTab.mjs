@@ -20,6 +20,12 @@ const { span, div } = van.tags
  * the annotations panel establishes (`px-1` on a header row, `px-2 mt-1` on
  * content sections) so all panels line up.
  *
+ * **Phone layout.** Inside `.right-side-menu.mobile` CSS alone turns the
+ * vertical strip into a title row above the body: panels are always expanded
+ * there, so the title is a label, not a button. Reorder stays available, close
+ * and pin do not (`menu-strip-desktop-only`). The DOM and its ids are the same
+ * at every width.
+ *
  * @extends MenuTab
  * @example
  * this.menu = new UI.MultiPanelMenu({
@@ -71,6 +77,7 @@ class MultiPanelMenuTab extends MenuTab {
         this.pin = new Button({
             id: this.parent.id + "-b-pin-" + item.id,
             type: Button.TYPE.NONE,
+            extraClasses: { width: "menu-strip-desktop-only" },
             size: Button.SIZE.XTINY,
             orientation: Button.ORIENTATION.HORIZONTAL,
             extraProperties: { title: $.t('main.bar.pinFullscreen') },
@@ -100,6 +107,7 @@ class MultiPanelMenuTab extends MenuTab {
         this.closeButton = new Button({
             id: this.parent.id + "-b-close" + item.id,
             type: Button.TYPE.NONE,
+            extraClasses: { width: "menu-strip-desktop-only" },
             size: Button.SIZE.XTINY,
             orientation: Button.ORIENTATION.HORIZONTAL,
             extraProperties: { title: $.t('main.bar.close') },
@@ -122,9 +130,6 @@ class MultiPanelMenuTab extends MenuTab {
                 extraProperties: { title: $.t(titleKey) },
                 onClick: (event) => {
                     event.stopPropagation();
-                    if (window.innerWidth < this.maxMobileWidth) {
-                        return;
-                    }
                     this.parent.reorderTab(this.id, direction);
                 }
             }, new PhIcon({ name: icon }));
@@ -202,7 +207,7 @@ class MultiPanelMenuTab extends MenuTab {
         this.mainDiv = new Div({
             id: this.fullId,
             extraClasses: {
-                display: "", flex: "flex flex-row", position: "relative",
+                base: "menu-panel", display: "", flex: "flex flex-row", position: "relative",
                 // Cross-axis end of the menu's flex column = the tab-strip edge,
                 // and an end-aligned item sizes to its content instead of
                 // stretching. That is the whole hug behaviour, no width math.

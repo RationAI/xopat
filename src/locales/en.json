@@ -350,6 +350,7 @@
         "globalMenus": "Global Menus",
         "mobileViewer": "Viewer",
         "mobileViewerN": "Viewer {{index}}",
+        "mobileSelectViewer": "Select viewer",
         "mobileViewerMenu": "Viewer Menu",
         "mobileGlobalMenu": "Global Menu",
         "undo": "Undo {{action}}",
@@ -441,7 +442,7 @@
         "title": "Select a tutorial",
         "description": "Learn the viewer functionality through interactive tours."
       },
-      "notAvailableOnMobile": "Tutorials need more screen space — please open this session on a larger viewport to take the tour.",
+      "notAvailableOnMobile": "Tutorials need more screen space — please open this session on a larger viewport or enlarge the viewer area if embedded.",
       "basic": {
         "title": "Basic Functionality",
         "description": "Pan, zoom, navigate and tweak the active visualisation.",

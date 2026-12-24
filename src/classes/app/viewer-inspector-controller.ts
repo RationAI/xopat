@@ -4,6 +4,12 @@ export class ViewerInspectorController {
     private static readonly INSPECTOR_RADIUS_MIN = 24;
     private static readonly INSPECTOR_RADIUS_MAX = 320;
     private static readonly INSPECTOR_ALLOWED_MODES = new Set(["reveal-inside", "reveal-outside", "lens-zoom"]);
+    /** Badge glyph per mode: what the inspector does to the overlay under the pointer. */
+    private static readonly INSPECTOR_BADGE_ICONS: Record<string, string> = {
+        "reveal-inside": "ph-eye",
+        "reveal-outside": "ph-eye-slash",
+        "lens-zoom": "ph-magnifying-glass-plus",
+    };
     private static readonly VALUE_INSPECTOR_PANEL_ID_PREFIX = "xopat-value-inspector";
     private static readonly VALUE_INSPECTOR_PLUGIN_ID = "__xopat_value_inspector__";
     private static readonly VALUE_INSPECTOR_THROTTLE_MS = 60;
@@ -395,6 +401,8 @@ export class ViewerInspectorController {
             return false;
         }
 
+        this.hideInspectorBadge(viewer!);
+
         // Idempotent: __xopatInspectorLastClientPoint is set only while inspector
         // state is active. If there's no point recorded, the drawer state is
         // already cleared and re-calling clearInspectorState would trigger a
@@ -484,7 +492,47 @@ export class ViewerInspectorController {
         }
 
         (viewer!.drawer as any).setInspectorState(state);
+        this.placeInspectorBadge(viewer!, effectivePoint);
         return true;
+    }
+
+    /**
+     * Mark the pointer while the inspector alters what is drawn around it, so
+     * overlays that vanish or appear there are not mistaken for the data.
+     *
+     * A badge beside the pointer rather than a CSS cursor: the annotation
+     * canvases and viewer tools own the cursor and would override or lose it.
+     */
+    private placeInspectorBadge(viewer: OpenSeadragon.Viewer, clientPoint: { x: number; y: number }) {
+        let badge = (viewer as any).__xopatInspectorBadge as HTMLElement | undefined;
+        if (!badge) {
+            badge = document.createElement("div");
+            badge.className = "xopat-inspector-badge";
+            badge.setAttribute("aria-hidden", "true");
+            badge.appendChild(document.createElement("i"));
+            viewer.container.appendChild(badge);
+            (viewer as any).__xopatInspectorBadge = badge;
+        }
+
+        const mode = this.getVisualizationInspectorMode();
+        if (badge.dataset.mode !== mode) {
+            badge.dataset.mode = mode;
+            badge.firstElementChild!.className = `ph-light ${ViewerInspectorController.INSPECTOR_BADGE_ICONS[mode]}`;
+        }
+
+        // Below-right of the pointer, flipped where the viewport edge would clip it.
+        const offset = 14, size = 24;
+        const rect = viewer.container.getBoundingClientRect();
+        const place = (at: number, extent: number) => at + offset + size > extent ? at - offset - size : at + offset;
+        const x = place(clientPoint.x - rect.left, rect.width);
+        const y = place(clientPoint.y - rect.top, rect.height);
+        badge.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
+        badge.style.display = "flex";
+    }
+
+    private hideInspectorBadge(viewer: OpenSeadragon.Viewer) {
+        const badge = (viewer as any).__xopatInspectorBadge as HTMLElement | undefined;
+        if (badge) badge.style.display = "none";
     }
 
     private ensureViewerVisualizationInspectorTracking(viewer: OpenSeadragon.Viewer | undefined | null) {
@@ -522,6 +570,8 @@ export class ViewerInspectorController {
                 console.warn("Visualization inspector tracker destroy failed.", error);
             }
             delete (viewer as any).__xopatInspectorTracker;
+            (viewer as any).__xopatInspectorBadge?.remove();
+            delete (viewer as any).__xopatInspectorBadge;
             delete (viewer as any).__xopatInspectorLastClientPoint;
         });
     }
