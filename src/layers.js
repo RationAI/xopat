@@ -557,8 +557,11 @@ function initXOpatLayers() {
             if (!isObject(incoming)) continue;
 
             const localPath = namespace ? addShaderNamespaceToPath(pathString, namespace) : pathString;
+            // The renderer finds layers by id at any depth, not by path: a group child
+            // ("group/child") resolves by its last segment.
             const config = typeof renderer.getShaderLayerConfig === "function"
                 ? renderer.getShaderLayerConfig(localPath)
+                    || renderer.getShaderLayerConfig(localPath.split("/").pop())
                 : null;
             if (!config) {
                 console.warn(`[layers] importLiveVisualization: missing local config for "${pathString}"`);
@@ -681,32 +684,6 @@ function initXOpatLayers() {
     };
 
     /**
-     * Authored (session-config) counterpart of a live renderer shader layer.
-     *
-     * The renderer works on a deep clone of the session config (`cloneRuntimeState`,
-     * src/app.ts, applied in assemble-render-output), so `changeShaderType`'s params scrub
-     * never touches this copy — it is the only place a layer's original params survive a
-     * type switch. Matched by stripped shader key/id AND type, so a layer is only ever
-     * restored to params that were authored *for that type*.
-     */
-    function findAuthoredShaderConfig(viewer, layerId, type) {
-        const namespace = viewer?.__shaderNamespace;
-        const wanted = namespace ? stripShaderNamespaceFromPath(layerId, namespace) : layerId;
-        const visualizations = APPLICATION_CONTEXT.config?.visualizations;
-        if (!Array.isArray(visualizations)) return null;
-
-        let found = null;
-        for (const visualization of visualizations) {
-            forEachShaderConfig(visualization?.shaders, (config, shaderId) => {
-                if (found || config.type !== type) return;
-                if (shaderId === wanted || config.id === wanted) found = config;
-            });
-            if (found) return found;
-        }
-        return null;
-    }
-
-    /**
      * Shader types a user must not switch a layer to, or away from.
      *
      * Structural types (`group`), debug shaders, and wrapper shaders whose configuration
@@ -734,37 +711,13 @@ function initXOpatLayers() {
             return;
         }
 
-        // `changeShaderType` -> `_sanitizeShaderParams` deletes every params key the target
-        // type does not declare. For a wrapper shader that is its whole configuration
-        // (time-series' seriesRenderer / series / timeline), and undo cannot bring it back —
-        // the live snapshot pair (exportLiveVisualization) carries no params. Re-seed from
-        // the authored config whenever the layer returns to the type it was authored as; the
-        // library's own sanitize + normalizeConfig still run afterwards and get the last word.
-        let authored = null;
         try {
-            authored = findAuthoredShaderConfig(viewer, layerId, type);
-        } catch (e) {
-            console.warn("[layers] changeVisualizationLayer: authored config lookup failed", e);
-        }
-        const restoreAuthoredParams = (renderer) => {
-            if (!authored || typeof renderer?.getShaderLayerConfig !== "function") return;
-            try {
-                const live = renderer.getShaderLayerConfig(layerId);
-                if (live) live.params = jsonClone(authored.params) || {};
-            } catch (e) {
-                // layer not mirrored on this renderer (navigator) — non-fatal
-            }
-        };
-
-        try {
-            restoreAuthoredParams(viewer.drawer.renderer);
             viewer.drawer.renderer.changeShaderType(layerId, type);
         } catch (e) {
             console.error(`UTILITIES::changeVisualizationLayer Invalid layer id '${layerId}': ${e.message}`);
             return;
         }
         try {
-            restoreAuthoredParams(viewer.navigator?.drawer?.renderer);
             viewer.navigator?.drawer?.renderer?.changeShaderType?.(layerId, type);
         } catch (e) {
             // navigator may not mirror every layer; non-fatal

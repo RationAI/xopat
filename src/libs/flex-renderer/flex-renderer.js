@@ -4193,11 +4193,16 @@ function(c){"request"==c&&this.fetch()};n.prototype.onExecute=function(){this.se
         }
 
         /**
-         * Drop keys from shaderConfig.params that are not valid for the target shader class.
+         * Set aside keys of shaderConfig.params that are not valid for the target shader class.
          * Called on shader-type-change paths only — orphan keys from the previous shader
          * (e.g. heatmap's `color`, `threshold`, `connect`) and incompatible per-source
          * channel values would otherwise cause parseChannel warnings or sample()-time
          * GLSL incompatibilities once the new shader is constructed.
+         *
+         * The keys move to `shaderConfig.inactiveParams` instead of being deleted, and every call
+         * first offers them to the new type again. A type change is thus lossless: a heatmap
+         * authored to read channel "b" still reads "b" after a detour through a 3-channel shader,
+         * instead of silently falling back to "r". Idempotent; a value in `params` always wins.
          *
          * @param {ShaderLayerConfig} shaderConfig    config whose .params object will be mutated
          * @param {Function}     NewShaderClass  the target shader class
@@ -4208,6 +4213,18 @@ function(c){"request"==c&&this.fetch()};n.prototype.onExecute=function(){this.se
             if (!params || typeof params !== "object") {
                 return;
             }
+
+            for (const [key, value] of Object.entries(shaderConfig.inactiveParams || {})) {
+                if (params[key] === undefined) {
+                    params[key] = value;
+                }
+            }
+            delete shaderConfig.inactiveParams;
+            const setAside = (key) => {
+                shaderConfig.inactiveParams = shaderConfig.inactiveParams || {};
+                shaderConfig.inactiveParams[key] = params[key];
+                delete params[key];
+            };
 
             const controlDefinitions = NewShaderClass.defaultControls || {};
             const controlNames = new Set(Object.keys(controlDefinitions));
@@ -4256,7 +4273,7 @@ function(c){"request"==c&&this.fetch()};n.prototype.onExecute=function(){this.se
                 // and the type-independent pre/post pipeline.
                 // Keep keys that match a control on the new shader.
                 if (!key.startsWith("use_") && key !== "pipeline" && !controlNames.has(key)) {
-                    delete params[key];
+                    setAside(key);
                     continue;
                 }
                 // For per-source channel strings, drop if the new source can't accept the length —
@@ -4277,7 +4294,7 @@ function(c){"request"==c&&this.fetch()};n.prototype.onExecute=function(){this.se
                 const inline = /^(\d+):(.*)$/.exec(value);
                 const channel = inline ? inline[2] : value;
                 if (!source.acceptsChannelCount(channel.length)) {
-                    delete params[key];
+                    setAside(key);
                 }
             }
 
@@ -6216,6 +6233,8 @@ function(c){"request"==c&&this.fetch()};n.prototype.onExecute=function(){this.se
      * @property {OpenSeadragon.TiledImage[] | number[]} tiledImages - Mapping from source indexes (the array index) to tiled images that provide the data for the shader layer.
      * @property {object} params - Settings for the ShaderLayer as well as parameters for its controls.
      * @property {object} cache - Cache object used by the ShaderLayer.
+     * @property {object} [inactiveParams] - Params set aside by a type change because the current
+     *      type does not accept them; they return to `params` once a type accepts them again.
      *
      * Every ShaderLayer accepts `params.pipeline` ({@link ShaderLayerPipelineConfig}):
      * `{enabled, pre: [{id, type, params}], post: [...]}`, chains of vec4 -> vec4
@@ -7413,16 +7432,18 @@ function(c){"request"==c&&this.fetch()};n.prototype.onExecute=function(){this.se
                     channel = def;
                 }
 
-                // 4) validate / normalize channel pattern as before
+                // 4) validate / normalize channel pattern. A fallback is never stored: the cache
+                // holds user choices and beats `params`, so a stored default would keep overriding
+                // the authored channel. An unusable cached value is dropped.
                 if (!channel || typeof channel !== "string" || channelPattern.exec(channel) === null) {
                     console.warn(`Invalid channel '${controlName}'. Will use channel '${def}'.`, channel, options);
-                    this.storeProperty(controlName, def);
+                    this.storeProperty(controlName, undefined);
                     channel = predefined && predefined.default ? predefined.default : def;
                 }
 
                 if (!sourceDef.acceptsChannelCount(channel.length)) {
                     console.warn(`${this.constructor.name()} does not support channel length ${channel.length} for channel: ${channel}. Using default.`);
-                    this.storeProperty(controlName, def);
+                    this.storeProperty(controlName, undefined);
                     channel = predefined && predefined.default ? predefined.default : def;
 
                     if (!sourceDef.acceptsChannelCount(channel.length)) {
@@ -7431,12 +7452,7 @@ function(c){"request"==c&&this.fetch()};n.prototype.onExecute=function(){this.se
                         while (channel.length < 5 && !sourceDef.acceptsChannelCount(channel.length)) {
                             channel += def;
                         }
-                        this.storeProperty(controlName, channel);
                     }
-                }
-
-                if (channel !== options[controlName]) {
-                    this.storeProperty(controlName, channel);
                 }
 
                 this.__channels[index] = channel;
@@ -45953,6 +45969,10 @@ function resolveTileTemplate(template, dataUrl) {
                 cache: {
                     type: "object",
                     description: "Runtime value store owned by the shader's controls (ShaderLayer.cache / loadProperty / storeProperty), scoped per shader type: { [type]: { [controlKey]: value } }. Populated by the renderer, persisted with the config, and reapplied on load; switching a layer back to a type restores that type's values. A flat { [controlKey]: value } cache from 3.x builds is migrated to the bucket of config.type, and cached values that do not fit their control are dropped. Keys are control-defined, so the shape is open."
+                },
+                inactiveParams: {
+                    type: "object",
+                    description: "Written by the renderer, not meant to be authored: params the layer's current type does not accept, set aside by a type change and moved back to `params` when the layer switches to a type that accepts them."
                 },
                 // Enumerated rather than left open: the schema stays closed, so a typo in this
                 // key is still reported instead of being silently accepted as an unknown value.
