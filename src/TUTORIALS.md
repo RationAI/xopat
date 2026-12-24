@@ -29,12 +29,13 @@ USER_INTERFACE.Tutorials.add(
 Each step is an object with **exactly one** rule key plus optional metadata:
 
 ```js
-{ "<action> <css-selector>": "<HTML text shown next to the element>", runIf?: () => boolean }
+{ "<action> <css-selector>": "<HTML text shown next to the element>", runIf?: () => boolean, visible?: string[] }
 ```
 
 - **`action`** — `next` (advance via the tour's NEXT button) or `click` (advance only when the user actually clicks the selector — useful for opening a collapsed panel as part of the walk).
 - **`css-selector`** — any CSS selector (resolved with `document.querySelector`). See the cookbook below.
-- **`runIf`** — optional function evaluated when the tour starts; if it returns falsy, the step is silently skipped. Use it for visualization-only steps, multi-viewer-only steps, etc.
+- **`visible`** — optional names of panels to keep on screen during the step, see [Elements in closed or hidden panels](#elements-in-closed-or-hidden-panels).
+- **`runIf`** — optional function evaluated when the step is reached; if it returns falsy, the step is silently skipped. Use it for visualization-only steps, multi-viewer-only steps, etc.
 
 Step text is HTML-capable: small formatting tags (`<b>`, `<i>`, `<u>`, `<br>`, `<code>`, `<sub>`, `<sup>`) render as expected. In xOpat builds that sanitise plugin-supplied input (see `plugins/extra-tutorials/README.md` → "Allowed HTML in text fields"), unsafe tags and attributes are stripped at registration time.
 
@@ -70,21 +71,39 @@ xOpat supports multiple viewers in a single page. Per-viewer DOM elements get th
 
 If your tutorial step genuinely needs to point at a specific viewer (e.g. a multi-viewer LINK/sync walkthrough that explicitly compares left vs. right), use the explicit `#osd-0-…` / `#osd-1-…` ids and mention the layout assumption in the step text. Gate with `runIf` if necessary.
 
-### The tour can't highlight collapsed elements
+### Elements in closed or hidden panels
 
-Layers and Navigator tabs **start collapsed** on first load. The `next` highlight needs the target visible; if you point at something inside a closed panel, the tour will look broken.
-
-Two ways to handle this:
-
-- **Open via a `click` step** *before* the `next` step that points inside the panel (preferred). The user opens the panel themselves; the step advances automatically.
-- Open programmatically in `prerequisites` (rarely needed, and it bypasses the chance to teach the user that the panel exists).
-
-Example (the core basic tutorial uses this pattern):
+A step whose element has no visible box is skipped with a console warning. To point into a panel that may be closed, name it in the step's `visible` key:
 
 ```js
-{ 'click [id$="-right-menu-menu-b-opened-shaders"]': $.t('tutorials.basic.openLayers'), runIf: withLayers },
-{ 'next [id$="-right-menu-menu-opendiv-shaders"] select[name="shaders"]': $.t('tutorials.basic.visualizationPicker'), runIf: withLayers },
+{ "next #my-list": "All your results.", visible: ["my-window"] }
 ```
+
+The panel is shown for the step, kept while the next steps name it too, and put back as it was when they do not or the tour ends. Nothing is stored as the user's preference. The un-docked global menu, which otherwise closes once the pointer is over the slide, stays open meanwhile.
+
+| Name | What it shows |
+|---|---|
+| `<window id>` | a `UI.DockableWindow`, floating or docked |
+| `global-menu`, `global-menu:<tab id>` | the global menu, on that tab |
+| `side-menu:<tab id>` | a panel of the per-viewer right side menu, e.g. `side-menu:shaders`, also a hidden one |
+
+Anything else registers itself. A plugin that builds its window on first use does so too, under the window's id, so that a tour can show the window before it exists:
+
+```js
+const unregister = APPLICATION_CONTEXT.tutorials.registerTarget("my-window", {
+    hold: () => { this.ensureWindow(); return this.window.holdVisible(); },   // returns what undoes it
+});
+```
+
+To let the user open the panel, put a `click` step first and skip it when the panel is open already, because the click would close it. The key on the later steps covers both cases:
+
+```js
+{ 'click [id$="-right-menu-menu-b-opened-shaders"]': $.t('tutorials.basic.openLayers'),
+  runIf: () => !USER_INTERFACE.Tutorials.isSidePanelOpen("shaders") },
+{ 'next [id$="-panel-shaders"]': $.t('tutorials.basic.layers'), visible: ["side-menu:shaders"] },
+```
+
+Starting a tour does not open or close any panel by itself.
 
 ## Locale conventions
 - Tutorial strings live under `tutorials.<area>.*` in `src/locales/en.json` (core) or `<pluginId>.tutorial.*` in the plugin's own locale file (e.g. `plugins/annotations/locales/en.json`).

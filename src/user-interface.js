@@ -808,6 +808,19 @@ function initXOpatUI() {
             },
 
             /**
+             * For the `runIf` of a step that asks the user to open a side panel:
+             * a click on the strip of an open one would close it.
+             * @param {string} tabId
+             * @returns {boolean}
+             */
+            isSidePanelOpen: function(tabId) {
+                // viewerMenus is keyed by cell id. The first one is what the
+                // `[id$="…"]` selectors of a tour resolve to.
+                const menu = Object.values(VIEWER_MANAGER.viewerMenus)[0];
+                return !!menu?.listTabs().find(tab => tab.id === tabId)?.open;
+            },
+
+            /**
              * Run tutorial
              * @param {(number|Array)} ctx index to the attached tutorials list (internal use) or tutorials data
              *  see add(..) steps parameter
@@ -838,11 +851,6 @@ function initXOpatUI() {
                     container?.classList.remove('force-visible');
                 });
 
-                // VIEWER_MANAGER.viewerMenus is a Record<cellId, RightSideViewerMenu>,
-                // not an array — iterate values, not the object itself.
-                for (let viewerMenu of Object.values(VIEWER_MANAGER.viewerMenus)) {
-                    viewerMenu?.menu?.focusAll?.();
-                }
                 this.hide();
                 // The engine owns its own resize/click listeners for the
                 // lifetime of the tour — see classes/app/tutorial/tour-engine.ts.

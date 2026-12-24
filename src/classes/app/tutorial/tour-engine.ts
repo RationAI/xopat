@@ -20,6 +20,7 @@
  */
 import { TourOverlayCanvas, type HoleBounds } from "./overlay-canvas";
 import { TourChrome } from "./tour-chrome";
+import { TourTargets, type TourTarget } from "./tour-targets";
 import { placeLabel, placeButtonRow, clampIntoViewport, type ShapeBox } from "./step-layout";
 
 const ANIMATION_TIME = 800;
@@ -33,6 +34,8 @@ export interface TourStep {
     /** `"<event> <selector>"` → description. Exactly one such key per step. */
     [rule: string]: any;
     runIf?: () => boolean;
+    /** Names of registered targets kept on screen during the step, see {@link TourEngine.registerTarget}. */
+    visible?: string | string[];
 }
 
 export interface TourHooks {
@@ -95,6 +98,10 @@ export class TourEngine {
     private activeStep: NormalizedStep | null = null;
     private activeBounds: HoleBounds | null = null;
 
+    private readonly targets = new TourTargets();
+    /** Which way a step that cannot be shown is skipped. */
+    private goingBack = false;
+
     // ── public API ────────────────────────────────────────────────────
 
     /** True while a tour is on screen. Guards double-launch. */
@@ -133,6 +140,14 @@ export class TourEngine {
     /** Abort the tour without running `onEnd` — this is the user skipping. */
     stop(): void { this.teardown(); }
 
+    /**
+     * Let steps keep an element on screen by naming `id` in their `visible`
+     * key. `"<id>:<part>"` reaches the same target with `part` as argument.
+     * @returns removes the registration
+     */
+    registerTarget(id: string, target: TourTarget): () => void { return this.targets.register(id, target); }
+    hasTarget(id: string): boolean { return this.targets.has(id); }
+
     trigger(eventName: string): void {
         if (eventName === "next") this.stepAction(this.currentStep + 1);
         else if (eventName === "skip") this.skipAll();
@@ -169,6 +184,7 @@ export class TourEngine {
 
     private teardown(): void {
         this.clearTimers();
+        this.targets.releaseAll();
         this.stepAbort?.abort();
         this.stepAbort = null;
         this.tourAbort?.abort();
@@ -213,7 +229,7 @@ export class TourEngine {
     private normalize(raw: TourStep): NormalizedStep | null {
         if (raw.__xoNormalized) return raw.__xoNormalized as NormalizedStep;
         for (const prop of Object.keys(raw)) {
-            if (prop === "runIf") continue;
+            if (prop === "runIf" || prop === "visible") continue;
             const parsed = prop.split(" ");
             if (parsed.length < 2 || !parsed[1]) continue;
             const event = parsed[0]!;
@@ -246,10 +262,14 @@ export class TourEngine {
         const normalized = this.normalize(raw);
         // Direction matters: a step skipped while walking backwards must keep
         // walking backwards, or Prev bounces off an invisible step forever.
-        const goingBack = this.currentStep > step;
-        const skipToNeighbour = () => this.stepAction(goingBack ? step - 1 : step + 1);
+        this.goingBack = this.currentStep > step;
+        const skipToNeighbour = () => this.skipStep(step);
 
         if (!normalized) { skipToNeighbour(); return; }
+        if (typeof raw.runIf === "function" && !raw.runIf()) { skipToNeighbour(); return; }
+
+        // Before the selector is looked up: a target may only exist once shown.
+        this.targets.hold(raw.visible ? [raw.visible].flat() : []);
 
         const element = document.querySelector(normalized.selector);
         if (!element) {
@@ -257,7 +277,6 @@ export class TourEngine {
             skipToNeighbour();
             return;
         }
-        if (typeof raw.runIf === "function" && !raw.runIf()) { skipToNeighbour(); return; }
 
         this.currentStep = step;
         this.options.onNext?.();
@@ -267,6 +286,10 @@ export class TourEngine {
         this.lastSelector = normalized.selector;
 
         this.later(() => this.enterStep(normalized, element, isNew), raw.timeout || 0);
+    }
+
+    private skipStep(step: number): void {
+        this.stepAction(this.goingBack ? step - 1 : step + 1);
     }
 
     private enterStep(step: NormalizedStep, element: Element, isNew: boolean): void {
@@ -321,6 +344,15 @@ export class TourEngine {
         if (!this.running || !this.chrome || !this.overlay) return;
         const raw = step.raw;
 
+        // Checked only now: what the previous step's click opened has had the
+        // time to appear. A closed panel's content has no box to highlight.
+        const visibleRect = element.getBoundingClientRect();
+        if (!visibleRect.width && !visibleRect.height) {
+            console.warn("Tutorial element", step.selector, "is not visible — skipping step.");
+            this.skipStep(this.currentStep);
+            return;
+        }
+
         this.stepAbort?.abort();
         this.stepAbort = new AbortController();
         const signal = this.stepAbort.signal;
@@ -372,12 +404,6 @@ export class TourEngine {
         const shapeMargin = raw.margin !== undefined ? raw.margin : DEFAULT_SHAPE_MARGIN;
         const centerX = rect.left + Math.round(rect.width / 2);
         const centerY = rect.top + Math.round(rect.height / 2);
-
-        if (centerX === 0 && centerY === 0) {
-            console.error("Tutorial: element position could not be resolved.");
-            this.teardown();
-            return;
-        }
 
         const isCircle = raw.shape === "circle";
         this.paintStep({

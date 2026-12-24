@@ -210,10 +210,12 @@ export class AnnotationsGLGui extends (XOpatPlugin as any) implements Host {
     }
 
     private _registerTutorial() {
+        const visible = [`side-menu:${PLUGIN_ID}`];
         USER_INTERFACE.Tutorials.add(this.id, this.t("tutorial.title"), this.t("tutorial.description"), "ph-pencil-simple-line", [
-            {[`click [id$="-right-menu-menu-b-opened-${PLUGIN_ID}"]`]: this.t("tutorial.openPanel")},
-            {'next [id$="-annotations-gl-enable-toggle"]': this.t("tutorial.enable")},
-            {'next [id$="-annotations-gl-settings"]': this.t("tutorial.settings")},
+            {[`click [id$="-right-menu-menu-b-opened-${PLUGIN_ID}"]`]: this.t("tutorial.openPanel"),
+                runIf: () => !USER_INTERFACE.Tutorials.isSidePanelOpen(PLUGIN_ID)},
+            {'next [id$="-annotations-gl-enable-toggle"]': this.t("tutorial.enable"), visible},
+            {'next [id$="-annotations-gl-settings"]': this.t("tutorial.settings"), visible},
             {"next #viewer-container": this.t("tutorial.canvas")},
         ]);
     }

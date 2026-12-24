@@ -73,7 +73,8 @@ function sanitizeTutorial(t) {
 addPlugin("extra-tutorials", class extends XOpatPlugin {
     constructor(id) {
         super(id);
-        const raw = this.getOption('data', []);
+        // No explicit default: it would hide the value a deployment sets in its env.
+        const raw = this.getOption('data');
         // External input — sanitize once at load so the render paths
         // (innerHTML for the welcome modal, the tour engine's step labels)
         // never see hostile markup.

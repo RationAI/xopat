@@ -114,3 +114,81 @@ test("a menu opened without the pointer stays until Escape or a click on the vie
         await page.mouse.click(viewer.x - 200, viewer.y);
         await expect(page.locator(DOCK)).toBeHidden();
     });
+
+/** A docked window, as a plugin would add it, with the menu back at rest. */
+async function withDockedWindow(page) {
+    await page.evaluate(() => {
+        window.__docked = new window.UI.DockableWindow({ id: "tour-window", title: "Tour window", defaultMode: "tab" },
+            window.van.tags.div({ id: "tour-window-body", style: "height:120px" }, "content"));
+        window.USER_INTERFACE.addHtml(window.__docked, "test");
+        window.LAYOUT._closeOverlay();
+    });
+    await expect(page.locator(DOCK)).toBeHidden();
+}
+
+test("a tour step keeps a docked window on screen, and gives the menu back after",
+    { tag: ["@synthetic", "@e2e"] }, async ({ xopat }) => {
+        const page = await launch(xopat);
+        await withDockedWindow(page);
+        const viewer = center(await page.locator("#osd").boundingBox());
+        await page.evaluate(() => window.USER_INTERFACE.Tutorials.run([
+            { "next #tour-window-body": "First", visible: ["tour-window"] },
+            { "next #tour-window-body": "Second", visible: ["tour-window"] },
+            { "next #osd": "Slide" },
+        ]));
+        await expect(page.locator("#tour-window-body")).toBeVisible();
+
+        // What closes an overlay otherwise: the pointer on the viewer, a click there, Escape.
+        await page.evaluate(() => {
+            const osd = document.getElementById("osd");
+            window.LAYOUT._viewerEl.dispatchEvent(new MouseEvent("mouseenter"));
+            osd.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+        });
+        await page.mouse.move(viewer.x, viewer.y);
+        await page.keyboard.press("Escape");
+        await page.waitForTimeout(1300);
+        await expect(page.locator("#tour-window-body")).toBeVisible();
+
+        await page.evaluate(() => window.APPLICATION_CONTEXT.tutorials.trigger("next"));
+        await expect(page.locator("#tour-window-body")).toBeVisible();
+        await page.evaluate(() => window.APPLICATION_CONTEXT.tutorials.trigger("next"));
+        await expect(page.locator(DOCK)).toBeHidden();
+        expect(await page.evaluate(() => window.APPLICATION_CONTEXT.tutorials.isRunning)).toBe(true);
+        await page.evaluate(() => window.APPLICATION_CONTEXT.tutorials.trigger("skip"));
+    });
+
+test("a step whose element is not on screen is skipped, not highlighted",
+    { tag: ["@synthetic", "@e2e"] }, async ({ xopat }) => {
+        const page = await launch(xopat);
+        await withDockedWindow(page);
+        await page.evaluate(() => window.USER_INTERFACE.Tutorials.run([
+            { "next #tour-window-body": "Invisible" },
+            { "next #osd": "Slide" },
+        ]));
+        await expect.poll(() => page.evaluate(() => window.APPLICATION_CONTEXT.tutorials.getCurrentStep())).toBe(1);
+        await expect(page.locator(".xo-tour-root")).toContainText("Slide");
+        await page.evaluate(() => window.APPLICATION_CONTEXT.tutorials.trigger("skip"));
+    });
+
+test("a hidden side panel is reachable in a tour, which leaves the side menu as it was",
+    { tag: ["@synthetic", "@e2e"] }, async ({ xopat }) => {
+        const params = session().params;
+        await xopat.launch({ ...session(), params: { ...params, ui: { ...params.ui, sideMenuHiddenTabs: ["data"] } } });
+        await xopat.waitForViewer();
+        const page = xopat.page;
+        const tabs = () => page.evaluate(() => Object.values(window.VIEWER_MANAGER.viewerMenus)[0].listTabs()
+            .map(({ id, open, hidden }) => ({ id, open, hidden })));
+        const strip = page.locator('[id$="-right-menu-menu-b-opened-data"]');
+        const before = await tabs();
+        expect(before.find(tab => tab.id === "data")).toEqual({ id: "data", open: false, hidden: true });
+        await expect(strip).toBeHidden();
+
+        await page.evaluate(() => window.USER_INTERFACE.Tutorials.run([
+            { 'next [id$="-right-menu-menu-opendiv-data"]': "Data", visible: ["side-menu:data"] },
+        ]));
+        await expect(strip).toBeVisible();
+        await expect(page.locator(".xo-tour-root")).toContainText("Data");
+        await page.evaluate(() => window.APPLICATION_CONTEXT.tutorials.trigger("skip"));
+        expect(await tabs()).toEqual(before);
+        await expect(strip).toBeHidden();
+    });

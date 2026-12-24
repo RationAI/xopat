@@ -159,6 +159,13 @@ type XOpatUiSetup = {
      * hides the OSD navigator element rather than only collapsing a panel.
      */
     sideMenuTabs?: boolean | Record<string, boolean> | null;
+    /**
+     * Ids of per-viewer side-menu tabs that start hidden, strip included, until
+     * the user shows them in the View menu. Resolved by
+     * `resolveSideMenuTabHidden` (`ui/classes/mixins/utils.mjs`): session param >
+     * the user's choice > deployment default > shown.
+     */
+    sideMenuHiddenTabs?: string[] | null;
 };
 
 type XOpatSetup = {

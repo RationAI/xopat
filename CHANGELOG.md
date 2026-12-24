@@ -1,5 +1,21 @@
 # Changelog
 
+### Unreleased
+
+**Features**:
+
+* **Tutorial steps keep panels on screen** — a step's `visible` key names windows, the global menu or
+  side panels to show meanwhile; plugins add their own with `APPLICATION_CONTEXT.tutorials.registerTarget`
+  (`src/TUTORIALS.md`).
+* **`ui.sideMenuHiddenTabs`** — side-menu tabs that start hidden, strip included, until enabled in the
+  View menu.
+
+**Fixes**:
+
+* A tour no longer toggles every side panel and stores the result, and skips a step whose element is
+  not on screen instead of highlighting an empty place.
+* `extra-tutorials` reads `data` set by the deployment.
+
 ### 3.4.0
 
 WebGL annotations for millions of objects, one transport family for HTTP and WebSockets, and

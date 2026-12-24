@@ -5,7 +5,7 @@ import {MultiPanelMenu} from "./multiPanelMenu.mjs";
 import {Menu} from "./menu.mjs";
 import {NavigatorSideMenu} from "./navigatorSideMenu.mjs";
 import {DataAdjustmentsPanel} from "./dataAdjustmentsPanel.mjs";
-import {resolveSideMenuCompact, resolveSideMenuTabOpen} from "../mixins/utils.mjs";
+import {resolveSideMenuCompact, resolveSideMenuTabHidden, resolveSideMenuTabOpen} from "../mixins/utils.mjs";
 
 const {div} = van.tags
 
@@ -83,6 +83,8 @@ export class RightSideViewerMenu extends BaseComponent {
         this._registeredAppBarTabs = [];
         this.menu.addTab = (item) => {
             const tabItem = originalAddTab.call(this.menu, item);
+            // off(), not set(): a deployment default is not the user's choice
+            if (resolveSideMenuTabHidden(item.id)) tabItem.visibilityManager.off();
             if (!skipAppBar) {
                 USER_INTERFACE.AppBar.View.registerViewComponent("sideViewerMenu", tabItem);
                 this._registeredAppBarTabs.push(tabItem);
@@ -331,6 +333,24 @@ export class RightSideViewerMenu extends BaseComponent {
         if (tab.hidden) this.menu._revealTab(tab);
         if (!tab._focused) this.menu._openTab(tab);
         return true;
+    }
+
+    /**
+     * Keep one side panel shown and expanded until released, without persisting
+     * anything ({@link openTab} is the user's version).
+     * @param {string} id tab id
+     * @returns {function(): void} release, restores the former state
+     */
+    holdTab(id) {
+        const tab = this.menu.tabs?.[id];
+        if (!tab) return () => {};
+        const wasHidden = tab.hidden, wasOpen = tab._focused;
+        if (wasHidden) tab.visibilityManager.on();
+        if (!wasOpen) tab._setFocus();
+        return () => {
+            if (!wasOpen) tab._removeFocus();
+            if (wasHidden) tab.visibilityManager.off();
+        };
     }
 
     /** @param {string} id tab id @returns {boolean} */

@@ -1168,14 +1168,25 @@ export function initXOpat(PLUGINS: Record<string, XOpatElementItem>, MODULES: Re
     // element without hard-coding `osd-0` — which makes the walk work
     // unchanged in multi-viewer sessions.
     const withLayers = () => APPLICATION_CONTEXT.config.visualizations.length > 0;
+    const layersClosed = () => withLayers() && !window.USER_INTERFACE.Tutorials.isSidePanelOpen("shaders");
+    const visible = ["side-menu:shaders"];
+
+    // Panels every tour can keep on screen; windows register themselves.
+    APPLICATION_CONTEXT.tutorials.registerTarget("global-menu", { hold: tab => (window as any).LAYOUT.holdOpen(tab) });
+    APPLICATION_CONTEXT.tutorials.registerTarget("side-menu", {
+        hold: tab => {
+            const releases = Object.values(VIEWER_MANAGER.viewerMenus).map((menu: any) => menu.holdTab(tab));
+            return () => releases.forEach(release => release());
+        },
+    });
 
     window.USER_INTERFACE.Tutorials.add("", $.t('tutorials.basic.title'), $.t('tutorials.basic.description'), "ph-compass", [
         { 'next #viewer-container': $.t('tutorials.basic.viewer') },
         { 'next [id$="-right-menu-menu-b-opened-navigator"]': $.t('tutorials.basic.navigator') },
-        { 'click [id$="-right-menu-menu-b-opened-shaders"]': $.t('tutorials.basic.openLayers'), runIf: withLayers },
-        { 'next [id$="-right-menu-menu-opendiv-shaders"] select[name="shaders"]': $.t('tutorials.basic.visualizationPicker'), runIf: withLayers },
-        { 'next [id$="-panel-shaders"]': $.t('tutorials.basic.layers'), runIf: withLayers },
-        { 'next [id$="-cache-snapshot"]': $.t('tutorials.basic.cache'), runIf: withLayers },
+        { 'click [id$="-right-menu-menu-b-opened-shaders"]': $.t('tutorials.basic.openLayers'), runIf: layersClosed },
+        { 'next [id$="-right-menu-menu-opendiv-shaders"] select[name="shaders"]': $.t('tutorials.basic.visualizationPicker'), runIf: withLayers, visible },
+        { 'next [id$="-panel-shaders"]': $.t('tutorials.basic.layers'), runIf: withLayers, visible },
+        { 'next [id$="-cache-snapshot"]': $.t('tutorials.basic.cache'), runIf: withLayers, visible },
         { 'next #fullscreen-button': $.t('tutorials.basic.hideUi') },
         { 'next #visual-menu-b-view': $.t('tutorials.basic.viewMenu') },
         { 'next #top-user-buttons-menu-b-tutorial': $.t('tutorials.basic.reopen') },

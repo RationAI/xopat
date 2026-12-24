@@ -10,3 +10,5 @@
  */
 export { TourEngine } from "./tour-engine";
 export type { TourStep, TourHooks, TourOptions } from "./tour-engine";
+export { TourTargets } from "./tour-targets";
+export type { TourTarget, TourTargetRelease } from "./tour-targets";

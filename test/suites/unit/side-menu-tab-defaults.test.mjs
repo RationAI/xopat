@@ -23,7 +23,7 @@ import { test, expect } from "@xopat/test-harness";
 
 globalThis.window = globalThis.window ?? globalThis;
 
-const { resolveSideMenuTabOpen } = await import(
+const { resolveSideMenuTabHidden, resolveSideMenuTabOpen } = await import(
     "../../../ui/classes/mixins/utils.mjs");
 
 /**
@@ -85,4 +85,24 @@ test("a session param outranks both the cache and the deployment default", async
     });
     expect(resolveSideMenuTabOpen("shaders")).toBe(false);
     expect(resolveSideMenuTabOpen("navigator")).toBe(true);
+});
+
+test("sideMenuHiddenTabs: session param > the user's choice > deployment default", async () => {
+    const context = ({ params, defaults, cache = {} }) => {
+        globalThis.APPLICATION_CONTEXT = {
+            config: { params: { ui: { sideMenuHiddenTabs: params } }, defaultParams: { ui: { sideMenuHiddenTabs: defaults } } },
+            AppCache: { get: (key) => cache[key] },
+        };
+    };
+    context({});
+    expect(resolveSideMenuTabHidden("data")).toBe(false);
+    context({ defaults: ["data"] });
+    expect(resolveSideMenuTabHidden("data")).toBe(true);
+    expect(resolveSideMenuTabHidden("shaders")).toBe(false);
+    context({ defaults: ["data"], cache: { "v::data": true } });
+    expect(resolveSideMenuTabHidden("data")).toBe(false);
+    context({ defaults: [], cache: { "v::data": "false" } });
+    expect(resolveSideMenuTabHidden("data")).toBe(true);
+    context({ params: ["data"], cache: { "v::data": true } });
+    expect(resolveSideMenuTabHidden("data")).toBe(true);
 });

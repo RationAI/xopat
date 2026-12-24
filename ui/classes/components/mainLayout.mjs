@@ -112,12 +112,15 @@ export class MainLayout extends BaseComponent {
             window.addEventListener("keydown", markInteracted, true);
         }
         this._onOverlayDismissPointer = e => {
-            if (this._viewerEl?.contains(e.target)) this._closeOverlay();
+            if (!this._holdCount && this._viewerEl?.contains(e.target)) this._closeOverlay();
         };
         this._onOverlayDismissKey = e => {
             // An open dropdown inside the panel owns this Escape.
-            if (e.key === "Escape" && !this._overlayHeldByPopup()) this._closeOverlay();
+            if (e.key === "Escape" && !this._holdCount && !this._overlayHeldByPopup()) this._closeOverlay();
         };
+        // see `holdOpen`
+        this._holdCount = 0;
+        this._holdBefore = null;
         // true while the overlay panel is being drag-resized (holds it open)
         this._resizingOverlay = false;
 
@@ -475,6 +478,62 @@ export class MainLayout extends BaseComponent {
     hideGlobalMenu(persist = false) {
         this._setDockRequestedOpen(false, persist);
         return !this._isDockEffectivelyVisible();
+    }
+
+    /**
+     * Keep the dock on screen until released, whatever its mode: an overlay
+     * then ignores the pointer, clicks on the viewer and Escape. For callers
+     * that point at the dock's content, such as a tutorial step. Nothing is
+     * persisted, and the last release restores the state before the first hold.
+     * @param {string} [tabId] panel to show; without it the focused one stays
+     * @returns {function(): void} release, safe to call repeatedly
+     */
+    holdOpen(tabId = undefined) {
+        const tab = tabId ? this._menu?.tabs?.[tabId] : undefined;
+        if (tabId && !tab) console.warn("MainLayout.holdOpen: no such tab", tabId);
+
+        if (!this._holdCount++) {
+            this._holdBefore = {
+                requestedOpen: this._dockRequestedOpen,
+                emptyOpenAllowed: this._emptyOpenAllowed,
+                sessionInitialHidden: this._sessionInitialHidden,
+                overlayExpanded: !!this._overlayExpanded,
+                collapsed: this.collapsed,
+                focused: this._menu?._focused,
+            };
+        }
+        this._clearOverlayCloseTimer();
+
+        const revealed = !!tab && !this._isTabVisible(tab);
+        if (revealed) this._setTabVisibleState(tab, true, false);
+        if (tab) this._menu.focus(tabId, false);
+
+        this._sessionInitialHidden = false;
+        this._setDockRequestedOpen(true, false, true);
+        const narrow = typeof window !== "undefined" && window.innerWidth < this.collapseBreakpointPx;
+        if (this.collapsed && !narrow) this._setUserCollapsed(false, false);
+        this._openOverlay();
+
+        let released = false;
+        return () => {
+            if (released) return;
+            released = true;
+            // The panel may be gone by now, or replaced by one of the same id.
+            if (revealed && this._menu?.tabs?.[tabId] === tab) this._setTabVisibleState(tab, false, false);
+            if (--this._holdCount) return;
+
+            const before = this._holdBefore;
+            this._holdBefore = null;
+            const focusBefore = this._menu?.tabs?.[before.focused];
+            if (focusBefore && this._isTabVisible(focusBefore)) this._menu.focus(before.focused, false);
+            else this._ensureFocusedVisibleTab();
+            if (before.collapsed && !this.collapsed) this._setUserCollapsed(true, false);
+            if (!before.overlayExpanded) this._closeOverlay();
+            if (!before.requestedOpen) this._setDockRequestedOpen(false);
+            this._emptyOpenAllowed = before.emptyOpenAllowed;
+            this._sessionInitialHidden = before.sessionInitialHidden;
+            this._applyDockVisibility();
+        };
     }
 
     toggleGlobalMenu() {
@@ -981,11 +1040,11 @@ export class MainLayout extends BaseComponent {
         return true;
     }
 
-    _setTabVisibleState(tab, visible) {
+    _setTabVisibleState(tab, visible, persist = true) {
         if (!tab?.id) return false;
 
         tab.hidden = !visible;
-        APPLICATION_CONTEXT.AppCache.set(`v::${tab.id}`, !!visible);
+        if (persist) APPLICATION_CONTEXT.AppCache.set(`v::${tab.id}`, !!visible);
 
         // The owning wrapper keeps its own VisibilityManager, and consumers read
         // THAT (not `tab.hidden`). Hand the decision over or it answers from the
@@ -1295,7 +1354,7 @@ export class MainLayout extends BaseComponent {
         // don't let that close it mid-resize. The grace is long on purpose: an
         // accidental slip off the panel edge must be recoverable by moving back.
         if (this._dockMode !== "overlay" || !this._overlayExpanded
-            || this._resizingOverlay) return;
+            || this._resizingOverlay || this._holdCount) return;
         this._clearOverlayCloseTimer();
         this._overlayCloseTimer = setTimeout(() => {
             this._overlayCloseTimer = null;

@@ -120,6 +120,13 @@ class DockableWindow extends BaseComponent {
 
         /** @private */
         this._rootEl = null;
+
+        // An owner that builds the window on first use registers the id itself,
+        // so that a tour can show it before it exists.
+        const tours = APPLICATION_CONTEXT.tutorials;
+        if (tours && !tours.hasTarget(this.id)) {
+            this._unregisterTourTarget = tours.registerTarget(this.id, { hold: () => this.holdVisible() });
+        }
     }
 
     // ---------- public API ----------
@@ -246,6 +253,29 @@ class DockableWindow extends BaseComponent {
      */
     show() {
         this.visibilityManager?.set?.(true);
+    }
+
+    /**
+     * Keep the window on screen until released, floating or docked, without
+     * persisting anything. A tutorial step reaches it by naming the window's id
+     * in its `visible` key.
+     * @returns {function(): void} release, restores the former visibility
+     */
+    holdVisible() {
+        if (this.isDocked()) {
+            this._ensureTab();
+            const layout = this._layout || globalThis.LAYOUT;
+            return layout?.holdOpen?.(this._tabId) ?? (() => {});
+        }
+        if (this.isEffectivelyVisible()) return () => {};
+        // on()/off() rather than set(): set() is what remembers the choice.
+        this.visibilityManager.on();
+        return () => { if (this.isFloating()) this.visibilityManager.off(); };
+    }
+
+    remove() {
+        this._unregisterTourTarget?.();
+        super.remove();
     }
 
     /**
