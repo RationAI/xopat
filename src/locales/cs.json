@@ -335,6 +335,7 @@
         "globalMenus": "Globální nabídky",
         "mobileViewer": "Prohlížeč",
         "mobileViewerN": "Prohlížeč {{index}}",
+        "mobileSelectViewer": "Vybrat prohlížeč",
         "mobileViewerMenu": "Nabídka prohlížeče",
         "mobileGlobalMenu": "Globální nabídka",
         "undo": "Zpět: {{action}}",
@@ -426,7 +427,7 @@
         "title": "Vyberte tutoriál",
         "description": "Seznamte se s funkcemi prohlížeče pomocí interaktivních prohlídek."
       },
-      "notAvailableOnMobile": "Tutoriály potřebují více místa na obrazovce — pro prohlídku otevřete tuto relaci na větší obrazovce.",
+      "notAvailableOnMobile": "Tutoriály potřebují více místa na obrazovce — pro prohlídku otevřete tuto relaci na větší obrazovce nebo dejte prohlížeči na obrazovce více prostoru.",
       "basic": {
         "title": "Základní funkce",
         "description": "Posun, přiblížení, navigace a úprava aktivní vizualizace.",

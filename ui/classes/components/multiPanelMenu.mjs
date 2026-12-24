@@ -144,11 +144,13 @@ class MultiPanelMenu extends Menu {
         if (!body) return;
         const node = Array.prototype.find.call(body.children, child => child.dataset.tabId === id);
         if (!node) return;
-        if (direction === "up") {
-            if (node.previousElementSibling) body.insertBefore(node, node.previousElementSibling);
-        } else {
-            if (node.nextElementSibling) body.insertBefore(node.nextElementSibling, node);
-        }
+        // Step over hidden panels: swapping with one would look like a dead button.
+        const step = direction === "up" ? "previousElementSibling" : "nextElementSibling";
+        let target = node[step];
+        while (target && this.tabs[target.dataset.tabId]?.hidden) target = target[step];
+        if (!target) return;
+        if (direction === "up") target.before(node);
+        else target.after(node);
         this._persistOrder();
     }
 
